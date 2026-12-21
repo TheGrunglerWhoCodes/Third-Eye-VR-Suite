@@ -1333,6 +1333,52 @@ def hollow_box_beam_sdf(man: mf.Manifold, peg_pts: np.ndarray, mag_pts: np.ndarr
 
 
 # --------------------------------------------------------------------------- 2-Part Silicone Mold Builder
+def _safe_shapely_clean(geom, snap: float = 0.01):
+    """Sanitize a Shapely polygon/multipolygon without triggering GEOS TopologyException in WASM."""
+    try:
+        from shapely.validation import make_valid
+        from shapely import set_precision
+    except Exception:
+        make_valid = None
+        set_precision = None
+    try:
+        if make_valid is not None:
+            g = make_valid(geom)
+        else:
+            g = geom.buffer(0)
+    except Exception:
+        g = geom.buffer(0)
+    if set_precision is not None:
+        try:
+            g = set_precision(g, grid_size=snap)
+        except Exception:
+            pass
+    if hasattr(g, "geoms") and not g.is_empty:
+        polys = [p for p in g.geoms if p.geom_type in ("Polygon", "MultiPolygon") and p.area > 1e-4]
+        if polys:
+            g = shg.MultiPolygon([p for p in polys if p.geom_type == "Polygon"] +
+                                 [sp for p in polys if p.geom_type == "MultiPolygon" for sp in p.geoms])
+            try:
+                g = g.buffer(0)
+            except Exception:
+                pass
+    return g
+
+
+def _safe_shapely_diff(a, b):
+    try:
+        return a.difference(b)
+    except Exception:
+        return _safe_shapely_clean(a, 0.02).difference(_safe_shapely_clean(b, 0.02))
+
+
+def _safe_shapely_union(a, b):
+    try:
+        return a.union(b)
+    except Exception:
+        return _safe_shapely_clean(a, 0.02).union(_safe_shapely_clean(b, 0.02))
+
+
 def build_two_part_mold(st: dict, cus_sil_m: mf.Manifold, cus_sil_tm: trimesh.Trimesh,
                         peg_info: list[dict], out_dir: Path) -> dict:
     """Build print-ready 2-part ASA/PETG silicone casting mold (Half A + Half B, flat z=0, 0 supports)."""
@@ -1359,25 +1405,32 @@ def build_two_part_mold(st: dict, cus_sil_m: mf.Manifold, cus_sil_tm: trimesh.Tr
     cus_xy = cus_sil_tm.vertices[:, :2]
     outer_loop = np.array([pt3(st, i, wt[i, -1], c_top[i, -1])[:2] for i in range(0, S, 4)])
     inner_loop = np.array([pt3(st, i, wt[i, 0], c_top[i, 0])[:2] for i in range(0, S, 4)])
-    cush_poly = shg.Polygon(np.vstack([outer_loop, inner_loop[::-1]])).buffer(0)
-    hull_outer = shg.MultiPoint(cus_xy[::5]).convex_hull.buffer(13.5, resolution=32)
-    inner_band_poly = cush_poly.buffer(11.0, resolution=24)
-    center_cut = hull_outer.difference(inner_band_poly)
+    loop_pts = np.vstack([outer_loop, inner_loop[::-1]])
+    # Deduplicate consecutive identical/near-identical vertices to avoid GEOS TopologyException in Pyodide/WASM
+    keep_idx = [0]
+    for k_i in range(1, len(loop_pts)):
+        if float(np.hypot(loop_pts[k_i, 0] - loop_pts[keep_idx[-1], 0],
+                          loop_pts[k_i, 1] - loop_pts[keep_idx[-1], 1])) > 1e-3:
+            keep_idx.append(k_i)
+    cush_poly = _safe_shapely_clean(shg.Polygon(loop_pts[keep_idx]), snap=0.01)
+    hull_outer = _safe_shapely_clean(shg.MultiPoint(cus_xy[::5]).convex_hull.buffer(13.5, resolution=32), snap=0.01)
+    inner_band_poly = _safe_shapely_clean(cush_poly.buffer(11.0, resolution=24), snap=0.01)
+    center_cut = _safe_shapely_diff(hull_outer, inner_band_poly)
     mold_fp = hull_outer
     if not center_cut.is_empty:
         pieces = list(center_cut.geoms) if hasattr(center_cut, "geoms") else [center_cut]
         for pc_g in pieces:
             cx, cy = pc_g.centroid.x, pc_g.centroid.y
             if abs(cx) < 25.0 and -20.0 < cy < 20.0 and pc_g.area > 300.0:
-                mold_fp = mold_fp.difference(pc_g.buffer(-1.0, resolution=24).buffer(1.0, resolution=24))
+                mold_fp = _safe_shapely_diff(mold_fp, _safe_shapely_clean(pc_g.buffer(-1.0, resolution=24).buffer(1.0, resolution=24), snap=0.01))
 
     clamp_sites = [(52.0, 58.0), (-52.0, 58.0), (90.0, 4.0), (-90.0, 4.0), (54.0, -48.0), (-54.0, -48.0)]
     key_sites = [(32.0, 62.5), (-32.0, 62.5), (73.5, -36.5), (-73.5, -36.5)]
     for cx, cy in clamp_sites:
-        mold_fp = mold_fp.union(shg.Point(cx, cy).buffer(9.5, resolution=28))
+        mold_fp = _safe_shapely_union(mold_fp, shg.Point(cx, cy).buffer(9.5, resolution=28))
     for kx, ky in key_sites:
-        mold_fp = mold_fp.union(shg.Point(kx, ky).buffer(9.2, resolution=28))
-    mold_fp = mold_fp.buffer(3.0, resolution=28).buffer(-3.0, resolution=28)
+        mold_fp = _safe_shapely_union(mold_fp, shg.Point(kx, ky).buffer(9.2, resolution=28))
+    mold_fp = _safe_shapely_clean(mold_fp.buffer(3.0, resolution=28).buffer(-3.0, resolution=28), snap=0.01)
 
     fp_bounds = mold_fp.bounds
     pad = 4.0
