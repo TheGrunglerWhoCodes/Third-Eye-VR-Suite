@@ -1333,55 +1333,77 @@ def hollow_box_beam_sdf(man: mf.Manifold, peg_pts: np.ndarray, mag_pts: np.ndarr
 
 
 # --------------------------------------------------------------------------- 2-Part Silicone Mold Builder
-def _safe_shapely_clean(geom, snap: float = 0.01):
-    """Sanitize a Shapely polygon/multipolygon without triggering GEOS TopologyException in WASM."""
-    try:
-        from shapely.validation import make_valid
-        from shapely import set_precision
-    except Exception:
-        make_valid = None
-        set_precision = None
-    try:
-        if make_valid is not None:
-            g = make_valid(geom)
-        else:
-            g = geom.buffer(0)
-    except Exception:
-        g = geom.buffer(0)
-    if set_precision is not None:
-        try:
-            g = set_precision(g, grid_size=snap)
-        except Exception:
-            pass
-    if hasattr(g, "geoms") and not g.is_empty:
-        polys = [p for p in g.geoms if p.geom_type in ("Polygon", "MultiPolygon") and p.area > 1e-4]
-        if polys:
-            g = shg.MultiPolygon([p for p in polys if p.geom_type == "Polygon"] +
-                                 [sp for p in polys if p.geom_type == "MultiPolygon" for sp in p.geoms])
-            try:
-                g = g.buffer(0)
-            except Exception:
-                pass
-    return g
+def _convex_hull_offset_ring(pts_xy: np.ndarray, offset_mm: float, segs_per_rad: float = 10.0) -> np.ndarray:
+    """Compute exact strictly-CCW rounded outward offset of 2D convex hull in pure NumPy (zero GEOS/Shapely)."""
+    from scipy.spatial import ConvexHull
+    hull = ConvexHull(pts_xy)
+    verts = pts_xy[hull.vertices]
+    m = len(verts)
+    out = []
+    for i in range(m):
+        p_prev = verts[(i - 1) % m]
+        p_curr = verts[i]
+        p_next = verts[(i + 1) % m]
+        e0 = p_curr - p_prev
+        e1 = p_next - p_curr
+        l0 = float(np.hypot(e0[0], e0[1]))
+        l1 = float(np.hypot(e1[0], e1[1]))
+        if l0 < 1e-9 or l1 < 1e-9:
+            continue
+        n0 = np.array([e0[1] / l0, -e0[0] / l0], dtype=np.float64)
+        n1 = np.array([e1[1] / l1, -e1[0] / l1], dtype=np.float64)
+        a0 = math.atan2(n0[1], n0[0])
+        a1 = math.atan2(n1[1], n1[0])
+        da = (a1 - a0) % (2.0 * math.pi)
+        n_arc = max(2, int(math.ceil(da * segs_per_rad)))
+        for k in range(n_arc + 1):
+            a = a0 + da * (k / n_arc)
+            out.append([p_curr[0] + offset_mm * math.cos(a), p_curr[1] + offset_mm * math.sin(a)])
+    return np.asarray(out, dtype=np.float64)
 
 
-def _safe_shapely_diff(a, b):
-    try:
-        return a.difference(b)
-    except Exception:
-        return _safe_shapely_clean(a, 0.02).difference(_safe_shapely_clean(b, 0.02))
+def _compute_mold_center_hole_ring(cus_xy: np.ndarray, hull_verts: np.ndarray,
+                                   wall_clear_mm: float = 11.5, n_rays: int = 72) -> np.ndarray | None:
+    """Compute a guaranteed-simple CCW central cutout ring inside the C-shaped cushion (zero GEOS/Shapely)."""
+    cus_tree = cKDTree(cus_xy)
+    seed = np.array([0.0, 4.0], dtype=np.float64)
+    if float(cus_tree.query(seed)[0]) <= wall_clear_mm + 4.0:
+        return None
+    e_next = np.roll(hull_verts, -1, axis=0) - hull_verts
+    e_len = np.maximum(np.hypot(e_next[:, 0], e_next[:, 1]), 1e-9)
+    n_out = np.column_stack([e_next[:, 1] / e_len, -e_next[:, 0] / e_len])
+    edge_d = np.einsum("ij,ij->i", hull_verts, n_out)
 
-
-def _safe_shapely_union(a, b):
-    try:
-        return a.union(b)
-    except Exception:
-        return _safe_shapely_clean(a, 0.02).union(_safe_shapely_clean(b, 0.02))
+    thetas = np.linspace(0.0, 2.0 * math.pi, n_rays, endpoint=False)
+    r_grid = np.linspace(0.0, 56.0, 113)
+    rx = seed[0] + np.cos(thetas)[:, None] * r_grid[None, :]
+    ry = seed[1] + np.sin(thetas)[:, None] * r_grid[None, :]
+    pts = np.column_stack([rx.ravel(), ry.ravel()])
+    d_cus = cus_tree.query(pts)[0].reshape(n_rays, len(r_grid))
+    d_hull_in = (edge_d[None, :] - pts @ n_out.T).min(axis=1).reshape(n_rays, len(r_grid)) + 13.5
+    ok = (d_cus >= wall_clear_mm) & (d_hull_in >= wall_clear_mm)
+    r_max = np.zeros(n_rays, dtype=np.float64)
+    for i in range(n_rays):
+        bad = np.where(~ok[i])[0]
+        r_max[i] = r_grid[bad[0] - 1] if (len(bad) > 0 and bad[0] > 0) else (0.0 if len(bad) > 0 else r_grid[-1])
+    if float(r_max.min()) < 3.0:
+        return None
+    r_sm = ndimage.gaussian_filter1d(r_max, sigma=2.0, mode="wrap")
+    r_sm = np.minimum(r_sm, r_max)
+    if float(r_sm.min()) < 2.5:
+        return None
+    dth = 2.0 * math.pi / n_rays
+    area = 0.5 * float(np.sum(r_sm * r_sm) * dth)
+    if area < 300.0:
+        return None
+    return np.column_stack([seed[0] + r_sm * np.cos(thetas), seed[1] + r_sm * np.sin(thetas)])
 
 
 def build_two_part_mold(st: dict, cus_sil_m: mf.Manifold, cus_sil_tm: trimesh.Trimesh,
                         peg_info: list[dict], out_dir: Path) -> dict:
     """Build print-ready 2-part ASA/PETG silicone casting mold (Half A + Half B, flat z=0, 0 supports)."""
+    from scipy.spatial import ConvexHull
+
     phis_deg = st["phi_deg"]
     w0s, w1s, split_abs, u = st["w0s"], st["w1s"], st["split_abs"], st["u"]
     wt, c_top = st["wt"], st["c_top"]
@@ -1402,37 +1424,22 @@ def build_two_part_mold(st: dict, cus_sil_m: mf.Manifold, cus_sil_tm: trimesh.Tr
 
     rbf = RBFInterpolator(rim_pts[:, :2], rim_pts[:, 2], kernel="thin_plate_spline", smoothing=0.30)
 
+    # Pure-NumPy + Manifold3D mold footprint (100% GEOS/Shapely-free -> immune to WASM TopologyException!)
     cus_xy = cus_sil_tm.vertices[:, :2]
-    outer_loop = np.array([pt3(st, i, wt[i, -1], c_top[i, -1])[:2] for i in range(0, S, 4)])
-    inner_loop = np.array([pt3(st, i, wt[i, 0], c_top[i, 0])[:2] for i in range(0, S, 4)])
-    loop_pts = np.vstack([outer_loop, inner_loop[::-1]])
-    # Deduplicate consecutive identical/near-identical vertices to avoid GEOS TopologyException in Pyodide/WASM
-    keep_idx = [0]
-    for k_i in range(1, len(loop_pts)):
-        if float(np.hypot(loop_pts[k_i, 0] - loop_pts[keep_idx[-1], 0],
-                          loop_pts[k_i, 1] - loop_pts[keep_idx[-1], 1])) > 1e-3:
-            keep_idx.append(k_i)
-    cush_poly = _safe_shapely_clean(shg.Polygon(loop_pts[keep_idx]), snap=0.01)
-    hull_outer = _safe_shapely_clean(shg.MultiPoint(cus_xy[::5]).convex_hull.buffer(13.5, resolution=32), snap=0.01)
-    inner_band_poly = _safe_shapely_clean(cush_poly.buffer(11.0, resolution=24), snap=0.01)
-    center_cut = _safe_shapely_diff(hull_outer, inner_band_poly)
-    mold_fp = hull_outer
-    if not center_cut.is_empty:
-        pieces = list(center_cut.geoms) if hasattr(center_cut, "geoms") else [center_cut]
-        for pc_g in pieces:
-            cx, cy = pc_g.centroid.x, pc_g.centroid.y
-            if abs(cx) < 25.0 and -20.0 < cy < 20.0 and pc_g.area > 300.0:
-                mold_fp = _safe_shapely_diff(mold_fp, _safe_shapely_clean(pc_g.buffer(-1.0, resolution=24).buffer(1.0, resolution=24), snap=0.01))
+    cus_sub = cus_xy[::5]
+    hull_verts = cus_sub[ConvexHull(cus_sub).vertices]
+    hull_ring = _convex_hull_offset_ring(cus_sub, offset_mm=13.5, segs_per_rad=10.0)
+    center_hole_ring = _compute_mold_center_hole_ring(cus_sub, hull_verts, wall_clear_mm=11.5, n_rays=72)
 
     clamp_sites = [(52.0, 58.0), (-52.0, 58.0), (90.0, 4.0), (-90.0, 4.0), (54.0, -48.0), (-54.0, -48.0)]
     key_sites = [(32.0, 62.5), (-32.0, 62.5), (73.5, -36.5), (-73.5, -36.5)]
-    for cx, cy in clamp_sites:
-        mold_fp = _safe_shapely_union(mold_fp, shg.Point(cx, cy).buffer(9.5, resolution=28))
-    for kx, ky in key_sites:
-        mold_fp = _safe_shapely_union(mold_fp, shg.Point(kx, ky).buffer(9.2, resolution=28))
-    mold_fp = _safe_shapely_clean(mold_fp.buffer(3.0, resolution=28).buffer(-3.0, resolution=28), snap=0.01)
 
-    fp_bounds = mold_fp.bounds
+    all_x_lo = [float(hull_ring[:, 0].min())] + [cx - 9.5 for cx, _ in clamp_sites] + [kx - 9.2 for kx, _ in key_sites]
+    all_x_hi = [float(hull_ring[:, 0].max())] + [cx + 9.5 for cx, _ in clamp_sites] + [kx + 9.2 for kx, _ in key_sites]
+    all_y_lo = [float(hull_ring[:, 1].min())] + [cy - 9.5 for _, cy in clamp_sites] + [ky - 9.2 for _, ky in key_sites]
+    all_y_hi = [float(hull_ring[:, 1].max())] + [cy + 9.5 for _, cy in clamp_sites] + [ky + 9.2 for _, ky in key_sites]
+    fp_bounds = (min(all_x_lo), min(all_y_lo), max(all_x_hi), max(all_y_hi))
+
     pad = 4.0
     xs = np.linspace(fp_bounds[0] - pad, fp_bounds[2] + pad, 190)
     ys = np.linspace(fp_bounds[1] - pad, fp_bounds[3] + pad, 140)
@@ -1463,7 +1470,17 @@ def build_two_part_mold(st: dict, cus_sil_m: mf.Manifold, cus_sil_tm: trimesh.Tr
         w_p = t_p * t_p * (3.0 - 2.0 * t_p) * np.clip((d_rim.reshape(X.shape) - 2.5) / 3.5, 0.0, 1.0)
         Z_part = (1.0 - w_p) * Z_part + w_p * zp
 
-    fp_m = extrude_shapely_polygon_manifold(mold_fp, z_top_plane - z_bot_plane + 4.0).translate([0.0, 0.0, float(z_bot_plane - 2.0)])
+    fp_h = float(z_top_plane - z_bot_plane + 4.0)
+    fp_z0 = float(z_bot_plane - 2.0)
+    outer_m = mf.Manifold.extrude(mf.CrossSection([hull_ring]), fp_h).translate([0.0, 0.0, fp_z0])
+    bosses_m = (
+        [mf.Manifold.cylinder(fp_h, 9.5, 9.5, 36).translate([cx, cy, fp_z0]) for cx, cy in clamp_sites]
+        + [mf.Manifold.cylinder(fp_h, 9.2, 9.2, 36).translate([kx, ky, fp_z0]) for kx, ky in key_sites]
+    )
+    fp_m = mf.Manifold.batch_boolean([outer_m] + bosses_m, mf.OpType.Add)
+    if center_hole_ring is not None:
+        hole_m = mf.Manifold.extrude(mf.CrossSection([center_hole_ring]), fp_h + 4.0).translate([0.0, 0.0, fp_z0 - 2.0])
+        fp_m = fp_m - hole_m
 
     slab_A = build_heightfield_slab(xs, ys, Z_part, z_bot_plane, keep_below=True)
     slab_B = build_heightfield_slab(xs, ys, Z_part, z_top_plane, keep_below=False)
