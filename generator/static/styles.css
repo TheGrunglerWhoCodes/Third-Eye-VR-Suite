@@ -44,7 +44,7 @@ html, body {
 }
 .brand {
   position: relative;
-  padding: 14px 36px 13px;
+  padding: 14px 18px 13px;
   border-bottom: 1px solid var(--border);
   background: linear-gradient(135deg, #162231 0%, #23374d 100%);
   text-align: center;
@@ -76,10 +76,25 @@ html, body {
   color: #ffffff;
 }
 .brand h1 {
-  margin: 0; font-size: 16px; font-weight: 700; letter-spacing: 0.2px;
-  display: flex; align-items: center; justify-content: center; gap: 8px;
+  margin: 0; padding: 0 24px; font-size: 16px; font-weight: 700; letter-spacing: 0.2px;
+  display: flex; align-items: center; justify-content: center; gap: 6px;
 }
-.brand .sub { margin-top: 4px; font-size: 11px; line-height: 1.35; color: #8fd9cc; }
+.brand-version {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.03em;
+  color: var(--accent-hi);
+  background: rgba(0, 197, 160, 0.12);
+  border: 1px solid rgba(0, 197, 160, 0.34);
+  padding: 2px 5px;
+  flex-shrink: 0;
+}
+.brand .sub {
+  margin-top: 4px; font-size: 11px; line-height: 1.35; color: #8fd9cc;
+  text-wrap: balance;
+}
 .brand-badge-row {
   margin-top: 9px;
   display: flex;
