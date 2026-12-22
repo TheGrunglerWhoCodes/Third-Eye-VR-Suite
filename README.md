@@ -16,6 +16,15 @@ Everything runs locally inside your browser using **Pyodide + manifold-3d WebAss
 - **Real-Time 3D Collision Audit & Auto-Fix** - checks face-to-lens clearance (including Valve's nasal eye-tracking modules), AMVR Prescription Insert V1 clearance, proximity sensor window, hairline/temple-hair guard, and purple eye-highlighted 2D engineering cross-sections.
 
 
+## Supporting this project
+
+This tool is free and built out of a love for VR and tinkering with hardware to tailor it to individual people. One-size-fits-all is genuinely hard to design around, and this can help bridge the gap for those who might need it.
+
+A few people have asked where they can donate. Thank you, genuinely.
+
+Rather than donating to me, please consider donating whatever amount you were wanting to give to [Makers Making Change](https://www.makersmakingchange.com/). They connect volunteer makers with people who need affordable, open-source assistive gear (including 3D-printed and custom-built hardware). It captures the exact spirit behind this project, and helps more people (especially children) get access to the cool tech we keep making.
+
+
 ## Reference CAD & Open-Source Attribution
 - **Valve Steam Frame Reference CAD:** Reference meshes in `generator/assets/valve_cad/` (headset preview, optics barrels, eye-tracking modules, proximity window, and facial interface mounting geometry) are derived from Valve's official published Steam Frame CAD release (Valve Corporation): https://gitlab.steamos.cloud/SteamHardware/SteamFrame
 - **Google GNM v4 (`Apache-2.0`):** Default (**Beta**) parametric facial shape basis in `generator/assets/webcam_scanner/gnm_face_basis.npz`, derived from **Google GNM v4** (*Generative aNthropometric Model*, Google LLC): https://github.com/google/GNM / https://google.github.io/GNM/ (see bundled `generator/assets/webcam_scanner/GNM_V4_APACHE_LICENSE.txt`).
