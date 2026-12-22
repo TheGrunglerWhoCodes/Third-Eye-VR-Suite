@@ -1159,7 +1159,7 @@ export class WebcamFaceScanner {
     const makeConstraints = (useDeviceId) => {
       const vc = IS_IOS_OR_MOBILE
         ? { width: { ideal: 960, max: 1280 }, height: { ideal: 720, max: 1280 }, frameRate: { ideal: 24, max: 30 } }
-        : { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } };
+        : { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } };
       if (useDeviceId) {
         vc.deviceId = { exact: useDeviceId };
       } else {
@@ -1877,7 +1877,8 @@ export class WebcamFaceScanner {
       // Calmest-frame picker (both desktop & mobile): samples up to ~380 ms and locks onto
       // the single sharpest, lowest-motion frame (stops early as soon as motion is calm!)
       this._setStatus("Capturing sharpest frame...");
-      const calmThresh = IS_IOS_OR_MOBILE ? 2.4 : 1.5;
+      const resScale = Math.max(1.0, (this.imgW || 1280) / 1280);
+      const calmThresh = (IS_IOS_OR_MOBILE ? 2.4 : 1.5) * resScale;
       const tBestStart = performance.now();
       let bestVel = this._motionVelocityPx();
       let bestLm = this._averagedLandmarks().map((p) => [p[0], p[1]]);
@@ -1917,8 +1918,10 @@ export class WebcamFaceScanner {
       const ry0 = Math.max(0, Math.floor(browY - estH * 1.65));
       const rx1 = Math.min(this.imgW, Math.ceil(midX + estW * 0.95));
       const ry1 = Math.min(this.imgH, Math.ceil(browY + estH * 0.35));
-      const rw = Math.min(480, Math.max(0, rx1 - rx0));
-      const rh = Math.min(340, Math.max(0, ry1 - ry0));
+      const maxRoiW = IS_IOS_OR_MOBILE ? 480 : 840;
+      const maxRoiH = IS_IOS_OR_MOBILE ? 340 : 600;
+      const rw = Math.min(maxRoiW, Math.max(0, rx1 - rx0));
+      const rh = Math.min(maxRoiH, Math.max(0, ry1 - ry0));
 
       let nAcc = 1;
       if (rw >= 40 && rh >= 30 && this.video && this.video.readyState >= 2) {
@@ -1952,7 +1955,7 @@ export class WebcamFaceScanner {
             Math.hypot(curLm[263][0] - baseLm[263][0], curLm[263][1] - baseLm[263][1]),
             Math.hypot(curLm[4][0] - baseLm[4][0], curLm[4][1] - baseLm[4][1]),
           );
-          if (shift > (IS_IOS_OR_MOBILE ? 2.4 : 1.25)) break;
+          if (shift > (IS_IOS_OR_MOBILE ? 2.4 : 1.25) * resScale) break;
           addRoi(this.offCtx.getImageData(rx0, ry0, rw, rh).data);
           for (let i = 0; i < lmAcc.length; i++) {
             lmAcc[i][0] += curLm[i][0];
@@ -2343,12 +2346,20 @@ export class WebcamFaceScanner {
 
   _checkPoseAutoCapture(lmPx, pose, blend) {
     if (!this._isCenteredInLens(lmPx) || !this._isNeutralExpression(blend)) return false;
-    const maxVel = IS_IOS_OR_MOBILE ? 7.2 : 4.2;
+    const resScale = Math.max(1.0, (this.imgW || 1280) / 1280);
+    const maxVel = (IS_IOS_OR_MOBILE ? 7.2 : 4.2) * resScale;
     const reqHold = IS_IOS_OR_MOBILE ? 2 : 3;
     if (this._motionVelocityPx() > maxVel) return false;
 
+    // Lock Up/Down pitch poses until Center + Left + Right yaw turns finish (and capture Up before Down)
+    const lrDone = POSE_TARGETS.every(
+      (t) => t.dir === "up" || t.dir === "down" || this.capturedViews.has(t.id),
+    );
+
     for (const target of POSE_TARGETS) {
       if (this.capturedViews.has(target.id)) continue;
+      if ((target.dir === "up" || target.dir === "down") && !lrDone) continue;
+      if (target.dir === "down" && !this.capturedViews.has("pitch_up")) continue;
       if (target.check(pose.yawDeg, pose.pitchDeg)) {
         const c = (this.poseHoldCounters.get(target.id) || 0) + 1;
         this.poseHoldCounters.set(target.id, c);

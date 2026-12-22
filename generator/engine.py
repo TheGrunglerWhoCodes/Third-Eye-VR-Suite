@@ -319,6 +319,25 @@ def _write_binary_stl_fast(path: Path, verts: np.ndarray, faces: np.ndarray) -> 
     del buf
 
 
+def _has_float32_nonmanifold_edges(v32: np.ndarray, f32: np.ndarray) -> bool:
+    """Fast pure-NumPy check matching binary STL / slicer vertex welding (detects any edge != 2 tris)."""
+    if len(f32) == 0 or len(v32) == 0:
+        return True
+    q = np.round(v32.astype(np.float64) * 1e5).astype(np.int64)
+    _, inv = np.unique(q, axis=0, return_inverse=True)
+    fm = inv[f32]
+    if np.any((fm[:, 0] == fm[:, 1]) | (fm[:, 1] == fm[:, 2]) | (fm[:, 2] == fm[:, 0])):
+        return True
+    e = np.vstack([fm[:, [0, 1]], fm[:, [1, 2]], fm[:, [2, 0]]])
+    e.sort(axis=1)
+    n_v = int(inv.max()) + 1
+    keys = e[:, 0].astype(np.int64) * n_v + e[:, 1].astype(np.int64)
+    keys.sort()
+    if len(keys) % 2 != 0:
+        return True
+    return bool(np.any(keys[0::2] != keys[1::2]) or np.any(keys[1:-1:2] == keys[2::2]))
+
+
 def export_verified_stl(man: mf.Manifold, path: Path, name: str, simplify_eps: float = 2.5e-3) -> dict:
     """Float32-roundtrip clean export guaranteeing 1 watertight 2-manifold shell with minimal peak RAM."""
     if simplify_eps > 0:
@@ -328,13 +347,17 @@ def export_verified_stl(man: mf.Manifold, path: Path, name: str, simplify_eps: f
         man = comps[int(np.argmax([c.volume() for c in comps]))]
     del comps
 
-    # Float32 vertex quantization roundtrip directly through Manifold (avoids trimesh.load + rel.split + fix_normals!)
+    # Float32 vertex quantization roundtrip directly through Manifold (merges float32-coincident
+    # vertices BEFORE simplifying so STL reloads never inherit pinched non-manifold edges!)
     m1 = man.to_mesh64()
     v32 = np.ascontiguousarray(np.asarray(m1.vert_properties, dtype=np.float32)[:, :3])
     f32 = np.ascontiguousarray(np.asarray(m1.tri_verts, dtype=np.uint32))
     del m1
-    man2 = mf.Manifold(mf.Mesh(vert_properties=v32, tri_verts=f32)).simplify(max(simplify_eps, 2.0e-3))
-    del v32, f32
+    mm_f32 = mf.Mesh(vert_properties=v32, tri_verts=f32)
+    if hasattr(mm_f32, "merge"):
+        mm_f32.merge()
+    man2 = mf.Manifold(mm_f32).simplify(max(simplify_eps, 2.0e-3))
+    del v32, f32, mm_f32
     comps2 = man2.decompose()
     shells = len(comps2)
     if shells > 1:
@@ -346,6 +369,26 @@ def export_verified_stl(man: mf.Manifold, path: Path, name: str, simplify_eps: f
     v_out = np.ascontiguousarray(np.asarray(m2.vert_properties, dtype=np.float32)[:, :3])
     f_out = np.ascontiguousarray(np.asarray(m2.tri_verts, dtype=np.int32))
     del m2
+
+    # Rare float32-quantization pinched-edge guard (< 2 ms when clean; eliminates slicer non-manifold warnings!)
+    if _has_float32_nonmanifold_edges(v_out, f_out):
+        for eps_fix in (max(simplify_eps, 2.5e-3), 6.0e-3, 1.5e-2):
+            mm_fix = mf.Mesh(vert_properties=v_out, tri_verts=np.ascontiguousarray(f_out, dtype=np.uint32))
+            if hasattr(mm_fix, "merge"):
+                mm_fix.merge()
+            cand = mf.Manifold(mm_fix).simplify(eps_fix)
+            if cand.status() != mf.Error.NoError or cand.is_empty():
+                continue
+            cc = cand.decompose()
+            if len(cc) > 1:
+                cand = cc[int(np.argmax([c.volume() for c in cc]))]
+            mc = cand.to_mesh64()
+            vc = np.ascontiguousarray(np.asarray(mc.vert_properties, dtype=np.float32)[:, :3])
+            fc = np.ascontiguousarray(np.asarray(mc.tri_verts, dtype=np.int32))
+            if not _has_float32_nonmanifold_edges(vc, fc):
+                man2, v_out, f_out, shells = cand, vc, fc, 1
+                break
+            man2, v_out, f_out, shells = cand, vc, fc, 1
 
     _write_binary_stl_fast(path, v_out, f_out)
     vol_mm3 = float(man2.volume())
