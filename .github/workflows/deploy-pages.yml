@@ -1,4 +1,4 @@
-name: Deploy Steam Frame Interface Studio to GitHub Pages
+name: Deploy Third Eye VR Suite to GitHub Pages
 
 on:
   push:
@@ -26,8 +26,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install pinned pure-Python trimesh for bundling
-        run: python3 -m pip install --no-deps trimesh==5.2.2
+      - name: Install build dependencies for bundling
+        run: python3 -m pip install --no-deps trimesh==5.2.2 numpy
 
       - name: Build static GitHub Pages bundle
         run: python3 generator/build_gh_pages.py --out-dir _site
