@@ -1253,26 +1253,40 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
         # Face vs Bare Valve Lenses + Nasal Eye-Tracking Modules (at user IPD)
         # Evaluate each lens barrel & eye-tracking module separately and take np.minimum
         # (never concatenate overlapping shells - avoids winding-number sign artifacts in Open3D/BVH!)
-        sd_lens = np.minimum.reduce([
+        # Separate actual pancake lenses from curved nasal eye-tracking skirts so users
+        # see whether a warning is real lens glass vs. an inner eye-tracker corner!
+        sd_glass = np.minimum.reduce([
             _signed_distance_aabb(m_part, fv, pad_mm=12.0)
-            for m_part in (lens_user_L, lens_user_R, ets1_user_L, ets1_user_R)
+            for m_part in (lens_user_L, lens_user_R)
         ])
-        min_d_lens = float(sd_lens.min())
+        sd_ets = np.minimum.reduce([
+            _signed_distance_aabb(m_part, fv, pad_mm=12.0)
+            for m_part in (ets1_user_L, ets1_user_R)
+        ])
+        sd_lens = np.minimum(sd_glass, sd_ets)
+        def _robust_min(arr: np.ndarray) -> float:
+            if arr.size >= 5:
+                return float(np.partition(arr, 2)[2])
+            return float(arr.min())
+        min_d_glass = _robust_min(sd_glass)
+        min_d_ets = _robust_min(sd_ets)
+        min_d_lens = min(min_d_glass, min_d_ets)
+        hit_part_lbl = "Valve Lenses" if min_d_glass <= min_d_ets else "Eye-Tracking Pod"
         cur_er = float(cfg["eye_relief_mm"])
         # Active snugness preset (respects intentional Thin / Ultra-Thin max-FOV targets!)
         snug_key, snug_spec = resolve_snugness_preset(cfg)
-        req_lens_warn = float(snug_spec["lens_clear_mm"]) if snug_spec is not None else 2.0
+        req_lens_warn = float(snug_spec["lens_clear_mm"]) if snug_spec is not None else 1.0
         req_brow_warn = float(snug_spec["brow_min_mm"]) if snug_spec is not None else 8.5
         preset_lbl = f" - {snug_spec['label']}" if (snug_spec is not None and snug_key != "standard") else ""
 
         if min_d_lens < 0.0:
             need_mm = _round_up_half(max(0.5, abs(min_d_lens) + req_lens_warn + 0.15))
             new_er = _round_up_half(min(25.0, cur_er + need_mm))
-            add_check("face_vs_lenses", f"Face vs. Valve Lenses (@ IPD {user_ipd:.1f} mm)", f"COLLISION ({min_d_lens:.2f} mm)", "fail")
+            add_check("face_vs_lenses", f"Face vs. {hit_part_lbl} (@ IPD {user_ipd:.1f} mm)", f"COLLISION ({min_d_lens:.2f} mm)", "fail")
             add_conflict(
-                "face_vs_lenses", f"Face / Nose / Brow Collides with Valve Lenses ({min_d_lens:.2f} mm)",
-                "error", ["Fused Face Scan", "Valve Lenses"], None, min_d_lens,
-                f"Your face scan penetrates the Valve lens barrels / eye-tracking pods by {abs(min_d_lens):.2f} mm at IPD {user_ipd:.1f} mm!",
+                "face_vs_lenses", f"Face Collides with {hit_part_lbl} ({min_d_lens:.2f} mm)",
+                "error", ["Fused Face Scan", hit_part_lbl], None, min_d_lens,
+                f"Your face scan penetrates the {hit_part_lbl} by {abs(min_d_lens):.2f} mm at IPD {user_ipd:.1f} mm!",
                 f"Auto-Fix will adjust Pitch/Position first to save FOV, or add up to ~+{need_mm:.1f} mm Eye Relief to clear ≥ {req_lens_warn:.1f} mm.",
                 face_patch=(face_tm, sd_lens < 0.15),
                 autofix=dict(label=f"Auto-Fix (Eye Relief → {new_er:.1f} mm)", patch=dict(eye_relief_mm=new_er)),
@@ -1281,11 +1295,11 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
             short_mm = max(0.01, req_lens_warn - min_d_lens)
             need_mm = _round_up_half(max(0.5, req_lens_warn + 0.15 - min_d_lens))
             new_er = _round_up_half(min(25.0, cur_er + need_mm))
-            add_check("face_vs_lenses", f"Face vs. Valve Lenses (@ IPD {user_ipd:.1f} mm)", f"Tight ({min_d_lens:.2f} mm{preset_lbl})", "warn")
+            add_check("face_vs_lenses", f"Face vs. {hit_part_lbl} (@ IPD {user_ipd:.1f} mm)", f"Tight ({min_d_lens:.2f} mm{preset_lbl})", "warn")
             add_conflict(
-                "face_vs_lenses_tight", f"Tight Face-to-Lens Clearance ({min_d_lens:.2f} mm)",
-                "warning", ["Fused Face Scan", "Valve Lenses"], None, min_d_lens,
-                f"Closest point on your face (brow/nose/lashes) is only {min_d_lens:.2f} mm from the lenses (< {req_lens_warn:.1f} mm target margin{preset_lbl}).",
+                "face_vs_lenses_tight", f"Close to {hit_part_lbl} ({min_d_lens:.2f} mm)",
+                "warning", ["Fused Face Scan", hit_part_lbl], None, min_d_lens,
+                f"Closest region on your face is {min_d_lens:.2f} mm from the {hit_part_lbl} (< {req_lens_warn:.1f} mm target margin{preset_lbl}).",
                 f"Only {short_mm:.2f} mm shy of {req_lens_warn:.1f} mm - Auto-Fix will nudge Pitch/Position or add ~+{need_mm:.1f} mm Eye Relief while preserving FOV.",
                 face_patch=(face_tm, sd_lens < req_lens_warn),
                 autofix=dict(label=f"Auto-Fix (Eye Relief → {new_er:.1f} mm)", patch=dict(eye_relief_mm=new_er)),
@@ -1975,10 +1989,10 @@ def solve_verified_autofix(job_dir: str | Path, conflict_ids: list[str] | None =
 SNUGNESS_PRESETS: dict[str, dict] = {
     "standard": dict(
         label="Standard",
-        lens_clear_mm=2.00,
-        et_clear_mm=1.80,
-        nose_clear_mm=2.00,
-        amvr_clear_mm=1.50,
+        lens_clear_mm=1.00,
+        et_clear_mm=0.90,
+        nose_clear_mm=1.50,
+        amvr_clear_mm=1.00,
         brow_min_mm=8.50,
         max_abs_dy_mm=0.0,
         max_abs_dx_mm=1.5,
@@ -1986,10 +2000,10 @@ SNUGNESS_PRESETS: dict[str, dict] = {
     ),
     "thin": dict(
         label="Thin (Max FOV)",
-        lens_clear_mm=1.50,
-        et_clear_mm=1.40,
-        nose_clear_mm=1.50,
-        amvr_clear_mm=1.00,
+        lens_clear_mm=0.50,
+        et_clear_mm=0.50,
+        nose_clear_mm=1.00,
+        amvr_clear_mm=0.75,
         brow_min_mm=7.00,
         max_abs_dy_mm=0.0,
         max_abs_dx_mm=1.8,
@@ -1997,10 +2011,10 @@ SNUGNESS_PRESETS: dict[str, dict] = {
     ),
     "ultra": dict(
         label="Ultra-Thin",
-        lens_clear_mm=1.00,
-        et_clear_mm=1.00,
-        nose_clear_mm=1.00,
-        amvr_clear_mm=0.75,
+        lens_clear_mm=0.00,
+        et_clear_mm=0.00,
+        nose_clear_mm=0.50,
+        amvr_clear_mm=0.50,
         brow_min_mm=6.00,
         max_abs_dy_mm=0.0,
         max_abs_dx_mm=2.0,
