@@ -4701,6 +4701,55 @@ body.is-third-eye-glow .brand-banner-img {
   border-color: #fde047 !important;
   box-shadow: 0 0 14px rgba(254, 240, 138, 0.85) !important;
 }
+.wc-light-btn.is-light-suggest {
+  color: #fef08a !important;
+  border-color: #fde047 !important;
+  animation: wcLightSuggestBlink 1.6s ease-in-out infinite;
+}
+@keyframes wcLightSuggestBlink {
+  0%, 100% {
+    background: rgba(253, 224, 71, 0.12);
+    box-shadow: 0 0 4px rgba(253, 224, 71, 0.25);
+  }
+  50% {
+    background: rgba(253, 224, 71, 0.34);
+    box-shadow: 0 0 14px rgba(253, 224, 71, 0.78);
+  }
+}
+.wc-light-slider.has-rec {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    rgba(148, 163, 184, 0.32) 0%,
+    rgba(148, 163, 184, 0.32) var(--wc-light-rec-lo, 55%),
+    #00e5a8 var(--wc-light-rec-lo, 55%),
+    #00e5a8 var(--wc-light-rec-hi, 80%),
+    rgba(148, 163, 184, 0.32) var(--wc-light-rec-hi, 80%),
+    rgba(148, 163, 184, 0.32) 100%
+  );
+  outline: none;
+}
+.wc-light-slider.has-rec::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fde047;
+  border: 2px solid #0c2231;
+  box-shadow: 0 0 6px rgba(253, 224, 71, 0.75);
+}
+.wc-light-slider.has-rec::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fde047;
+  border: 2px solid #0c2231;
+  box-shadow: 0 0 6px rgba(253, 224, 71, 0.75);
+}
 #webcamScannerModal.is-ring-light {
   background: var(--wc-ring-bg, rgba(220, 224, 230, 0.98)) !important;
   transition: background 0.85s ease-out;

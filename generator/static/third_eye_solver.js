@@ -445,6 +445,7 @@ export function refineRimEdgeModel(imgData, center, rimPts, opts = {}) {
     let best = null;
     const nR = Math.round((2 * search) / dRho) + 1;
     const sseGrid = new Float64Array(nR);
+    const stepGrid = new Float64Array(nR);
     for (const sg of sigmas) {
       for (let ir = 0; ir < nR; ir++) {
         const rho = r0 - search + ir * dRho;
@@ -473,6 +474,7 @@ export function refineRimEdgeModel(imgData, center, rimPts, opts = {}) {
           A[a * 4 + a] += 1e-6;
         }
         let sse = 0;
+        let stepC2 = 0;
         for (let c = 0; c < 3; c++) {
           const rhs = [0, 0, 0, 0];
           for (let k = 0; k < nSm; k++) for (let a = 0; a < 4; a++) rhs[a] += B[k * 4 + a] * I[k * 3 + c];
@@ -481,12 +483,15 @@ export function refineRimEdgeModel(imgData, center, rimPts, opts = {}) {
             sse = Infinity;
             break;
           }
+          const dc = coef[0] - coef[2];
+          stepC2 += dc * dc;
           for (let k = 0; k < nSm; k++) {
             const e = I[k * 3 + c] - (coef[0] * B[k * 4] + coef[1] * B[k * 4 + 1] + coef[2] * B[k * 4 + 2] + coef[3] * B[k * 4 + 3]);
             sse += e * e;
           }
         }
         sseGrid[ir] = sse;
+        stepGrid[ir] = Math.sqrt(stepC2 / 3);
       }
       for (let ir = 1; ir < nR - 1; ir++) {
         const e = sseGrid[ir];
@@ -494,17 +499,21 @@ export function refineRimEdgeModel(imgData, center, rimPts, opts = {}) {
         if (!best || e < best.sse) {
           const den = sseGrid[ir - 1] - 2 * e + sseGrid[ir + 1];
           const off = den > 1e-12 ? Math.max(-0.5, Math.min(0.5, (0.5 * (sseGrid[ir - 1] - sseGrid[ir + 1])) / den)) : 0;
-          best = { rho: r0 - search + (ir + off) * dRho, sse: e, sigma: sg };
+          best = { rho: r0 - search + (ir + off) * dRho, sse: e, sigma: sg, stepC: stepGrid[ir] || 0 };
         }
       }
     }
     if (!best) continue;
     // Contrast-normalized confidence: residual RMS vs. step contrast between inside and outside
+    const rms = Math.sqrt(best.sse / (3 * nSm));
+    const cFactor = best.stepC / (best.stepC + 8.0);
     out.push([center[0] + best.rho * ux, center[1] + best.rho * uy]);
-    wOut.push(1.0 / (1.0 + Math.sqrt(best.sse / (3 * nSm)) / 4.0));
+    wOut.push(Math.max(0.05, cFactor / (1.0 + rms / 4.0)));
     fits.push(best);
   }
-  return { rimPts: out, rimW: wOut, fits };
+  const _sc = fits.map((x) => x.stepC || 0).sort((a, b) => a - b);
+  const medianStepC = _sc.length ? _sc[Math.floor(_sc.length * 0.5)] : 0;
+  return { rimPts: out, rimW: wOut, fits, medianStepC };
 }
 
 function erf(x) {
@@ -658,7 +667,10 @@ export function measureThirdEyeBall(imgData, circle, dot, cam, opts = {}) {
   const scoreCand = (pose) => {
     const rPx = (cam.f * R) / Math.sqrt(Math.max(pose.D * pose.D - R * R, 1));
     const sizePen = expR > 8 && rPx < 0.93 * expR ? 2.5 : 1.0;
-    return pose.rimRmsPx * sizePen * (1 + 0.15 * Math.abs(Math.log(rPx / refR)));
+    const baseRms = Number.isFinite(pose.robustRimRmsPx) ? pose.robustRimRmsPx : pose.rimRmsPx;
+    const cov = Number.isFinite(pose.octantCov) ? pose.octantCov : 1.0;
+    const covPen = cov < 0.75 ? 1.0 + (0.75 - cov) * 1.5 : 1.0;
+    return baseRms * sizePen * covPen * (1 + 0.15 * Math.abs(Math.log(rPx / refR)));
   };
 
   const hyps = [];
@@ -707,69 +719,80 @@ export function measureThirdEyeBall(imgData, circle, dot, cam, opts = {}) {
       const p = (iy * w + ix) * 4;
       return 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
     };
-    const rx0 = Math.max(4, Math.floor(exC[0] - 0.70 * exR));
-    const rx1 = Math.min(w - 5, Math.ceil(exC[0] + 0.70 * exR));
-    const ry0 = Math.max(4, Math.floor(exC[1] - 0.70 * exR));
-    const ry1 = Math.min(h - 5, Math.ceil(exC[1] + 0.70 * exR));
-    const maskR2 = (0.68 * exR) * (0.68 * exR);
-    let minL = 255;
-    for (let y = ry0; y <= ry1; y += 2) {
-      const dy = y - exC[1];
-      for (let x = rx0; x <= rx1; x += 2) {
-        const dx = x - exC[0];
-        if (dx * dx + dy * dy > maskR2) continue;
-        const v = lum(x, y);
-        if (v < minL) minL = v;
-      }
-    }
-    const thresh = minL + 28;
-    let sx = 0, sy = 0, sw = 0;
-    for (let y = ry0; y <= ry1; y += 2) {
-      const dy = y - exC[1];
-      for (let x = rx0; x <= rx1; x += 2) {
-        const dx = x - exC[0];
-        if (dx * dx + dy * dy > maskR2) continue;
-        const v = lum(x, y);
-        if (v <= thresh) {
-          const wt = thresh - v + 1;
-          sx += x * wt; sy += y * wt; sw += wt;
+    const tryTier = (maskFrac) => {
+      const pad = maskFrac + 0.02;
+      const rx0 = Math.max(4, Math.floor(exC[0] - pad * exR));
+      const rx1 = Math.min(w - 5, Math.ceil(exC[0] + pad * exR));
+      const ry0 = Math.max(4, Math.floor(exC[1] - pad * exR));
+      const ry1 = Math.min(h - 5, Math.ceil(exC[1] + pad * exR));
+      const maskR2 = (maskFrac * exR) * (maskFrac * exR);
+      let minL = 255;
+      for (let y = ry0; y <= ry1; y += 2) {
+        const dy = y - exC[1];
+        for (let x = rx0; x <= rx1; x += 2) {
+          const dx = x - exC[0];
+          if (dx * dx + dy * dy > maskR2) continue;
+          const v = lum(x, y);
+          if (v < minL) minL = v;
         }
       }
-    }
-    if (!(sw > 0)) return null;
-    const rcx = sx / sw, rcy = sy / sw;
-    const rLo = Math.max(10, 0.72 * exR);
-    const rHi = 1.38 * exR;
-    const outPts = [];
-    for (let k = 0; k < 36; k++) {
-      const a = (k / 36) * Math.PI * 2;
-      const deg = ((a * 180) / Math.PI + 360) % 360;
-      if (deg > 245 && deg < 295) continue;
-      const ca = Math.cos(a), sa = Math.sin(a);
-      let bestG = 0, bestR = exR * 1.05;
-      for (let r = rLo; r <= rHi; r += 1.0) {
-        const g = Math.abs(lum(rcx + (r + 1.5) * ca, rcy + (r + 1.5) * sa) - lum(rcx + (r - 1.5) * ca, rcy + (r - 1.5) * sa));
-        if (g > bestG) { bestG = g; bestR = r; }
+      const thresh = minL + 28;
+      let sx = 0, sy = 0, sw = 0;
+      for (let y = ry0; y <= ry1; y += 2) {
+        const dy = y - exC[1];
+        for (let x = rx0; x <= rx1; x += 2) {
+          const dx = x - exC[0];
+          if (dx * dx + dy * dy > maskR2) continue;
+          const v = lum(x, y);
+          if (v <= thresh) {
+            const wt = thresh - v + 1;
+            sx += x * wt; sy += y * wt; sw += wt;
+          }
+        }
       }
-      if (bestG > 4) outPts.push([rcx + bestR * ca, rcy + bestR * sa]);
-    }
-    if (outPts.length < 12) return null;
-    let mx = 0, my = 0;
-    for (const p of outPts) { mx += p[0]; my += p[1]; }
-    mx /= outPts.length; my /= outPts.length;
-    let suu = 0, suv = 0, svv = 0, suuu = 0, svvv = 0, suvv = 0, svuu = 0;
-    for (const p of outPts) {
-      const u = p[0] - mx, v = p[1] - my;
-      suu += u * u; suv += u * v; svv += v * v;
-      suuu += u * u * u; svvv += v * v * v; suvv += u * v * v; svuu += v * u * u;
-    }
-    const det = 2 * (suu * svv - suv * suv);
-    if (Math.abs(det) <= 1e-6) return null;
-    const uc = (svv * (suuu + suvv) - suv * (svvv + svuu)) / det;
-    const vc = (suu * (svvv + svuu) - suv * (suuu + suvv)) / det;
-    const rFit = Math.sqrt(uc * uc + vc * vc + (suu + svv) / outPts.length);
-    if (rFit >= 0.88 * exR && rFit <= 1.32 * exR) return { cx: mx + uc, cy: my + vc, r: rFit };
-    return null;
+      if (!(sw > 0)) return null;
+      const rcx = sx / sw, rcy = sy / sw;
+      const rLo = Math.max(10, 0.72 * exR);
+      const rHi = 1.38 * exR;
+      const rawHits = [];
+      for (let k = 0; k < 36; k++) {
+        const a = (k / 36) * Math.PI * 2;
+        const deg = ((a * 180) / Math.PI + 360) % 360;
+        if (deg > 245 && deg < 295) continue;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        let bestG = 0, bestR = exR * 1.05;
+        for (let r = rLo; r <= rHi; r += 1.0) {
+          const g = Math.abs(lum(rcx + (r + 1.5) * ca, rcy + (r + 1.5) * sa) - lum(rcx + (r - 1.5) * ca, rcy + (r - 1.5) * sa));
+          if (g > bestG) { bestG = g; bestR = r; }
+        }
+        if (bestG > 4) rawHits.push({ pt: [rcx + bestR * ca, rcy + bestR * sa], r: bestR });
+      }
+      if (rawHits.length < 12) return null;
+      // 1-step MAD trimming on ray radii before Kasa algebraic fit
+      const rs = rawHits.map((h) => h.r).sort((a, b) => a - b);
+      const medR = rs[Math.floor(rs.length * 0.5)];
+      const devs = rs.map((r) => Math.abs(r - medR)).sort((a, b) => a - b);
+      const madR = Math.max(devs[Math.floor(devs.length * 0.5)] * 1.4826, 1.5);
+      const trimmed = rawHits.filter((h) => Math.abs(h.r - medR) <= Math.max(3.5, 2.5 * madR)).map((h) => h.pt);
+      const outPts = trimmed.length >= 12 ? trimmed : rawHits.map((h) => h.pt);
+      let mx = 0, my = 0;
+      for (const p of outPts) { mx += p[0]; my += p[1]; }
+      mx /= outPts.length; my /= outPts.length;
+      let suu = 0, suv = 0, svv = 0, suuu = 0, svvv = 0, suvv = 0, svuu = 0;
+      for (const p of outPts) {
+        const u = p[0] - mx, v = p[1] - my;
+        suu += u * u; suv += u * v; svv += v * v;
+        suuu += u * u * u; svvv += v * v * v; suvv += u * v * v; svuu += v * u * u;
+      }
+      const det = 2 * (suu * svv - suv * suv);
+      if (Math.abs(det) <= 1e-6) return null;
+      const uc = (svv * (suuu + suvv) - suv * (svvv + svuu)) / det;
+      const vc = (suu * (svvv + svuu) - suv * (suuu + suvv)) / det;
+      const rFit = Math.sqrt(uc * uc + vc * vc + (suu + svv) / outPts.length);
+      if (rFit >= 0.88 * exR && rFit <= 1.32 * exR) return { cx: mx + uc, cy: my + vc, r: rFit };
+      return null;
+    };
+    return tryTier(0.30) || tryTier(0.55);
   };
 
   // Poor fit or suspiciously small radius (typical of a detector lock on the inked inner ring in dim light):
@@ -908,6 +931,7 @@ export function measureThirdEyeBall(imgData, circle, dot, cam, opts = {}) {
   for (let i = 0; i < ref.rimPts.length; i += step) rimSub.push([+ref.rimPts[i][0].toFixed(2), +ref.rimPts[i][1].toFixed(2)]);
   return {
     ...pose,
+    medianStepC: best.ref?.medianStepC ?? null,
     version: "third_eye_v2",
     rimPtsSub: rimSub,
     cam: { ...cam },
@@ -1097,10 +1121,23 @@ export function solveThirdEyePose(obs, cam, opts = {}) {
   const tiltDeg = Math.acos(Math.max(-1, Math.min(1, dot3(n, toCam)))) * DEG;
   // Groupwise RMS (pixels) for diagnostics
   let rimSq = 0;
+  let robSq = 0;
+  let robW = 0;
+  let octMask = 0;
+  const cProj = projectPoint(cam, C);
   for (let i = 0; i < rim.length; i++) {
     const r = rimResidualPx(cam, C, R, rimRays[i], rim[i][0], rim[i][1]) + (useDelta ? p[5] : 0);
     rimSq += r * r;
+    const rw = robustW && i < robustW.length ? robustW[i] : 1.0;
+    robSq += rw * r * r;
+    robW += rw;
+    if (rw > 0.25 && cProj) {
+      const ang = (Math.atan2(rim[i][1] - cProj[1], rim[i][0] - cProj[0]) + Math.PI * 2) % (Math.PI * 2);
+      octMask |= (1 << Math.min(7, Math.floor((ang / (Math.PI * 2)) * 8)));
+    }
   }
+  let octCount = 0;
+  for (let b = 0; b < 8; b++) if (octMask & (1 << b)) octCount++;
   let ringSq = 0;
   if (ringPts.length) {
     const P = [C[0] + G.ringD * n[0], C[1] + G.ringD * n[1], C[2] + G.ringD * n[2]];
@@ -1121,6 +1158,8 @@ export function solveThirdEyePose(obs, cam, opts = {}) {
     contactMm: contact,
     coneC: cone.C,
     rimRmsPx: Math.sqrt(rimSq / Math.max(rim.length, 1)),
+    robustRimRmsPx: Math.sqrt(robSq / Math.max(robW, 1e-6)),
+    octantCov: octCount / 8,
     ringRmsPx: ringPts.length ? Math.sqrt(ringSq / ringPts.length) : null,
     usedRing: ringPts.length > 0,
     usedDot: !!hasDot,
