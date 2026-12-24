@@ -13,7 +13,7 @@
  * Zero camera frames ever leave browser RAM; stream tracks stop the instant capture ends.
  */
 
-import { measureThirdEyeBall, contactAnchoredBrowDz } from "./third_eye_solver.js?v=20261224bw";
+import { measureThirdEyeBall, contactAnchoredBrowDz } from "./third_eye_solver.js?v=20261224by";
 
 const MEDIAPIPE_VERSION = "0.10.18";
 // Exact pinned immutable upstream module (matches path-scoped CSP; no mutable +esm rebundle)
@@ -2581,6 +2581,9 @@ export class WebcamFaceScanner {
     this.cardShots = [null, null, null];
     this.activeCardShotIdx = 0;
     this.retakeSingleShotIdx = null;
+    this._lightSuggested = false;
+    this._el("btnWcScreenLight")?.classList.remove("is-light-suggest");
+    this._el("wcRingLightSlider")?.classList.remove("has-rec");
     this.retakeReadyAt = 0;
     this.baseCardEyeSpan = null;
     this.cardAutoArmed = false;
@@ -2670,6 +2673,9 @@ export class WebcamFaceScanner {
     }
     this.activeCardShotIdx = 0;
     this.retakeSingleShotIdx = null;
+    this._lightSuggested = false;
+    this._el("btnWcScreenLight")?.classList.remove("is-light-suggest");
+    this._el("wcRingLightSlider")?.classList.remove("has-rec");
     this.retakeReadyAt = 0;
     this.baseCardEyeSpan = null;
     this.cardAutoArmed = false;
@@ -3776,12 +3782,44 @@ export class WebcamFaceScanner {
     }
   }
 
+  _suggestRingLight(medianStepC, meanLuma = null) {
+    const btn = this._el("btnWcScreenLight");
+    const slider = this._el("wcRingLightSlider");
+    if (!btn || !slider) return;
+    const lowContrast = Number.isFinite(medianStepC) && medianStepC < 38;
+    const dimFace = Number.isFinite(meanLuma) && meanLuma < 120;
+    if (!lowContrast && !dimFace) {
+      if (!this._lightSuggested) {
+        btn.classList.remove("is-light-suggest");
+        slider.classList.remove("has-rec");
+      }
+      return;
+    }
+    this._lightSuggested = true;
+    // Map measured contrast (18..38 LSB) / brightness -> recommended brightness (65..95%)
+    const cVal = Number.isFinite(medianStepC) ? medianStepC : 28;
+    const rawRec = 90 - ((cVal - 18) / 20) * 25;
+    const rec = Math.round(Math.max(60, Math.min(95, rawRec)) / 5) * 5;
+    const toPct = (v) => Math.max(0, Math.min(100, ((v - 20) / 80) * 100));
+    const lo = toPct(Math.max(20, rec - 10));
+    const hi = toPct(Math.min(100, rec + 10));
+    slider.style.setProperty("--wc-light-rec-lo", `${lo.toFixed(1)}%`);
+    slider.style.setProperty("--wc-light-rec-hi", `${hi.toFixed(1)}%`);
+    slider.classList.add("has-rec");
+    slider.title = `Adjust ring-light brightness (recommended: ${rec}%)`;
+    if (!this.ringLightEnabled) {
+      btn.classList.add("is-light-suggest");
+      btn.title = `Dim / low ball contrast detected - turn on for cleaner scans (sweet spot: ${rec}%)`;
+    }
+  }
+
   _setRingLight(on) {
     this.ringLightEnabled = !!on;
     this.modal?.classList.toggle("is-ring-light", this.ringLightEnabled);
     const btn = this._el("btnWcScreenLight");
     if (btn) {
       btn.classList.toggle("is-on", this.ringLightEnabled);
+      if (this.ringLightEnabled) btn.classList.remove("is-light-suggest");
       btn.setAttribute("aria-pressed", String(this.ringLightEnabled));
     }
     this._el("wcRingLightSlider")?.classList.toggle("hidden", !this.ringLightEnabled);
@@ -4029,10 +4067,11 @@ export class WebcamFaceScanner {
     }
     const lightBar = this._el("wcScreenLightBar");
     const isLiveCam = phase === "card_live" || phase === "poses";
+    const showLightBar = isLiveCam || phase === "card_adjust";
     if (lightBar) {
-      lightBar.classList.toggle("hidden", !isLiveCam);
+      lightBar.classList.toggle("hidden", !showLightBar);
     }
-    if (!isLiveCam && this.ringLightEnabled) {
+    if (!showLightBar && this.ringLightEnabled) {
       this._setRingLight(false);
     }
     const verifyGear = this._el("wcVerifyAdjustDrawer");
@@ -5399,7 +5438,12 @@ export class WebcamFaceScanner {
       if (!metrics) return null;
       let excluded = false;
       let outlierReason = null;
-      if (metrics.isSphere && !shot.sphereDot?.detected && (metrics.inlierFrac || 0) < 0.50) {
+      const isThirdEyeShot = shot.refType === "sphere_dot";
+      const missingDot = !shot.sphereDot?.detected;
+      const missingIris = !shot.sphereIris?.detected;
+      const bareForeheadThirdEye = isThirdEyeShot && missingIris && (missingDot || !shot.autoDetected || (metrics.inlierFrac || 0) < 0.65);
+      const missingGeneralSphere = metrics.isSphere && missingDot && (metrics.inlierFrac || 0) < 0.60;
+      if (bareForeheadThirdEye || missingGeneralSphere) {
         excluded = true;
         outlierReason = "no_tool";
       } else if (!metrics.ipdOk || metrics.estIpdMm === null) {
@@ -5778,6 +5822,24 @@ export class WebcamFaceScanner {
         let detDot = this._isSphereMode() ? detectSphereCenterDot(baseImg, shotCircle) : null;
         // measureThirdEyeBall already re-detects the dot on its refined silhouette & solves the final pose once!
         const ballPose = this._measureBallPose(baseImg, shotCircle, detDot, baseLm);
+        if (ballPose) {
+          // Sample forehead/ball brightness so dim backlit rooms trigger the lightbulb nudge too
+          let lumaSum = 0, lumaN = 0;
+          const bdata = baseImg.data, bw = baseImg.width, bh = baseImg.height;
+          const bx0 = Math.max(0, Math.floor(shotCircle.cx - shotCircle.r));
+          const bx1 = Math.min(bw - 1, Math.ceil(shotCircle.cx + shotCircle.r));
+          const by0 = Math.max(0, Math.floor(shotCircle.cy - shotCircle.r));
+          const by1 = Math.min(bh - 1, Math.ceil(shotCircle.cy + shotCircle.r));
+          for (let yy = by0; yy <= by1; yy += 4) {
+            for (let xx = bx0; xx <= bx1; xx += 4) {
+              const p = (yy * bw + xx) * 4;
+              lumaSum += 0.299 * bdata[p] + 0.587 * bdata[p + 1] + 0.114 * bdata[p + 2];
+              lumaN++;
+            }
+          }
+          const meanLuma = lumaN ? lumaSum / lumaN : null;
+          this._suggestRingLight(ballPose.medianStepC, meanLuma);
+        }
         if (ballPose && ballPose.recovered && ballPose.fittedCircle) {
           shotCircle = { ...shotCircle, ...ballPose.fittedCircle, rimPts: ballPose.rimPtsSub };
           detDot = this._isSphereMode() ? detectSphereCenterDot(baseImg, shotCircle) : null;
@@ -6017,15 +6079,22 @@ export class WebcamFaceScanner {
             + (hasKnownIpd ? ` (Known IPD: ${knownIpdRaw.toFixed(1)} mm)` : "");
         }
       } else {
-        const allNoTool = consensus.items.filter(Boolean).every((it) => it.outlierReason === "no_tool");
-        if (allNoTool) {
+        const validItems = consensus.items.filter(Boolean);
+        const noToolCount = validItems.filter((it) => it.outlierReason === "no_tool").length;
+        if (validItems.length > 0 && noToolCount === validItems.length) {
           verdictText.textContent = "Tool not found in these shots.";
+          subMsg = "Make sure the 40 mm ball is centered on your forehead in even light with the dot facing forward.";
+        } else if (noToolCount >= 2) {
+          verdictText.textContent = `Tool not found in ${noToolCount} of ${validItems.length} shots.`;
           subMsg = "Make sure the 40 mm ball is centered on your forehead in even light with the dot facing forward.";
         } else {
           verdictText.textContent = "These shots don't agree, so your scale isn't reliable yet.";
           subMsg = isSph
             ? "Keep the ball flat against your forehead, stare at the dot, and hold still during capture."
             : "Keep the card flat and vertical on your forehead (no tilt) in even light.";
+          if (this._lightSuggested && !this.ringLightEnabled) {
+            subMsg += " Dim light detected - try turning on the Screen Ring-Light (💡) at the top before redoing.";
+          }
         }
       }
       if (verdictSub) {
