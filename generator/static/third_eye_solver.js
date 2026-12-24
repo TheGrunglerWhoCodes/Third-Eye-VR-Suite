@@ -707,13 +707,17 @@ export function measureThirdEyeBall(imgData, circle, dot, cam, opts = {}) {
       const p = (iy * w + ix) * 4;
       return 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
     };
-    const rx0 = Math.max(4, Math.floor(exC[0] - 1.15 * exR));
-    const rx1 = Math.min(w - 5, Math.ceil(exC[0] + 1.15 * exR));
-    const ry0 = Math.max(4, Math.floor(exC[1] - 1.55 * exR));
-    const ry1 = Math.min(h - 5, Math.ceil(exC[1] + 0.55 * exR));
+    const rx0 = Math.max(4, Math.floor(exC[0] - 0.70 * exR));
+    const rx1 = Math.min(w - 5, Math.ceil(exC[0] + 0.70 * exR));
+    const ry0 = Math.max(4, Math.floor(exC[1] - 0.70 * exR));
+    const ry1 = Math.min(h - 5, Math.ceil(exC[1] + 0.70 * exR));
+    const maskR2 = (0.68 * exR) * (0.68 * exR);
     let minL = 255;
     for (let y = ry0; y <= ry1; y += 2) {
+      const dy = y - exC[1];
       for (let x = rx0; x <= rx1; x += 2) {
+        const dx = x - exC[0];
+        if (dx * dx + dy * dy > maskR2) continue;
         const v = lum(x, y);
         if (v < minL) minL = v;
       }
@@ -721,7 +725,10 @@ export function measureThirdEyeBall(imgData, circle, dot, cam, opts = {}) {
     const thresh = minL + 28;
     let sx = 0, sy = 0, sw = 0;
     for (let y = ry0; y <= ry1; y += 2) {
+      const dy = y - exC[1];
       for (let x = rx0; x <= rx1; x += 2) {
+        const dx = x - exC[0];
+        if (dx * dx + dy * dy > maskR2) continue;
         const v = lum(x, y);
         if (v <= thresh) {
           const wt = thresh - v + 1;

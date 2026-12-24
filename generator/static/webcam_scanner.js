@@ -13,7 +13,7 @@
  * Zero camera frames ever leave browser RAM; stream tracks stop the instant capture ends.
  */
 
-import { measureThirdEyeBall, contactAnchoredBrowDz } from "./third_eye_solver.js";
+import { measureThirdEyeBall, contactAnchoredBrowDz } from "./third_eye_solver.js?v=20261224bw";
 
 const MEDIAPIPE_VERSION = "0.10.18";
 // Exact pinned immutable upstream module (matches path-scoped CSP; no mutable +esm rebundle)
