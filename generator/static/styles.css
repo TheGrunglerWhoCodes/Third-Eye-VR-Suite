@@ -964,6 +964,10 @@ input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer;
   font-size: 11px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
   z-index: 2;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: none;
 }
 .cam-pad-center:hover {
   background: linear-gradient(135deg, rgba(0, 197, 160, 0.26), rgba(110, 37, 148, 0.30));

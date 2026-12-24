@@ -2308,6 +2308,10 @@ fileInput.addEventListener("change", () => {
 
 // Window-wide drag-and-drop: dropping face scan file(s) anywhere in the window loads them into Step 2
 let globalDragDepth = 0;
+function isUploadModalOpen() {
+  const m = $("uploadScanModal");
+  return !!(m && !m.classList.contains("hidden"));
+}
 function hasDraggedFiles(e) {
   const types = e.dataTransfer && e.dataTransfer.types;
   if (!types) return false;
@@ -2319,23 +2323,23 @@ function hideGlobalDropOverlay() {
   dz.classList.remove("dragover");
 }
 window.addEventListener("dragenter", (e) => {
-  if (!hasDraggedFiles(e)) return;
+  if (!isUploadModalOpen() || !hasDraggedFiles(e)) return;
   e.preventDefault();
   globalDragDepth++;
   if ($("globalDropOverlay")) $("globalDropOverlay").classList.add("show");
 });
 window.addEventListener("dragover", (e) => {
-  if (!hasDraggedFiles(e)) return;
+  if (!isUploadModalOpen() || !hasDraggedFiles(e)) return;
   e.preventDefault();
   if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
 });
 window.addEventListener("dragleave", (e) => {
-  if (!hasDraggedFiles(e)) return;
+  if (!isUploadModalOpen() || !hasDraggedFiles(e)) return;
   globalDragDepth = Math.max(0, globalDragDepth - 1);
   if (globalDragDepth === 0) hideGlobalDropOverlay();
 });
 window.addEventListener("drop", (e) => {
-  if (!hasDraggedFiles(e)) return;
+  if (!isUploadModalOpen() || !hasDraggedFiles(e)) return;
   e.preventDefault();
   hideGlobalDropOverlay();
   const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
