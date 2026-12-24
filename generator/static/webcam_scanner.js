@@ -4952,9 +4952,11 @@ export class WebcamFaceScanner {
         const autoAllowed = this.cardAutoArmed && (isRetake ? retakeGraceDone : cardShotIdx > 0);
         const steadyOk = autoAllowed && centeredOk && levelOk && eyesOk && distOk && velOk && !inFlash && !this._capturingCard;
 
-        // Always keep manual capture enabled whenever a face is detected so user stays in full control
-        if (!this._capturingCard && btn) {
-          btn.disabled = false;
+        // Disable/grey out manual capture button once the 3-shot auto sequence has started
+        if (btn) {
+          const seqRunning = this.cardAutoArmed || this.cardShots.some(Boolean) || this._capturingCard;
+          btn.disabled = seqRunning;
+          btn.classList.toggle("btn-ready-breathe", !seqRunning && !this._capturingCard);
         }
 
         const cueY = Math.min(
@@ -5373,12 +5375,13 @@ export class WebcamFaceScanner {
     const btn = this._el("btnWcCaptureCard");
     if (btn) {
       const spaceHint = IS_IOS_OR_MOBILE ? "" : " (Space)";
-      if (this.retakeSingleShotIdx !== null) {
-        btn.textContent = `Capture Shot #${targetIdx + 1}${spaceHint}`;
-      } else if (targetIdx === 0 && !this.cardAutoArmed) {
-        btn.textContent = `Start 3-Shot Capture${spaceHint}`;
+      const seqRunning = this.cardAutoArmed || this.cardShots.some(Boolean);
+      if (seqRunning) {
+        btn.disabled = true;
+        btn.classList.remove("btn-ready-breathe");
+        btn.textContent = `Auto-capturing ${targetIdx + 1}/3...`;
       } else {
-        btn.textContent = `Capture Shot ${targetIdx + 1}/3${spaceHint}`;
+        btn.textContent = `Start 3-Shot Capture${spaceHint}`;
       }
     }
     const resetLiveBtn = this._el("btnWcLiveResetShots");
@@ -5883,7 +5886,9 @@ export class WebcamFaceScanner {
     } finally {
       this._capturingCard = false;
       if (capBtn && this.phase === "card_live") {
-        capBtn.disabled = !this.latestLmPx;
+        const seqRunning = this.cardAutoArmed || this.cardShots.some(Boolean);
+        capBtn.disabled = seqRunning || !this.latestLmPx;
+        capBtn.classList.toggle("btn-ready-breathe", !seqRunning && !!this.latestLmPx);
       }
     }
   }
