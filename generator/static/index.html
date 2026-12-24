@@ -6,16 +6,16 @@
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net/pyodide/v0.27.5/ https://cdn.jsdelivr.net/npm/manifold-3d@3.0.0/ https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/; worker-src 'self' blob:; connect-src 'self' https://cdn.jsdelivr.net/pyodide/v0.27.5/ https://cdn.jsdelivr.net/npm/manifold-3d@3.0.0/ https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/ blob: data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'none';" />
   <title>Third Eye VR Suite (TEVRS) - Custom 3D-Scanned VR Gaskets, Molds, Mods &amp; More!</title>
-  <link rel="icon" type="image/png" href="./static/favicon.png?v=20261224by" />
-  <link rel="apple-touch-icon" href="./static/favicon.png?v=20261224by" />
-  <link rel="stylesheet" href="./static/styles.css?v=20261224by" />
+  <link rel="icon" type="image/png" href="./static/favicon.png?v=20261224bz" />
+  <link rel="apple-touch-icon" href="./static/favicon.png?v=20261224bz" />
+  <link rel="stylesheet" href="./static/styles.css?v=20261224bz" />
 </head>
 <body>
 <!-- FULL-SCREEN ENGINE BOOT OVERLAY (blocks clicks until CAD runtime is ready) -->
 <div class="boot-overlay" id="bootOverlay">
   <div class="boot-card">
     <div class="boot-eye-stage" id="bootEyeStage">
-      <img class="boot-logo-img" src="./static/tevrs_loading_logo.png?v=20261224by" alt="Third Eye VR Suite" draggable="false" />
+      <img class="boot-logo-img" src="./static/tevrs_loading_logo.png?v=20261224bz" alt="Third Eye VR Suite" draggable="false" />
     </div>
     <div class="boot-pct-row">
       <span id="bootPct">0%</span>
@@ -49,7 +49,7 @@
   <aside class="sidebar">
     <div class="brand">
       <div class="brand-banner-wrap">
-        <img class="brand-banner-img" src="./static/tevrs_banner.png?v=20261224by" alt="Third Eye VR Suite - Open the Third Eye to unlock your Headset" draggable="false" />
+        <img class="brand-banner-img" src="./static/tevrs_banner.png?v=20261224bz" alt="Third Eye VR Suite - Open the Third Eye to unlock your Headset" draggable="false" />
         <button type="button" class="brand-eye-hotspot" id="brandEyeLogo" aria-label="Third Eye"></button>
       </div>
       <div class="headset-picker" role="radiogroup" aria-label="Headset Brand">
@@ -645,7 +645,11 @@
         <span>X-Ray Conflicts</span>
       </label>
       <div class="layers-preview-extras hidden" id="layersPreviewExtras">
-        <button type="button" class="live-heatmap-pill active layers-heatmap-btn" id="btnFitHeatmap" title="Real-time face-to-cushion contact heatmap (White-Cyan: seal edge · Yellow: light · Orange: firm · Magenta: deep overlap)">Fit Heatmap</button>
+        <button type="button" class="live-heatmap-pill active layers-heatmap-btn" id="btnFitHeatmap" title="Real-time face-to-cushion contact heatmap (White-Cyan: light seal edge · Yellow: soft · Orange: firm · Red/Magenta: hits first / deepest contact)">Fit Heatmap</button>
+        <div class="layers-heatmap-legend" aria-hidden="true">
+          <div class="layers-heatmap-bar"></div>
+          <div class="layers-heatmap-labels"><span>Light</span><span>Hits first</span></div>
+        </div>
         <div class="layers-nose-row" id="wrapNoseBlockerPreview" data-tip="Switch the 3D preview between Valve's standard included Light Blocker and Valve's optional Extended Light Blocker (preview only).">
           <span class="layers-nose-lbl">Blocker</span>
           <div class="nose-seg" id="segNoseBlockerTuner">
@@ -1322,7 +1326,7 @@
         <div class="wc-setup-actions">
           <a id="btnWcDownloadIrisBall" class="btn btn-sm wc-ball-dl wc-setup-dl-btn wc-setup-dl-card" href="#" download="calibration_ball_40mm_iris.stl" title="Download our support-free 40.00 mm Third Eye Tool STL (~15 min print)">
             <span class="wc-setup-dl-label">⬇ Download 3D-Print STL</span>
-            <img class="wc-stl-model-svg" src="./static/third_eye_tool_icon.svg?v=20261224by" alt="Third Eye Tool 3D model icon" draggable="false" />
+            <img class="wc-stl-model-svg" src="./static/third_eye_tool_icon.svg?v=20261224bz" alt="Third Eye Tool 3D model icon" draggable="false" />
             <span class="wc-setup-dl-sub">Click to download · 40 mm (.stl)</span>
           </a>
           <div class="wc-noref-icon-wrap hidden" id="wcNoRefIcon" aria-hidden="true">
@@ -1464,6 +1468,6 @@
 </div>
 
 <div class="ui-tooltip" id="uiTooltip" role="tooltip"></div>
-<script type="module" src="./static/app.js?v=20261224by"></script>
+<script type="module" src="./static/app.js?v=20261224bz"></script>
 </body>
 </html>

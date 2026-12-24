@@ -4750,6 +4750,26 @@ body.is-third-eye-glow .brand-banner-img {
   border: 2px solid #0c2231;
   box-shadow: 0 0 6px rgba(253, 224, 71, 0.75);
 }
+.layers-heatmap-legend {
+  width: 100%;
+  margin-top: -2px;
+  margin-bottom: 2px;
+}
+.layers-heatmap-bar {
+  height: 5px;
+  width: 100%;
+  border-radius: 999px;
+  background: linear-gradient(to right, #d8f3ff 0%, #00e5c0 24%, #fde047 52%, #ff6b10 78%, #ef4444 100%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.layers-heatmap-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 9px;
+  color: var(--muted);
+  margin-top: 2px;
+  line-height: 1;
+}
 #webcamScannerModal.is-ring-light {
   background: var(--wc-ring-bg, rgba(220, 224, 230, 0.98)) !important;
   transition: background 0.85s ease-out;

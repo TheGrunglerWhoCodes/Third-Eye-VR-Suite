@@ -1991,11 +1991,11 @@ async function runAutoSnugTight(showNotification = true) {
         const sy = Number(res.shift_xyz[1]);
         if (Number.isFinite(sx)) {
           $("shiftX").value = sx.toFixed(1);
-          if ($("valShiftX")) $("valShiftX").textContent = sx.toFixed(1);
+          if ($("valShiftX")) $("valShiftX").textContent = `${sx.toFixed(1)} mm`;
         }
         if (Number.isFinite(sy)) {
           $("shiftY").value = sy.toFixed(1);
-          if ($("valShiftY")) $("valShiftY").textContent = sy.toFixed(1);
+          if ($("valShiftY")) $("valShiftY").textContent = `${sy.toFixed(1)} mm`;
         }
       }
       await updateFaceTransformPreview();
