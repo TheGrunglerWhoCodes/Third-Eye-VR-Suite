@@ -507,7 +507,9 @@ def load_ict_basis(basis_path: str | Path | None = None, n_fit_modes: int = 45) 
     nose_tip_vidx = int(raw["nose_tip_vidx"])
     sil_vidx = raw["sil_vidx"].astype(np.int32)
 
-    # Deduplicated ordered fit landmark list + weights
+    # Deduplicated ordered fit landmark list + weights (use all 468 MP landmarks;
+    # keep Tier A/B/C rigidity weights and include the remaining 288 at gentle weight 0.45
+    # so denser contour coverage helps without letting lips/beards override upper-face anchors)
     lm_ids: list[int] = []
     lm_wts: list[float] = []
     seen: set[int] = set()
@@ -517,6 +519,11 @@ def load_ict_basis(basis_path: str | Path | None = None, n_fit_modes: int = 45) 
                 seen.add(idx)
                 lm_ids.append(idx)
                 lm_wts.append(w)
+    for idx in range(468):
+        if idx not in seen:
+            seen.add(idx)
+            lm_ids.append(idx)
+            lm_wts.append(0.45)
     lm_ids_arr = np.asarray(lm_ids, dtype=np.int32)
     lm_wts_arr = np.asarray(lm_wts, dtype=np.float64)
 
