@@ -4,7 +4,7 @@
 
 # Third Eye VR Suite (TEVRS) **(vibe-coded)**
 
-**Live App:** https://thegrunglerwhocodes.github.io/Steam-Frame-Interface-Studio/
+**Live App:** https://thegrunglerwhocodes.github.io/Third-Eye-VR-Suite/
 
 Sub-millimeter VR face scanning, powered by a 40 mm printed target. Most webcam scanners guess your scale from locking on your eyes. This tool doesn't: it locks onto *ours*. A known 40 mm 3D-printed forehead calibration sphere with a flat seating base and high-contrast target marks backed by a 96-ray physical Lambertian limb-edge model (solving surface shading falloff, background skin, and camera blur in closed form), a robust Gauss-Newton 3D perspective tangent-cone solver, outward-cast recovery, and contact-anchored forehead-to-pupil depth correction to measure true 3D depth and IPD in any room lighting.
 
