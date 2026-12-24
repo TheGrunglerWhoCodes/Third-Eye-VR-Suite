@@ -1,5 +1,5 @@
 /**
- * Steam Frame Interface Studio - Browser Pyodide + manifold-3d WASM Web Worker.
+ * Third Eye VR Suite (TEVRS) - Browser Pyodide + manifold-3d WASM Web Worker.
  *
  * Runs the exact same Python CAD engine (`generator/engine.py`, `face_fusion.py`, `verify.py`)
  * 100% locally inside the user's browser with zero backend server and zero face-scan upload.
@@ -15,7 +15,11 @@ let pyodide = null;
 let ready = false;
 let baseUrl = "./";
 let webcamFilesManifest = [];
+let headsetPacksManifest = {};
+let headsetPackMap = {};
+const mountedHeadsetPacks = new Set(["valve_cad"]);
 let skimageLoaded = false;
+let matplotlibLoaded = false;
 
 function emitStatus(stage, pct) {
   self.postMessage({ type: "init_progress", stage, pct });
@@ -195,35 +199,51 @@ async function fetchBytes(relPath, cacheBust = false) {
 let mountedWebcamBasisModel = null;
 let mountedWebcamBasisDst = null;
 
-async function ensureWebcamBasisMounted(basisModel = "gnm", progressFn = null) {
+async function ensureWebcamBasisMounted(_basisModel = "gnm", progressFn = null) {
   if (!webcamFilesManifest.length) return;
-  const reqModel = String(basisModel || "gnm").toLowerCase() === "flame" ? "flame" : "gnm";
   const target =
-    webcamFilesManifest.find((item) => item.model === reqModel)
-    || webcamFilesManifest.find((item) => item.src.includes(reqModel))
+    webcamFilesManifest.find((item) => item.model === "gnm")
+    || webcamFilesManifest.find((item) => item.src.includes("gnm"))
     || webcamFilesManifest[0];
   if (!target) return;
-  const targetModel = target.model || reqModel;
+  const targetModel = target.model || "gnm";
   if (mountedWebcamBasisModel === targetModel) return;
 
   const fs = pyodide.FS;
-  // Unlink any previously mounted alternate basis so only ONE basis ever occupies mobile Safari RAM!
-  if (mountedWebcamBasisDst && mountedWebcamBasisDst !== `/app/${target.dst}`) {
-    try { fs.unlink(mountedWebcamBasisDst); } catch (_) {}
-    mountedWebcamBasisModel = null;
-    mountedWebcamBasisDst = null;
-  }
-
-  const label = targetModel === "flame"
-    ? "FLAME 2023 Open parametric face model (1.5 MB)"
-    : "Google GNM v4 parametric face model (3.4 MB)";
-  if (progressFn) progressFn(`Loading ${label}...`, 6);
+  if (progressFn) progressFn("Loading Google GNM v4 parametric face model (3.4 MB)...", 6);
   const bytes = await fetchBytes(target.src, true);
   const dst = `/app/${target.dst}`;
   ensureDir(fs, dst.slice(0, dst.lastIndexOf("/")));
   fs.writeFile(dst, bytes);
   mountedWebcamBasisModel = targetModel;
   mountedWebcamBasisDst = dst;
+}
+
+async function ensureHeadsetPackMounted(headsetId, progressFn = null) {
+  const hid = String(headsetId || "steam_frame").toLowerCase();
+  const pack = headsetPackMap[hid] || (hid.startsWith("bsb") ? "bsb_cad" : "valve_cad");
+  if (!pack || mountedHeadsetPacks.has(pack)) return;
+  const items = headsetPacksManifest[pack] || [];
+  if (!items.length) {
+    mountedHeadsetPacks.add(pack);
+    return;
+  }
+  if (progressFn) progressFn(`Loading ${pack.replace(/_cad$/, "").toUpperCase()} CAD reference pack...`, 6);
+  const fs = pyodide.FS;
+  const bufs = await Promise.all(items.map((item) => fetchBytes(item.src, false)));
+  for (let i = 0; i < items.length; i++) {
+    const dst = `/app/${items[i].dst}`;
+    ensureDir(fs, dst.slice(0, dst.lastIndexOf("/")));
+    fs.writeFile(dst, bufs[i]);
+  }
+  mountedHeadsetPacks.add(pack);
+}
+
+async function ensureMatplotlibLoaded(progressFn = null) {
+  if (matplotlibLoaded) return;
+  if (progressFn) progressFn("Loading Matplotlib for cross-section & text rendering...", 4);
+  await pyodide.loadPackage(["matplotlib"]);
+  matplotlibLoaded = true;
 }
 
 async function ensureSkimageLoaded(cfg, progressFn = null) {
@@ -267,6 +287,8 @@ async function initRuntime(siteBaseUrl) {
     const manifest = await manifestResp.json();
     manifestBuildId = manifest.build_id || "";
     webcamFilesManifest = manifest.webcam_files || [];
+    headsetPacksManifest = manifest.headset_packs || {};
+    headsetPackMap = manifest.headset_pack_map || {};
     const filesToMount = manifest.files || [];
     const downloaded = new Array(filesToMount.length);
     const batchSize = 8;
@@ -284,10 +306,10 @@ async function initRuntime(siteBaseUrl) {
   globalThis._bvhBridge = createBvhBridge();
   pyodide = py;
 
-  // Load core scientific stack (scikit-image ~20 MB is lazy-loaded only if MJF PA12 hollowing is used!)
-  emitStatus("Loading NumPy, SciPy, Shapely & Matplotlib...", 45);
+  // Load core scientific stack (matplotlib & scikit-image are lazy-loaded on demand to cut cold-boot RAM!)
+  emitStatus("Loading NumPy, SciPy & Shapely...", 45);
   const [, { filesToMount, downloaded }] = await Promise.all([
-    pyodide.loadPackage(["numpy", "scipy", "shapely", "matplotlib"]),
+    pyodide.loadPackage(["numpy", "scipy", "shapely"]),
     assetsPromise,
   ]);
 
@@ -349,6 +371,7 @@ from generator.engine import (
     generate_interface,
     sample_sg08_stations,
 )
+from generator.headsets import public_headset_profiles
 from generator.face_fusion import compute_headset_transform, estimate_optimal_headset_pitch, fuse_face_scans, place_face_in_headset, stage_single_scan
 from generator.verify import audit_and_package, solve_tight_eye_relief, solve_verified_autofix
 
@@ -370,6 +393,7 @@ except Exception as _e:
 def _get_defaults_json():
     return json.dumps(dict(
         defaults={m: default_config(m) for m in ("custom_face", "custom_1piece_tpu", "stock_spacer", "stock_2piece")},
+        headsets=public_headset_profiles(),
         magnet_presets=MAGNET_PRESETS,
         peg_presets=PEG_PRESETS,
         full_valve_cad_detected=False,
@@ -433,6 +457,7 @@ def _preview_transform(payload_json):
     data = json.loads(payload_json)
     known_ipd = data.get("known_ipd_mm")
     base_pitch = float(data.get("base_pitch_deg", 0.0))
+    headset = str(data.get("headset", "steam_frame"))
     sweet_spot = None
     scan_job_id = data.get("scan_job_id")
     if data.get("solve_sweet_spot") and scan_job_id:
@@ -444,6 +469,7 @@ def _preview_transform(payload_json):
                 eye_relief_mm=float(data.get("eye_relief_mm", 16.5)),
                 known_ipd_mm=float(known_ipd) if known_ipd else None,
                 shift_xyz=tuple(float(x) for x in data.get("shift_xyz", [0.0, 0.0, 0.0])),
+                headset=headset,
             )
             base_pitch = float(sweet_spot["base_pitch_deg"])
     T, info = compute_headset_transform(
@@ -453,6 +479,7 @@ def _preview_transform(payload_json):
         shift_xyz=tuple(float(x) for x in data.get("shift_xyz", [0.0, 0.0, 0.0])),
         known_ipd_mm=float(known_ipd) if known_ipd else None,
         base_pitch_deg=base_pitch,
+        headset=headset,
     )
     info["transform_4x4"] = T.tolist()
     if sweet_spot is not None:
@@ -466,6 +493,7 @@ def _preview_cushion(payload_json):
     job_id = payload.get("job_id")
     landmarks = payload.get("landmarks")
     known_ipd = cfg.get("photogrammetry_known_ipd_mm") if cfg.get("photogrammetry_ipd_scale") else None
+    headset = str(cfg.get("headset", "steam_frame"))
     face_path = None
     T = None
     if scan_job_id:
@@ -482,6 +510,7 @@ def _preview_cushion(payload_json):
                     shift_xyz=tuple(float(x) for x in cfg.get("shift_xyz", [0.0, 0.0, 0.0])),
                     known_ipd_mm=float(known_ipd) if known_ipd else None,
                     base_pitch_deg=float(cfg.get("base_pitch_deg", 0.0)),
+                    headset=headset,
                 )
                 face_path = native_ply
     if face_path is None and job_id:
@@ -527,9 +556,10 @@ def _run_generate(job_id, payload_json, progress_fn):
             raise FileNotFoundError(f"Fused face mesh missing for scan {scan_job_id}")
         if not lm:
             lm = json.load(open(sdir / "fusion_report.json"))["landmarks_auto"]
-        set_prog("Placing fused face scan in Valve headset coordinates...", 6)
+        set_prog("Placing fused face scan in headset coordinates...", 6)
         known_ipd = cfg.get("photogrammetry_known_ipd_mm") if cfg.get("photogrammetry_ipd_scale") else None
         base_pitch = float(cfg.get("base_pitch_deg", 0.0))
+        headset = str(cfg.get("headset", "steam_frame"))
         placed_face = bdir / "placed_face.ply"
         place_info = place_face_in_headset(
             fused_ply, placed_face,
@@ -539,6 +569,7 @@ def _run_generate(job_id, payload_json, progress_fn):
             shift_xyz=tuple(float(x) for x in cfg.get("shift_xyz", [0.0, 0.0, 0.0])),
             known_ipd_mm=float(known_ipd) if known_ipd else None,
             base_pitch_deg=base_pitch,
+            headset=headset,
         )
         prev_ply = sdir / "fused_face_preview.ply"
         if prev_ply.exists():
@@ -550,6 +581,7 @@ def _run_generate(job_id, payload_json, progress_fn):
                 shift_xyz=tuple(float(x) for x in cfg.get("shift_xyz", [0.0, 0.0, 0.0])),
                 known_ipd_mm=float(known_ipd) if known_ipd else None,
                 base_pitch_deg=base_pitch,
+                headset=headset,
             )
         with open(bdir / "face_placement.json", "w") as f:
             json.dump(place_info, f, indent=2)
@@ -585,7 +617,8 @@ def _solve_tight_fit(payload_json):
     if not lm and (sdir / "fusion_report.json").exists():
         lm = json.load(open(sdir / "fusion_report.json")).get("landmarks_auto")
     cfg = payload.get("config") or {}
-    res = solve_tight_eye_relief(native_ply, lm["pupil_L"], lm["pupil_R"], lm["nose_tip"], cfg)
+    preset = payload.get("preset") or cfg.get("snugness_preset") or "thin"
+    res = solve_tight_eye_relief(native_ply, lm["pupil_L"], lm["pupil_R"], lm["nose_tip"], cfg, preset=preset)
     gc.collect()
     return json.dumps(res)
 
@@ -599,6 +632,15 @@ def _reconstruct_webcam_scan(scan_id, payload_json, progress_fn):
         payload, sdir,
         progress_cb=lambda s, p: progress_fn(str(s), int(p)),
     )
+    gc.collect()
+    return json.dumps(rep)
+
+def _reblend_webcam_scan(scan_id, fits_json, basis_model):
+    import json, gc
+    from generator.webcam_reconstruct import reblend_webcam_scan
+    fits = json.loads(fits_json)
+    sdir = SCANS_DIR / scan_id
+    rep = reblend_webcam_scan(sdir, fits, basis_model=basis_model)
     gc.collect()
     return json.dumps(rep)
 `);
@@ -696,16 +738,41 @@ self.onmessage = async (ev) => {
       return;
     }
 
+    if (cmd === "reblend_webcam_scan") {
+      const scanId = String(payload?.scan_job_id || "");
+      await ensureWebcamBasisMounted(payload?.basis_model || "gnm");
+      const repJson = pyodide.globals.get("_reblend_webcam_scan")(
+        scanId,
+        JSON.stringify(payload?.fits || []),
+        payload?.basis_model || "gnm",
+      );
+      self.postMessage({ id, ok: true, result: { scan_job_id: scanId, report: JSON.parse(repJson) } });
+      return;
+    }
+
     if (cmd === "reconstruct_webcam_scan") {
       const scanId = Math.random().toString(16).slice(2, 12);
       const progressFn = (stage, pct) => {
         self.postMessage({ type: "rpc_progress", id, stage, pct });
       };
       await ensureWebcamBasisMounted(payload?.basis_model || "gnm", progressFn);
+      await ensureMatplotlibLoaded(progressFn);
       const repJson = pyodide.globals.get("_reconstruct_webcam_scan")(
         scanId,
         JSON.stringify(payload || {}),
         progressFn,
+      );
+      self.postMessage({ id, ok: true, result: { scan_job_id: scanId, report: JSON.parse(repJson) } });
+      return;
+    }
+
+    if (cmd === "reblend_webcam_scan") {
+      const scanId = String(payload?.scan_job_id || "");
+      await ensureWebcamBasisMounted(payload?.basis_model || "gnm");
+      const repJson = pyodide.globals.get("_reblend_webcam_scan")(
+        scanId,
+        JSON.stringify(payload?.fits || []),
+        payload?.basis_model || "gnm",
       );
       self.postMessage({ id, ok: true, result: { scan_job_id: scanId, report: JSON.parse(repJson) } });
       return;
@@ -718,12 +785,14 @@ self.onmessage = async (ev) => {
     }
 
     if (cmd === "solve_tight_fit") {
+      await ensureHeadsetPackMounted(payload?.config?.headset);
       const outJson = pyodide.globals.get("_solve_tight_fit")(JSON.stringify(payload));
       self.postMessage({ id, ok: true, result: JSON.parse(outJson) });
       return;
     }
 
     if (cmd === "preview_cushion") {
+      await ensureHeadsetPackMounted(payload?.config?.headset);
       const resTuple = pyodide.globals.get("_preview_cushion")(JSON.stringify(payload));
       const pyBytes = resTuple.get(0);
       const metaJson = resTuple.get(1);
@@ -743,6 +812,8 @@ self.onmessage = async (ev) => {
         self.postMessage({ type: "rpc_progress", id, stage, pct });
       };
       const cfgObj = (payload && payload.config) || {};
+      await ensureHeadsetPackMounted(cfgObj.headset, progressFn);
+      await ensureMatplotlibLoaded(progressFn);
       await ensureSkimageLoaded(cfgObj, progressFn);
       const outJson = pyodide.globals.get("_run_generate")(jobId, JSON.stringify(payload), progressFn);
       self.postMessage({ id, ok: true, result: JSON.parse(outJson) });

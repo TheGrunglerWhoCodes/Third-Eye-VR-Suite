@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Flask Web UI Backend for Steam Frame Interface Studio.
+"""Local Flask Web UI Backend for Third Eye VR Suite (TEVRS).
 
 Run with:
     .venv/bin/python -m generator.app --port 5050
@@ -19,6 +19,7 @@ os.environ.setdefault("MPLCONFIGDIR", "/tmp/mpl")
 from flask import Flask, Response, jsonify, request, send_from_directory
 
 from . import GEN_ROOT, REPO_ROOT, resolve_valve_cad
+from .headsets import get_headset_profile, public_headset_profiles, resolve_pack_dir
 from .engine import (
     MAGNET_PRESETS,
     PEG_PRESETS,
@@ -30,11 +31,18 @@ from .engine import (
 )
 from .face_fusion import compute_headset_transform, estimate_optimal_headset_pitch, fuse_face_scans, place_face_in_headset
 from .verify import audit_and_package, solve_tight_eye_relief, solve_verified_autofix
-from .webcam_reconstruct import reconstruct_webcam_face
+from .webcam_reconstruct import reblend_webcam_scan, reconstruct_webcam_face
 
 
 def create_app(jobs_root: Path | None = None, valve_cad_override: Path | None = None) -> Flask:
     app = Flask(__name__, static_folder=str(GEN_ROOT / "static"), static_url_path="/static")
+    app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
+
+    @app.after_request
+    def _no_cache_dev_static(resp):
+        if request.path.startswith("/static/") or request.path == "/":
+            resp.headers["Cache-Control"] = "no-store, must-revalidate"
+        return resp
     jobs_dir = Path(jobs_root) if jobs_root else (REPO_ROOT / "outputs" / "generator_jobs")
     scans_dir = jobs_dir / "scans"
     builds_dir = jobs_dir / "builds"
@@ -69,6 +77,7 @@ def create_app(jobs_root: Path | None = None, valve_cad_override: Path | None = 
     def api_defaults():
         return jsonify(dict(
             defaults={m: default_config(m) for m in ("custom_face", "custom_1piece_tpu", "stock_spacer", "stock_2piece")},
+            headsets=public_headset_profiles(),
             magnet_presets=MAGNET_PRESETS,
             peg_presets=PEG_PRESETS,
             full_valve_cad_detected=vc["full_cad_dir"] is not None,
@@ -132,6 +141,25 @@ def create_app(jobs_root: Path | None = None, valve_cad_override: Path | None = 
             traceback.print_exc()
             return jsonify(error=str(e)), 400
 
+    @app.route("/api/scans/webcam/reblend", methods=["POST"])
+    def api_scans_webcam_reblend():
+        payload = request.get_json(force=True) or {}
+        scan_id = str(payload.get("scan_job_id") or "").strip()
+        fits = payload.get("fits") or []
+        if not scan_id or not fits:
+            return jsonify(error="scan_job_id and at least 1 kept fit are required."), 400
+        sdir = scans_dir / scan_id
+        if not sdir.exists():
+            return jsonify(error="Scan directory not found."), 404
+        try:
+            rep = reblend_webcam_scan(sdir, fits, basis_model=payload.get("basis_model"))
+            with lock:
+                scan_jobs[scan_id] = dict(status="done", stage="Re-averaged scan ready", progress=100, report=rep, error=None)
+            return jsonify(scan_job_id=scan_id, report=rep)
+        except Exception as e:
+            traceback.print_exc()
+            return jsonify(error=str(e)), 400
+
     @app.route("/api/scans/<scan_id>")
     def api_scan_status(scan_id: str):
         with lock:
@@ -154,6 +182,7 @@ def create_app(jobs_root: Path | None = None, valve_cad_override: Path | None = 
         try:
             known_ipd = data.get("known_ipd_mm")
             base_pitch = float(data.get("base_pitch_deg", 0.0))
+            headset = str(data.get("headset", "steam_frame"))
             sweet_spot = None
             scan_job_id = data.get("scan_job_id")
             if data.get("solve_sweet_spot") and scan_job_id:
@@ -165,6 +194,7 @@ def create_app(jobs_root: Path | None = None, valve_cad_override: Path | None = 
                         eye_relief_mm=float(data.get("eye_relief_mm", 16.5)),
                         known_ipd_mm=float(known_ipd) if known_ipd else None,
                         shift_xyz=tuple(float(x) for x in data.get("shift_xyz", [0.0, 0.0, 0.0])),
+                        headset=headset,
                     )
                     base_pitch = float(sweet_spot["base_pitch_deg"])
             T, info = compute_headset_transform(
@@ -174,6 +204,7 @@ def create_app(jobs_root: Path | None = None, valve_cad_override: Path | None = 
                 shift_xyz=tuple(float(x) for x in data.get("shift_xyz", [0.0, 0.0, 0.0])),
                 known_ipd_mm=float(known_ipd) if known_ipd else None,
                 base_pitch_deg=base_pitch,
+                headset=headset,
             )
             info["transform_4x4"] = T.tolist()
             if sweet_spot is not None:
@@ -196,9 +227,10 @@ def create_app(jobs_root: Path | None = None, valve_cad_override: Path | None = 
             if not lm and (scans_dir / scan_job_id / "fusion_report.json").exists():
                 lm = json.load(open(scans_dir / scan_job_id / "fusion_report.json")).get("landmarks_auto")
             cfg = payload.get("config") or {}
+            preset = payload.get("preset") or cfg.get("snugness_preset") or "thin"
             res = solve_tight_eye_relief(
                 native_ply, lm["pupil_L"], lm["pupil_R"], lm["nose_tip"],
-                cfg, valve_cad_override=valve_cad_override,
+                cfg, valve_cad_override=valve_cad_override, preset=preset,
             )
             return jsonify(res)
         except Exception as e:
@@ -230,6 +262,7 @@ def create_app(jobs_root: Path | None = None, valve_cad_override: Path | None = 
                             shift_xyz=tuple(float(x) for x in cfg.get("shift_xyz", [0.0, 0.0, 0.0])),
                             known_ipd_mm=float(known_ipd) if known_ipd else None,
                             base_pitch_deg=float(cfg.get("base_pitch_deg", 0.0)),
+                            headset=str(cfg.get("headset", "steam_frame")),
                         )
                         face_path = native_ply
             if face_path is None and job_id:
@@ -261,6 +294,9 @@ def create_app(jobs_root: Path | None = None, valve_cad_override: Path | None = 
     def api_generate():
         payload = request.get_json(force=True)
         cfg = payload.get("config") or {}
+        prof = get_headset_profile(cfg.get("headset"))
+        if prof.get("coming_soon"):
+            return jsonify(error=f"{prof['name']} generation is coming soon and not yet enabled."), 400
         scan_job_id = payload.get("scan_job_id")
         landmarks = payload.get("landmarks")
         job_id = uuid.uuid4().hex[:10]
@@ -288,9 +324,10 @@ def create_app(jobs_root: Path | None = None, valve_cad_override: Path | None = 
                     if not lm:
                         rep = json.load(open(sdir / "fusion_report.json"))
                         lm = rep["landmarks_auto"]
-                    set_prog("Placing fused face scan in Valve headset coordinates...", 6)
+                    set_prog("Placing fused face scan in headset coordinates...", 6)
                     known_ipd = cfg.get("photogrammetry_known_ipd_mm") if cfg.get("photogrammetry_ipd_scale") else None
                     base_pitch = float(cfg.get("base_pitch_deg", 0.0))
+                    headset = str(cfg.get("headset", "steam_frame"))
                     placed_face = bdir / "placed_face.ply"
                     place_info = place_face_in_headset(
                         fused_ply, placed_face,
@@ -300,6 +337,7 @@ def create_app(jobs_root: Path | None = None, valve_cad_override: Path | None = 
                         shift_xyz=tuple(float(x) for x in cfg.get("shift_xyz", [0.0, 0.0, 0.0])),
                         known_ipd_mm=float(known_ipd) if known_ipd else None,
                         base_pitch_deg=base_pitch,
+                        headset=headset,
                     )
                     # Also save lightweight placed preview PLY for fast 3D result viewer overlay
                     prev_ply = sdir / "fused_face_preview.ply"
@@ -312,6 +350,7 @@ def create_app(jobs_root: Path | None = None, valve_cad_override: Path | None = 
                             shift_xyz=tuple(float(x) for x in cfg.get("shift_xyz", [0.0, 0.0, 0.0])),
                             known_ipd_mm=float(known_ipd) if known_ipd else None,
                             base_pitch_deg=base_pitch,
+                            headset=headset,
                         )
                     with open(bdir / "face_placement.json", "w") as f:
                         json.dump(place_info, f, indent=2)
@@ -368,20 +407,6 @@ def create_app(jobs_root: Path | None = None, valve_cad_override: Path | None = 
     def api_job_files(job_id: str, relpath: str):
         return send_from_directory(str(builds_dir / job_id), relpath)
 
-    @app.route("/api/assets/valve/<path:relpath>")
-    def api_valve_assets(relpath: str):
-        # Serve vendored preview, core/, or head_strap/ reference STLs
-        parts = Path(relpath).parts
-        if len(parts) == 1 and parts[0] == "steam_frame_headset_preview.stl":
-            p = GEN_ROOT / "assets" / "valve_cad"
-            if (p / parts[0]).exists():
-                return send_from_directory(str(p), parts[0])
-        if len(parts) == 2 and parts[0] == "core":
-            return send_from_directory(str(vc["core"]), parts[1])
-        if len(parts) == 2 and parts[0] == "head_strap":
-            return send_from_directory(str(vc["head_strap"]), parts[1])
-        return jsonify(error="Asset not found"), 404
-
     @app.route("/api/assets/webcam/<filename>")
     def api_webcam_assets(filename: str):
         wc_dir = GEN_ROOT / "assets" / "webcam_scanner"
@@ -389,11 +414,40 @@ def create_app(jobs_root: Path | None = None, valve_cad_override: Path | None = 
             return send_from_directory(str(wc_dir), filename)
         return jsonify(error="Webcam asset not found"), 404
 
+    @app.route("/api/assets/<pack>/<path:relpath>")
+    def api_headset_pack_assets(pack: str, relpath: str):
+        # Generic headset CAD pack asset route (supports valve/bsb/index/quest* aliases or direct <pack>_cad names)
+        if pack in ("valve", "valve_cad"):
+            parts = Path(relpath).parts
+            if len(parts) == 1 and parts[0] in ("steam_frame_headset_preview.stl", "steam_frame_headset_preview.ply"):
+                p = GEN_ROOT / "assets" / "valve_cad"
+                if (p / parts[0]).exists():
+                    return send_from_directory(str(p), parts[0])
+            if len(parts) == 2 and parts[0] == "core":
+                return send_from_directory(str(vc["core"]), parts[1])
+            if len(parts) == 2 and parts[0] == "head_strap":
+                return send_from_directory(str(vc["head_strap"]), parts[1])
+            return jsonify(error="Asset not found"), 404
+        pack_dir = resolve_pack_dir(pack).resolve()
+        assets_root = (GEN_ROOT / "assets").resolve()
+        try:
+            pack_dir.relative_to(assets_root)
+        except ValueError:
+            return jsonify(error="Invalid asset pack"), 400
+        target = (pack_dir / relpath).resolve()
+        try:
+            target.relative_to(pack_dir)
+        except ValueError:
+            return jsonify(error="Invalid asset path"), 400
+        if target.is_file():
+            return send_from_directory(str(pack_dir), str(target.relative_to(pack_dir).as_posix()))
+        return jsonify(error=f"Asset not found in pack '{pack}'"), 404
+
     return app
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Steam Frame Interface Studio - Local Interface Generator Web UI")
+    parser = argparse.ArgumentParser(description="Third Eye VR Suite (TEVRS) - Local Generator Web UI")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=5050)
     parser.add_argument("--jobs-dir", type=Path, default=None)
@@ -401,7 +455,7 @@ def main():
     args = parser.parse_args()
 
     app = create_app(jobs_root=args.jobs_dir, valve_cad_override=args.valve_cad)
-    print(f"\n=== Steam Frame Interface Studio running at http://{args.host}:{args.port} ===\n")
+    print(f"\n=== Third Eye VR Suite (TEVRS) running at http://{args.host}:{args.port} ===\n")
     app.run(host=args.host, port=args.port, debug=False, threaded=True)
 
 

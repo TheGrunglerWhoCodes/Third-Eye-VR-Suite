@@ -1,6 +1,6 @@
 /**
  * High-Performance Zero-Dependency Flat-Array BVH Raycaster & Signed-Distance Engine
- * for Steam Frame Interface Studio (Browser Pyodide / Web Worker Runtime).
+ * for Third Eye VR Suite (TEVRS) (Browser Pyodide / Web Worker Runtime).
  *
  * Exposes `createBvhBridge()` matching `generator/mesh_ops.py`'s `js._bvhBridge` contract:
  *   - buildScene(vertsFlatF32, facesFlatI32) -> sceneId

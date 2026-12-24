@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless CLI for Steam Frame Interface Studio - Custom & Generic Facial Interface Generator.
+"""Headless CLI for VR FaceFit Suite - Custom 3D-Scanned VR Gaskets, Molds & Mods.
 
 Examples:
   # 1. Custom face-fitted 2-piece gasket averaging 2 iPhone scans:
@@ -27,7 +27,7 @@ from .verify import audit_and_package
 
 
 def main():
-    p = argparse.ArgumentParser(description="Steam Frame Interface Studio - Custom & Generic Facial Interface Generator CLI")
+    p = argparse.ArgumentParser(description="VR FaceFit Suite - Custom VR Gasket & Mod Generator CLI")
     p.add_argument("--mode", choices=["custom_face", "custom_1piece_tpu", "stock_spacer", "stock_2piece"], default="stock_spacer")
     p.add_argument("--config", type=Path, default=None, help="Optional JSON config file to start from")
     p.add_argument("--out-dir", type=Path, required=True, help="Output directory for STLs, audit & ZIP")

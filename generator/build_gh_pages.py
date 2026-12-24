@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble the 100% static GitHub Pages bundle for Steam Frame Interface Studio.
+"""Assemble the 100% static GitHub Pages bundle for Third Eye VR Suite (TEVRS).
 
 Usage:
     python3 generator/build_gh_pages.py --out-dir _site
@@ -22,8 +22,13 @@ GEN_ROOT = REPO_ROOT / "generator"
 
 PY_MODULES = [
     "__init__.py",
+    "headsets.py",
     "mesh_ops.py",
+    "conformal_engine.py",
+    "steam_frame_v2.py",
     "engine.py",
+    "bsb_engine.py",
+    "bsb_ipd_plates.py",
     "face_fusion.py",
     "verify.py",
     "webcam_reconstruct.py",
@@ -37,7 +42,12 @@ STATIC_FILES = [
     "pyodide_worker.js",
     "manifold_pyodide.py",
     "webcam_scanner.js",
+    "third_eye_solver.js",
     "app.js",
+    "tevrs_banner.png",
+    "tevrs_loading_logo.png",
+    "favicon.png",
+    "third_eye_tool_icon.svg",
 ]
 
 
@@ -91,24 +101,48 @@ def build_static_site(out_dir: Path) -> dict:
             continue
         rel = p.relative_to(valve_src).as_posix()
         _copy(p, out_dir / "assets" / "valve_cad" / rel)
-        if rel not in ("steam_frame_headset_preview.stl", "head_strap/NG__01.stl", "head_strap/NG__02.stl"):
+        if rel not in ("steam_frame_headset_preview.stl", "steam_frame_headset_preview.ply", "head_strap/NG__01.stl", "head_strap/NG__02.stl") and not rel.endswith("_preview.ply"):
             mount_files.append({
                 "src": f"assets/valve_cad/{rel}",
                 "dst": f"generator/assets/valve_cad/{rel}",
             })
 
-    # 5. Lazy-loaded parametric face bases (Google GNM v4 Beta default + FLAME 2023 Open Original fallback)
-    #     and self-hosted MediaPipe models - fetched ONLY on demand (only the single selected basis enters RAM!).
+    # 4b. Auto-discover lazy-loaded released/experimental headset CAD packs under `generator/assets/*_cad/`
+    #     Skip unreleased/unverified coming-soon packs (Quest/Pico/Index) from the public static bundle.
+    skip_unreleased_packs = {"quest1_cad", "quest2_cad", "quest3_cad", "pico4_cad", "pico_neo3_cad", "index_cad"}
+    headset_packs: dict[str, list[dict[str, str]]] = {}
+    assets_dir = GEN_ROOT / "assets"
+    for pack_dir in sorted(assets_dir.glob("*_cad")):
+        if not pack_dir.is_dir() or pack_dir.name == "valve_cad" or pack_dir.name in skip_unreleased_packs:
+            continue
+        pack_name = pack_dir.name
+        pack_items: list[dict[str, str]] = []
+        for p in sorted(pack_dir.rglob("*")):
+            if not p.is_file():
+                continue
+            rel = p.relative_to(pack_dir).as_posix()
+            _copy(p, out_dir / "assets" / pack_name / rel)
+            if not rel.endswith("_preview.stl") and not rel.endswith("_R.stl") and not rel.endswith(".ply") and not rel.endswith(".step") and rel != "ATTRIBUTION.txt":
+                pack_items.append({
+                    "src": f"assets/{pack_name}/{rel}",
+                    "dst": f"generator/assets/{pack_name}/{rel}",
+                })
+        if pack_items:
+            headset_packs[pack_name] = pack_items
+
+    import sys as _sys
+    if str(REPO_ROOT) not in _sys.path:
+        _sys.path.insert(0, str(REPO_ROOT))
+    from generator.headsets import headset_pack_map
+    pack_map = headset_pack_map()
+
+    # 5. Lazy-loaded parametric face basis (Google GNM v4) and self-hosted MediaPipe models
     webcam_files: list[dict[str, str]] = []
     wc_src_dir = GEN_ROOT / "assets" / "webcam_scanner"
     if wc_src_dir.exists():
-        has_gnm = (wc_src_dir / "gnm_face_basis.npz").exists()
-        has_flame = (wc_src_dir / "flame_face_basis.npz").exists()
-        skip_legacy = {"ict_face_basis.npz", "ICT_FACEKIT_LICENSE.txt", "ICT_FACEKIT_CREDITS.md"} if (has_gnm or has_flame) else set()
+        skip_legacy = {"ict_face_basis.npz", "ICT_FACEKIT_LICENSE.txt", "ICT_FACEKIT_CREDITS.md", "flame_face_basis.npz", "FLAME2023_OPEN_LICENSE.txt"}
         basis_models = {
             "gnm_face_basis.npz": "gnm",
-            "flame_face_basis.npz": "flame",
-            "ict_face_basis.npz": "ict",
         }
         for p in sorted(wc_src_dir.iterdir()):
             if not p.is_file() or p.name in skip_legacy:
@@ -148,36 +182,56 @@ def build_static_site(out_dir: Path) -> dict:
         h.update((out_dir / item["src"]).read_bytes())
     build_id = h.hexdigest()[:12]
 
-    # Stamp ?v=<build_id> into built index.html & static ES modules so GitHub Pages pushes take effect immediately
+    # Stamp ?v=<build_id> into built index.html & static ES modules (replacing any existing ?v=... tag!)
+    import re as _re
     idx_path = out_dir / "index.html"
     idx_txt = idx_path.read_text(encoding="utf-8")
-    idx_txt = idx_txt.replace('./static/styles.css"', f'./static/styles.css?v={build_id}"')
-    idx_txt = idx_txt.replace('./static/app.js"', f'./static/app.js?v={build_id}"')
+    for asset_name in ("styles.css", "app.js", "favicon.png", "tevrs_banner.png", "tevrs_loading_logo.png", "third_eye_tool_icon.svg"):
+        idx_txt = _re.sub(
+            rf'\./static/{_re.escape(asset_name)}(\?v=[^"]*)?',
+            f'./static/{asset_name}?v={build_id}',
+            idx_txt,
+        )
     idx_path.write_text(idx_txt, encoding="utf-8")
 
     app_js_path = out_dir / "static" / "app.js"
     app_js_txt = app_js_path.read_text(encoding="utf-8")
-    app_js_txt = app_js_txt.replace('./viewer3d.js"', f'./viewer3d.js?v={build_id}"')
-    app_js_txt = app_js_txt.replace('./api_client.js"', f'./api_client.js?v={build_id}"')
-    app_js_txt = app_js_txt.replace('./webcam_scanner.js"', f'./webcam_scanner.js?v={build_id}"')
+    for mod_name in ("viewer3d.js", "api_client.js", "webcam_scanner.js"):
+        app_js_txt = _re.sub(
+            rf'\./{_re.escape(mod_name)}(\?v=[^"]*)?',
+            f'./{mod_name}?v={build_id}',
+            app_js_txt,
+        )
     app_js_path.write_text(app_js_txt, encoding="utf-8")
+
+    wc_js_path = out_dir / "static" / "webcam_scanner.js"
+    wc_js_txt = wc_js_path.read_text(encoding="utf-8")
+    wc_js_txt = _re.sub(r'\./third_eye_solver\.js(\?v=[^"]*)?', f'./third_eye_solver.js?v={build_id}', wc_js_txt)
+    wc_js_path.write_text(wc_js_txt, encoding="utf-8")
 
     api_js_path = out_dir / "static" / "api_client.js"
     api_js_txt = api_js_path.read_text(encoding="utf-8")
-    import re as _re
     api_js_txt = _re.sub(r'\./pyodide_worker\.js(\?v=[^"]*)?', f'./pyodide_worker.js?v={build_id}', api_js_txt)
     api_js_path.write_text(api_js_txt, encoding="utf-8")
 
     worker_js_path = out_dir / "static" / "pyodide_worker.js"
     worker_js_txt = worker_js_path.read_text(encoding="utf-8")
-    worker_js_txt = worker_js_txt.replace('./bvh_raycaster.js"', f'./bvh_raycaster.js?v={build_id}"')
+    worker_js_txt = _re.sub(r'\./bvh_raycaster\.js(\?v=[^"]*)?', f'./bvh_raycaster.js?v={build_id}', worker_js_txt)
     worker_js_path.write_text(worker_js_txt, encoding="utf-8")
 
+    # Root-scoped Service Worker stamped with build_id for instant repeat GitHub Pages loads
+    sw_src = GEN_ROOT / "static" / "sw.js"
+    if sw_src.exists():
+        sw_txt = sw_src.read_text(encoding="utf-8").replace("__BUILD_ID__", build_id)
+        (out_dir / "sw.js").write_text(sw_txt, encoding="utf-8")
+
     manifest = {
-        "schema": 2,
+        "schema": 4,
         "build_id": build_id,
         "files": mount_files,
         "lazy_files": [],
+        "headset_packs": headset_packs,
+        "headset_pack_map": pack_map,
         "webcam_files": webcam_files,
     }
     (out_dir / "web_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -194,7 +248,7 @@ def build_static_site(out_dir: Path) -> dict:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Build static GitHub Pages site for Steam Frame Interface Studio")
+    parser = argparse.ArgumentParser(description="Build static GitHub Pages site for Third Eye VR Suite (TEVRS)")
     parser.add_argument("--out-dir", type=Path, default=REPO_ROOT / "_site")
     args = parser.parse_args()
     build_static_site(args.out_dir)

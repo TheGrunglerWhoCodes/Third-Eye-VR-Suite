@@ -16,9 +16,11 @@ from pathlib import Path
 from typing import Callable
 
 import numpy as np
-from scipy import ndimage
+from scipy import ndimage, sparse
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
+from .headsets import get_headset_profile
 from .mesh_ops import (
     HAS_OPEN3D,
     RaycastingScene,
@@ -26,6 +28,7 @@ from .mesh_ops import (
     decimate_preview_mesh,
     icp_point_to_plane,
     read_mesh,
+    read_ply_landmarks,
     select_vertices_and_largest_component,
     taubin_smooth,
     voxel_downsample_pts,
@@ -77,6 +80,16 @@ def load_face_scan(path: str | Path, unit_mode: str = "auto",
         detected_unit = "mm"
 
     verts = _apply_orientation_preset(verts * scale, orientation)
+    embedded_lm = read_ply_landmarks(p)
+    if embedded_lm is not None:
+        pts_lm = np.array([embedded_lm["pupil_L"], embedded_lm["pupil_R"], embedded_lm["nose_tip"]], dtype=np.float64)
+        pts_lm = _apply_orientation_preset(pts_lm * scale, orientation)
+        embedded_lm = {
+            "pupil_L": [round(float(x), 3) for x in pts_lm[0]],
+            "pupil_R": [round(float(x), 3) for x in pts_lm[1]],
+            "nose_tip": [round(float(x), 3) for x in pts_lm[2]],
+            "source": str(embedded_lm.get("source", "baked_ply_header")),
+        }
     if colors is None or len(colors) != len(verts):
         has_color = False
         colors = np.tile([0.78, 0.72, 0.68], (len(verts), 1))
@@ -94,6 +107,7 @@ def load_face_scan(path: str | Path, unit_mode: str = "auto",
         raw_verts=int(len(verts)),
         raw_faces=int(len(faces)),
         has_color=has_color,
+        embedded_landmarks=embedded_lm,
     )
 
 
@@ -119,6 +133,11 @@ def crop_head(mesh: SimpleMesh) -> tuple[SimpleMesh, np.ndarray]:
 
     ctr = tip + np.array([0.0, 10.0, -70.0])
     d = np.linalg.norm(v - ctr, axis=1)
+    # If this is already a clean, isolated head/bust scan (e.g. re-imported webcam/GNM/FLAME export
+    # with <= 55k faces and zero distant room clutter), preserve the full mesh intact (ears, temples, eyeballs).
+    if len(mesh.faces) <= 55000 and float((d < 260.0).mean()) > 0.96:
+        return mesh.copy(), tip
+
     keep = (d < 140.0) & (v[:, 1] > tip[1] - 85.0)
     if keep.sum() < 200:
         keep = np.ones(len(v), dtype=bool)
@@ -310,8 +329,170 @@ def _spherical_fuse(aligned_meshes: list[SimpleMesh],
     return fused, overlap_stats
 
 
+def _detect_eyeball_subcomponents(fused: SimpleMesh, nose_tip: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """Tier 1: Pose-invariant cornea-apex detector for meshes with separate eyeball shells (GNM/FLAME/ICT/rigged heads)."""
+    v = fused.vertices
+    f = fused.faces
+    n_v = len(v)
+    if n_v < 200 or len(f) < 200:
+        return None
+    if fused.vertex_normals is None or len(fused.vertex_normals) != n_v:
+        fused.compute_vertex_normals()
+    vn = fused.vertex_normals
+
+    fr = np.concatenate([f[:, 0], f[:, 1], f[:, 2]]).astype(np.int32, copy=False)
+    fc = np.concatenate([f[:, 1], f[:, 2], f[:, 0]]).astype(np.int32, copy=False)
+    adj = sparse.csr_matrix((np.ones(len(fr), dtype=np.int8), (fr, fc)), shape=(n_v, n_v))
+    n_cc, lab = connected_components(adj, directed=False)
+    if n_cc < 3:
+        return None
+
+    sizes = np.bincount(lab)
+    main_id = int(np.argmax(sizes))
+    cands = []
+    for cid in range(n_cc):
+        if cid == main_id:
+            continue
+        sz = int(sizes[cid])
+        if sz < 25 or sz > int(n_v * 0.25):
+            continue
+        mask = lab == cid
+        pts = v[mask]
+        dims = np.sort(pts.max(axis=0) - pts.min(axis=0))
+        if not (8.0 <= dims[1] <= 34.0 and 10.0 <= dims[2] <= 34.0 and dims[2] / max(dims[1], 1e-6) <= 1.65):
+            continue
+        ctr = pts.mean(axis=0)
+        rel = ctr - nose_tip
+        if 8.0 <= rel[1] <= 58.0 and 16.0 <= abs(rel[0]) <= 48.0 and -68.0 <= rel[2] <= -6.0:
+            cands.append((sz, ctr, pts, vn[mask]))
+    if len(cands) < 2:
+        return None
+
+    best = None
+    best_sc = 1e9
+    for i in range(len(cands)):
+        for j in range(i + 1, len(cands)):
+            na, ca, pa, nrma = cands[i]
+            nb, cb, pb, nrmb = cands[j]
+            if ca[0] > cb[0]:
+                cL, pL_pts, nL_arr, nL = ca, pa, nrma, na
+                cR, pR_pts, nR_arr, nR = cb, pb, nrmb, nb
+            else:
+                cL, pL_pts, nL_arr, nL = cb, pb, nrmb, nb
+                cR, pR_pts, nR_arr, nR = ca, pa, nrma, na
+            ipd_c = float(np.linalg.norm(cL - cR))
+            if not (48.0 <= ipd_c <= 80.0):
+                continue
+            if cL[0] <= nose_tip[0] + 14.0 or cR[0] >= nose_tip[0] - 14.0:
+                continue
+            dy = abs(cL[1] - cR[1])
+            dz = abs(cL[2] - cR[2])
+            size_ratio = abs(nL - nR) / max(nL, nR)
+            if dy > 14.0 or dz > 18.0 or size_ratio > 0.35:
+                continue
+            sc = dy + 0.5 * dz + 25.0 * size_ratio
+            if sc < best_sc:
+                best_sc = sc
+                best = (cL, pL_pts, nL_arr, cR, pR_pts, nR_arr)
+
+    if best is None:
+        return None
+    cL, pL_pts, nL_arr, cR, pR_pts, nR_arr = best
+
+    # Average outward dome normals of both eyeballs & orthogonalize to inter-eye axis:
+    # cancels L/R convergence toe-in while preserving exact optical gaze pitch & SO(3) invariance!
+    xax = (cL - cR) / max(float(np.linalg.norm(cL - cR)), 1e-6)
+    mid = 0.5 * (cL + cR)
+    n_avg = nL_arr.mean(axis=0) + nR_arr.mean(axis=0)
+    n_avg = n_avg - xax * float(n_avg @ xax)
+    n_len = float(np.linalg.norm(n_avg))
+    if n_len > 0.15:
+        fwd = n_avg / n_len
+        if float((nose_tip - mid) @ fwd) < 0.0:
+            fwd = -fwd
+    else:
+        fwd = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+
+    def _cornea_apex(pts: np.ndarray) -> np.ndarray:
+        proj = (pts - pts.mean(axis=0)) @ fwd
+        thr = float(np.percentile(proj, 95))
+        return pts[proj >= thr].mean(axis=0)
+
+    return _cornea_apex(pL_pts), _cornea_apex(pR_pts)
+
+
+def _detect_eyelid_aperture_loops(fused: SimpleMesh, nose_tip: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """Tier 2: Symmetric eyelid-opening boundary loop detector for open-eye head meshes without eyeballs."""
+    v = fused.vertices
+    f = fused.faces
+    n_v = len(v)
+    if n_v < 200 or len(f) < 200 or len(f) > 80000:
+        return None
+    e01 = np.sort(f[:, [0, 1]], axis=1)
+    e12 = np.sort(f[:, [1, 2]], axis=1)
+    e20 = np.sort(f[:, [2, 0]], axis=1)
+    edges = np.vstack([e01, e12, e20])
+    keys = edges[:, 0].astype(np.int64) * np.int64(n_v) + edges[:, 1].astype(np.int64)
+    uk, cnt = np.unique(keys, return_counts=True)
+    b_edges = uk[cnt == 1]
+    if len(b_edges) < 16 or len(b_edges) > 4000:
+        return None
+    u0 = (b_edges // np.int64(n_v)).astype(np.int32)
+    u1 = (b_edges % np.int64(n_v)).astype(np.int32)
+    rows = np.concatenate([u0, u1])
+    cols = np.concatenate([u1, u0])
+    adj = sparse.csr_matrix((np.ones(len(rows), dtype=np.int8), (rows, cols)), shape=(n_v, n_v))
+    _, labels = connected_components(adj, directed=False)
+    b_verts = np.unique(rows)
+    b_labs = labels[b_verts]
+
+    cands = []
+    for bl in np.unique(b_labs):
+        bv = b_verts[b_labs == bl]
+        if not (10 <= len(bv) <= 140):
+            continue
+        pts = v[bv]
+        ext = pts.max(axis=0) - pts.min(axis=0)
+        # Almond-shaped eyelid aperture: width 14..32 mm, height 4..16 mm
+        if not (14.0 <= ext[0] <= 32.0 and 4.0 <= ext[1] <= 16.0 and ext[0] > ext[1] * 1.25):
+            continue
+        ctr = pts.mean(axis=0)
+        rel = ctr - nose_tip
+        if 12.0 <= rel[1] <= 46.0 and 20.0 <= abs(rel[0]) <= 42.0 and -60.0 <= rel[2] <= -8.0:
+            cands.append((len(bv), ctr, ext))
+    if len(cands) < 2:
+        return None
+
+    best = None
+    best_sc = 1e9
+    for i in range(len(cands)):
+        for j in range(i + 1, len(cands)):
+            na, ca, ea = cands[i]
+            nb, cb, eb = cands[j]
+            if ca[0] > cb[0]:
+                cL, nL, eL, cR, nR, eR = ca, na, ea, cb, nb, eb
+            else:
+                cL, nL, eL, cR, nR, eR = cb, nb, eb, ca, na, ea
+            ipd = float(np.linalg.norm(cL - cR))
+            if not (50.0 <= ipd <= 78.0):
+                continue
+            if cL[0] <= nose_tip[0] + 18.0 or cR[0] >= nose_tip[0] - 18.0:
+                continue
+            dy = abs(cL[1] - cR[1])
+            dz = abs(cL[2] - cR[2])
+            sr = abs(nL - nR) / max(nL, nR)
+            wr = abs(eL[0] - eR[0]) / max(eL[0], eR[0])
+            if dy > 8.0 or dz > 12.0 or sr > 0.35 or wr > 0.30:
+                continue
+            sc = dy + 0.5 * dz + 15.0 * sr + 15.0 * wr
+            if sc < best_sc:
+                best_sc = sc
+                best = (cL, cR)
+    return best
+
+
 def guess_landmarks(fused: SimpleMesh, approx_tip: np.ndarray) -> dict:
-    """Color + 3D eye-socket bilateral pupil & nose-tip detector (with geometry fallback)."""
+    """3-tier automatic pupil & nose-tip detector (eyeball geometry, eyelid apertures, orbital-cornea + RGB)."""
     v = fused.vertices
     near_t = np.linalg.norm(v - approx_tip, axis=1) < 28.0
     if near_t.sum() > 20:
@@ -321,6 +502,28 @@ def guess_landmarks(fused: SimpleMesh, approx_tip: np.ndarray) -> dict:
         nose_tip = top_cluster.mean(axis=0) if len(top_cluster) > 0 else apex.copy()
     else:
         nose_tip = approx_tip.copy()
+
+    # Tier 1: Separate eyeball sub-components (GNM / FLAME / ICT / rigged head exports -> ~0.01-0.3 mm IPD)
+    eb_pair = _detect_eyeball_subcomponents(fused, nose_tip)
+    if eb_pair is not None:
+        pL_eb, pR_eb = eb_pair
+        return dict(
+            nose_tip=[round(float(x), 3) for x in nose_tip],
+            pupil_L=[round(float(x), 3) for x in pL_eb],
+            pupil_R=[round(float(x), 3) for x in pR_eb],
+            source="auto_eyeball_geometry",
+        )
+
+    # Tier 2: Symmetric eyelid aperture boundary loops (if eyeballs were removed from an open-eye head mesh)
+    lid_pair = _detect_eyelid_aperture_loops(fused, nose_tip)
+    if lid_pair is not None:
+        pL_lid, pR_lid = lid_pair
+        return dict(
+            nose_tip=[round(float(x), 3) for x in nose_tip],
+            pupil_L=[round(float(x), 3) for x in pL_lid],
+            pupil_R=[round(float(x), 3) for x in pR_lid],
+            source="auto_eyelid_aperture",
+        )
 
     def _fallback_pupils():
         out = {}
@@ -339,21 +542,23 @@ def guess_landmarks(fused: SimpleMesh, approx_tip: np.ndarray) -> dict:
                 out[key] = [float(nose_tip[0] + sgn * 32.0), float(nose_tip[1] + 28.0), float(nose_tip[2] - 20.0)]
         return out
 
-    # Project upper-face ROI onto a 0.75 mm 2D grid for fast RGB iris/sclera + 3D orbital socket scoring
-    x_min, x_max = nose_tip[0] - 52.0, nose_tip[0] + 52.0
-    y_min, y_max = nose_tip[1] + 6.0, nose_tip[1] + 54.0
+    # Tier 3: Continuous single-shell surface detector (iPhone TrueDepth, Polycam, Heges, Poisson/spherical fusion)
+    # Project upper-face ROI onto a 0.75 mm 2D grid for Orbital-Bowl + Corneal-Dome + RGB iris scoring
+    x_min, x_max = nose_tip[0] - 54.0, nose_tip[0] + 54.0
+    y_min, y_max = nose_tip[1] + 4.0, nose_tip[1] + 54.0
     step = 0.75
     roi_m = (
         (v[:, 0] >= x_min) & (v[:, 0] <= x_max)
         & (v[:, 1] >= y_min) & (v[:, 1] <= y_max)
-        & (v[:, 2] >= nose_tip[2] - 58.0)
+        & (v[:, 2] >= nose_tip[2] - 60.0)
     )
     if int(roi_m.sum()) < 200:
         pupils = _fallback_pupils()
         return dict(
-            nose_tip=[round(float(x), 2) for x in nose_tip],
-            pupil_L=[round(float(x), 2) for x in pupils["pupil_L"]],
-            pupil_R=[round(float(x), 2) for x in pupils["pupil_R"]],
+            nose_tip=[round(float(x), 3) for x in nose_tip],
+            pupil_L=[round(float(x), 3) for x in pupils["pupil_L"]],
+            pupil_R=[round(float(x), 3) for x in pupils["pupil_R"]],
+            source="auto_fallback",
         )
 
     vr = v[roi_m]
@@ -368,7 +573,6 @@ def guess_landmarks(fused: SimpleMesh, approx_tip: np.ndarray) -> dict:
     denom = np.maximum(cnt, 1.0)
     Z_grid = (np.bincount(lin, weights=vr[:, 2], minlength=n_cells) / denom).reshape(ny, nx)
 
-    # Nearest-neighbor fill for sparse grid cells
     if not valid.all():
         _, nn_idx = ndimage.distance_transform_edt(~valid, return_indices=True)
         Z_fill = Z_grid[nn_idx[0], nn_idx[1]]
@@ -400,37 +604,44 @@ def guess_landmarks(fused: SimpleMesh, approx_tip: np.ndarray) -> dict:
     else:
         Z_dt = Z_fill
 
-    # 1. Tilt-invariant 3D orbital-bowl recess score:
-    # Use broad-vs-medium scales so the entire 35 mm orbital cavity (including a convex eyeball cornea!)
-    # stays positive while the protruding brow ridge & cheekbones stay strongly negative, and the
-    # narrow medial tear-duct pit cannot create a sharp inward spike.
-    Z_broad = ndimage.gaussian_filter(Z_dt, sigma=(18.0, 10.0))
-    Z_fine = ndimage.gaussian_filter(Z_dt, sigma=(8.0, 6.5))
-    socket_raw = Z_broad - Z_fine
+    # 1. Tilt-invariant 3D Orbital-Bowl + Corneal-Dome geometry score:
+    # A human eye is a CONVEX corneal dome (~12 mm radius) seated INSIDE a CONCAVE orbital bowl!
+    # The medial tear-duct pit (|x| ~ 20 mm) has positive bowl_n but NEGATIVE dome_n (concave),
+    # whereas the protruding brow ridge (y ~ +45 mm) has positive dome_n but NEGATIVE bowl_n.
+    # Gating corneal dome prominence by `in_orbit` isolates true eyeball centers cleanly!
+    Z_broad = ndimage.gaussian_filter(Z_dt, sigma=(18.0, 12.0))
+    Z_med = ndimage.gaussian_filter(Z_dt, sigma=(8.0, 8.0))
+    bowl_raw = Z_broad - Z_med
 
-    # Forward-face & temple-cliff guard computed strictly on detilted Z_dt
+    Z_small = ndimage.gaussian_filter(Z_dt, sigma=2.5)  # ~1.9 mm corneal center
+    Z_ring = ndimage.gaussian_filter(Z_dt, sigma=9.5)   # ~7.1 mm orbital groove surround
+    dome_raw = Z_small - Z_ring
+
     Z_mid = ndimage.gaussian_filter(Z_dt, sigma=4.5)
     dZ_dy = ndimage.sobel(Z_mid, axis=0) / (8.0 * step)
     dZ_dx = ndimage.sobel(Z_mid, axis=1) / (8.0 * step)
     grad_mag = np.hypot(dZ_dx, dZ_dy)
-    fwd_face = valid & (Z_dt >= nose_tip[2] - 45.0) & (grad_mag < 0.90)
+    fwd_face = valid & (Z_dt >= nose_tip[2] - 48.0) & (grad_mag < 0.90)
 
     eye_roi_scale = (
         fwd_face
-        & (np.abs(XX - nose_tip[0]) >= 20.0) & (np.abs(XX - nose_tip[0]) <= 39.0)
-        & (YY >= nose_tip[1] + 12.0) & (YY <= nose_tip[1] + 42.0)
+        & (np.abs(XX - nose_tip[0]) >= 22.0) & (np.abs(XX - nose_tip[0]) <= 40.0)
+        & (YY >= nose_tip[1] + 15.0) & (YY <= nose_tip[1] + 40.0)
     )
     scale_m = eye_roi_scale if int(eye_roi_scale.sum()) >= 40 else valid
-    sock_scale = max(float(np.percentile(socket_raw[scale_m], 95)), 1.0) if scale_m.any() else 2.0
-    socket_score = np.clip(socket_raw / sock_scale, -0.8, 1.3)
+    bowl_scale = max(float(np.percentile(bowl_raw[scale_m], 95)), 1.0) if scale_m.any() else 2.0
+    bowl_n = np.clip(bowl_raw / bowl_scale, -1.0, 1.2)
+    dome_scale = max(float(np.percentile(dome_raw[scale_m], 98)), 0.5) if scale_m.any() else 1.5
+    dome_n = np.clip(dome_raw / dome_scale, -1.0, 1.5)
 
-    # Gently penalize steep inner-nose walls and outer temple/ear drop-off cliffs only
+    in_orbit = np.clip((bowl_n + 0.15) / 0.55, 0.0, 1.0)
+
     sgn_x = np.sign(XX - nose_tip[0])
-    nose_wall_pen = np.clip((-sgn_x * dZ_dx - 0.30) / 0.40, 0.0, 1.0)
-    cliff_pen = np.clip((grad_mag - 0.68) / 0.42, 0.0, 1.0)
-    socket_clean = socket_score - 0.35 * nose_wall_pen - 1.2 * cliff_pen
+    nose_wall_pen = np.clip((-sgn_x * dZ_dx - 0.22) / 0.35, 0.0, 1.0)
+    cliff_pen = np.clip((grad_mag - 0.65) / 0.40, 0.0, 1.0)
+    geo_score = (0.35 * bowl_n + 0.85 * dome_n * in_orbit) - 0.55 * nose_wall_pen - 1.2 * cliff_pen
 
-    # 2. RGB color-map pupil/iris + sclera-flank + eye-coolness score with eyebrow suppression
+    # 2. RGB color-map pupil/iris + sclera-flank + eye-coolness score (strictly gated inside orbital cavity)
     has_real_color = False
     col_score = np.zeros((ny, nx), dtype=np.float64)
     col_strength = 0.0
@@ -446,22 +657,19 @@ def guess_landmarks(fused: SimpleMesh, approx_tip: np.ndarray) -> dict:
                 G = G[nn_idx[0], nn_idx[1]]
                 B = B[nn_idx[0], nn_idx[1]]
 
-            # Luminance, chroma saturation, and skin warmth (R - 0.5*(G+B))
             L = 0.299 * R + 0.587 * G + 0.114 * B
             sat = np.maximum(np.maximum(R, G), B) - np.minimum(np.minimum(R, G), B)
             warmth = R - 0.5 * (G + B)
 
-            L_s = ndimage.gaussian_filter(L, sigma=1.6)    # ~1.2 mm: preserves ~9 mm iris/pupil
-            L_bg = ndimage.gaussian_filter(L, sigma=7.5)   # ~5.6 mm: local skin/socket surround
+            L_s = ndimage.gaussian_filter(L, sigma=1.6)
+            L_bg = ndimage.gaussian_filter(L, sigma=7.5)
             S_s = ndimage.gaussian_filter(sat, sigma=1.8)
             S_bg = ndimage.gaussian_filter(sat, sigma=9.0)
             W_s = ndimage.gaussian_filter(warmth, sigma=1.8)
             W_bg = ndimage.gaussian_filter(warmth, sigma=9.0)
 
-            # Compact dark blob (DoG)
             dog = np.maximum(0.0, L_bg - L_s)
 
-            # Multi-scale horizontal contrast: 5.25 mm (sharp iris) + 9.75 mm (soft/wide blurry iPhone eyes)
             off_x = int(round(5.25 / step))
             off_x2 = int(round(9.75 / step))
             off_y = int(round(5.25 / step))
@@ -482,68 +690,51 @@ def guess_landmarks(fused: SimpleMesh, approx_tip: np.ndarray) -> dict:
             bf_best = np.maximum(both_flanks, both_flanks2)
 
             vert_contrast = np.maximum(0.0, 0.5 * (L_u + L_d) - L_s)
-            # Horizontal bar suppressor: dark eyebrows are bright above/below but dark left/right,
-            # whereas real pupils/irises have strong horizontal flank contrast!
-            bar_ratio = np.clip((h_best + 0.015) / (h_best + 0.65 * vert_contrast + 0.015), 0.12, 1.0)
+            bar_ratio = np.clip((h_best + 0.015) / (h_best + 0.75 * vert_contrast + 0.015), 0.10, 1.0)
 
             whiteness_flanks = 0.5 * ((L_l - S_l) + (L_r - S_r))
             white_med = float(np.median((L_s - S_s)[valid])) if valid.any() else 0.3
             sclera_bonus = np.maximum(0.0, whiteness_flanks - white_med)
 
-            # Local desaturation / coolness drop: sclera + iris are much cooler/less-saturated than
-            # surrounding warm skin, whereas pink tear ducts & dark skin shadows stay warm/saturated!
             desat_drop = np.maximum(0.0, S_bg - S_s)
             cool_drop = np.maximum(0.0, W_bg - W_s)
-            eye_chroma = (0.55 * desat_drop + 0.65 * cool_drop) * np.clip(0.30 + 0.70 * bar_ratio, 0.0, 1.0)
+            eye_chroma = (0.55 * desat_drop + 0.65 * cool_drop) * np.clip(0.25 + 0.75 * bar_ratio, 0.0, 1.0)
 
             raw_col = (
                 0.35 * dog * bar_ratio
                 + 0.75 * h_best
                 + 0.75 * bf_best
                 + 0.25 * sclera_bonus
-                + 1.35 * eye_chroma
+                + 1.25 * eye_chroma
             )
-            # Suppress strictly protruding brow ridges (socket_score < -0.25 on broad orbital bowl) & side cliffs
-            brow_guard = np.where(socket_score < -0.25, 0.12, 1.0) * (1.0 - cliff_pen)
-            raw_col *= brow_guard
+            # Gate strictly to orbital cavity so dark eyebrows & outer cliffs never hijack pupils
+            raw_col *= in_orbit * (1.0 - cliff_pen)
 
-            eye_band = (
-                fwd_face
-                & (np.abs(XX - nose_tip[0]) >= 22.0) & (np.abs(XX - nose_tip[0]) <= 39.5)
-                & (YY >= nose_tip[1] + 15.0) & (YY <= nose_tip[1] + 41.0)
-            )
-            p98 = float(np.percentile(raw_col[eye_band], 98)) if eye_band.any() else 0.0
-            c_scale = max(p98, 0.075)
-            col_score = np.clip(raw_col / c_scale, 0.0, 1.7)
-            col_strength = float(np.clip((p98 - 0.035) / 0.075, 0.0, 1.0))
+            p98 = float(np.percentile(raw_col[scale_m], 98)) if scale_m.any() else 0.0
+            c_scale = max(p98, 0.08)
+            col_score = np.clip(raw_col / c_scale, 0.0, 1.6)
+            col_strength = float(np.clip((p98 - 0.04) / 0.08, 0.0, 1.0))
 
-    # Gentle anatomical prior centered on typical adult pupils (|x|=31.8 mm, y=+27.5 mm above nose tip)
-    prior = np.exp(-(((np.abs(XX - nose_tip[0]) - 31.8) / 9.5) ** 2 + ((YY - (nose_tip[1] + 28.0)) / 10.5) ** 2))
+    prior = np.exp(-(((np.abs(XX - nose_tip[0]) - 31.8) / 8.5) ** 2 + ((YY - (nose_tip[1] + 27.5)) / 8.5) ** 2))
 
-    # When strong real eye color exists, let RGB dominate so deep medial tear-duct sockets never pull pupils inward
-    w_col = 0.85 * col_strength if has_real_color else 0.0
-    w_sock = 0.72 * (1.0 - 0.80 * col_strength) if has_real_color else 0.72
-    w_prior = 0.28 - 0.14 * col_strength if has_real_color else 0.28
-    score_map = w_col * col_score + w_sock * socket_clean + w_prior * prior
-
-    # Smooth score map slightly (~1.1 mm) to pick true iris/eyeball center instead of noisy edge pixel
+    w_col = 0.75 * col_strength if has_real_color else 0.0
+    score_map = 0.75 * geo_score + w_col * col_score + 0.25 * prior
     score_map = ndimage.gaussian_filter(score_map, sigma=1.5)
 
     def _top_candidates(sgn: float, k_max: int = 80):
         m_side = (
             fwd_face
-            & (sgn * (XX - nose_tip[0]) >= 23.0) & (sgn * (XX - nose_tip[0]) <= 40.0)
-            & (YY >= nose_tip[1] + 15.0) & (YY <= nose_tip[1] + 42.0)
+            & (sgn * (XX - nose_tip[0]) >= 23.5) & (sgn * (XX - nose_tip[0]) <= 40.5)
+            & (YY >= nose_tip[1] + 15.0) & (YY <= nose_tip[1] + 39.0)
         )
         if int(m_side.sum()) < 10:
             m_side = (
                 valid
-                & (sgn * (XX - nose_tip[0]) >= 22.0) & (sgn * (XX - nose_tip[0]) <= 40.5)
-                & (YY >= nose_tip[1] + 15.0) & (YY <= nose_tip[1] + 42.0)
+                & (sgn * (XX - nose_tip[0]) >= 22.0) & (sgn * (XX - nose_tip[0]) <= 41.0)
+                & (YY >= nose_tip[1] + 14.0) & (YY <= nose_tip[1] + 41.0)
             )
         if int(m_side.sum()) < 10:
             return []
-        # Combine local maxima with top overall forward-facing eye-band pixels so stray edge noise never crowds out eyes
         local_max = (score_map == ndimage.maximum_filter(score_map, size=3)) & m_side
         ys_c, xs_c = np.where(local_max)
         if len(xs_c) < 12:
@@ -557,14 +748,12 @@ def guess_landmarks(fused: SimpleMesh, approx_tip: np.ndarray) -> dict:
     if not cands_L or not cands_R:
         pupils = _fallback_pupils()
         return dict(
-            nose_tip=[round(float(x), 2) for x in nose_tip],
-            pupil_L=[round(float(x), 2) for x in pupils["pupil_L"]],
-            pupil_R=[round(float(x), 2) for x in pupils["pupil_R"]],
+            nose_tip=[round(float(x), 3) for x in nose_tip],
+            pupil_L=[round(float(x), 3) for x in pupils["pupil_L"]],
+            pupil_R=[round(float(x), 3) for x in pupils["pupil_R"]],
+            source="auto_fallback",
         )
 
-    # Joint bilateral L/R symmetry matching with a yaw-tolerant deadzone around nose_tip:
-    # A 5-8 deg selfie yaw shifts the protruding nose tip 3-4 mm sideways relative to the eyes
-    # (asym_x = 6-8 mm), so penalizing asym_x from 0 drags the far eye inward and shrinks IPD!
     best_pair = None
     best_val = -1e9
     for xL, yL, sL in cands_L:
@@ -572,10 +761,10 @@ def guess_landmarks(fused: SimpleMesh, approx_tip: np.ndarray) -> dict:
             ipd = xL - xR
             dy = abs(yL - yR)
             asym_x = (xL - nose_tip[0]) + (xR - nose_tip[0])
-            if ipd < 52.0 or ipd > 76.0 or dy > 6.0 or abs(asym_x) > 11.5:
+            if ipd < 52.0 or ipd > 76.0 or dy > 6.0 or abs(asym_x) > 10.5:
                 continue
-            asym_excess = max(0.0, abs(asym_x) - 4.5)
-            val = sL + sR - 0.035 * (dy * dy) - 0.015 * (asym_excess * asym_excess)
+            asym_excess = max(0.0, abs(asym_x) - 4.0)
+            val = sL + sR - 0.04 * (dy * dy) - 0.02 * (asym_excess * asym_excess)
             if val > best_val:
                 best_val = val
                 best_pair = ((xL, yL), (xR, yR))
@@ -595,10 +784,14 @@ def guess_landmarks(fused: SimpleMesh, approx_tip: np.ndarray) -> dict:
     pL = _snap_to_surface(best_pair[0])
     pR = _snap_to_surface(best_pair[1])
     return dict(
-        nose_tip=[round(float(x), 2) for x in nose_tip],
-        pupil_L=[round(float(x), 2) for x in pL],
-        pupil_R=[round(float(x), 2) for x in pR],
+        nose_tip=[round(float(x), 3) for x in nose_tip],
+        pupil_L=[round(float(x), 3) for x in pL],
+        pupil_R=[round(float(x), 3) for x in pR],
+        source="auto_corneal_rgb",
     )
+
+
+auto_detect_landmarks = guess_landmarks
 
 
 def _poisson_fuse_open3d(aligned_meshes: list[SimpleMesh],
@@ -612,10 +805,24 @@ def _poisson_fuse_open3d(aligned_meshes: list[SimpleMesh],
 
     for m in aligned_meshes:
         m.compute_vertex_normals()
-        p = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(m.vertices))
-        p.normals = o3d.utility.Vector3dVector(m.vertex_normals)
-        if m.vertex_colors is not None:
-            p.colors = o3d.utility.Vector3dVector(m.vertex_colors)
+        if len(m.vertices) < 55000 and len(m.faces) >= 100:
+            # Uniformly oversample triangle interiors on sparse/medium-poly meshes (e.g. GNM/FLAME)
+            # so wide temple/ear triangles never drop below Poisson's density threshold!
+            om = o3d.geometry.TriangleMesh(
+                o3d.utility.Vector3dVector(m.vertices),
+                o3d.utility.Vector3iVector(m.faces),
+            )
+            om.compute_vertex_normals()
+            p = om.sample_points_uniformly(number_of_points=65000)
+            p_pts = np.asarray(p.points, dtype=np.float64)
+            if m.vertex_colors is not None and len(m.vertex_colors) == len(m.vertices):
+                _, nn_i = cKDTree(m.vertices).query(p_pts)
+                p.colors = o3d.utility.Vector3dVector(m.vertex_colors[nn_i])
+        else:
+            p = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(m.vertices))
+            p.normals = o3d.utility.Vector3dVector(m.vertex_normals)
+            if m.vertex_colors is not None:
+                p.colors = o3d.utility.Vector3dVector(m.vertex_colors)
         p = p.voxel_down_sample(0.70)
         pts = np.asarray(p.points, dtype=np.float64)
         nrm = np.asarray(p.normals, dtype=np.float64)
@@ -711,7 +918,7 @@ def stage_single_scan(raw_path: str | Path, staged_ply_path: str | Path,
     info["staged_faces"] = int(len(mc.faces))
     info["nose_tip_approx"] = np.round(tip, 1).tolist()
     Path(staged_ply_path).parent.mkdir(parents=True, exist_ok=True)
-    write_ply(staged_ply_path, mc)
+    write_ply(staged_ply_path, mc, landmarks=info.get("embedded_landmarks"))
     del mc
     gc.collect()
     return info
@@ -767,10 +974,14 @@ def fuse_face_scans(scan_paths: list[str | Path], out_dir: Path,
 
     aligned = []
     icp_reports = []
+    aligned_embedded_lms = []
     for i, (m, tip) in enumerate(zip(meshes, tips)):
+        emb_i = scan_infos[i].get("embedded_landmarks")
         if i == ref_idx:
             aligned.append(m)
             icp_reports.append(dict(scan=scan_infos[i]["filename"], role="reference", fitness=1.0, rmse_mm=0.0))
+            if emb_i:
+                aligned_embedded_lms.append(emb_i)
             continue
         m.compute_vertex_normals()
         src_pts_all, src_nrm_all = voxel_downsample_pts(m.vertices, m.vertex_normals, 1.0)
@@ -785,6 +996,15 @@ def fuse_face_scans(scan_paths: list[str | Path], out_dir: Path,
         T, fitness, rmse = icp_point_to_plane(src_pts, src_nrms, tgt_pts, tgt_nrms, T0)
         m.transform(T)  # Transform in-place to avoid duplicating full meshes in WASM RAM
         aligned.append(m)
+        if emb_i:
+            pts_e = np.array([emb_i["pupil_L"], emb_i["pupil_R"], emb_i["nose_tip"]], dtype=np.float64)
+            pts_t = (T[:3, :3] @ pts_e.T).T + T[:3, 3]
+            aligned_embedded_lms.append({
+                "pupil_L": pts_t[0].tolist(),
+                "pupil_R": pts_t[1].tolist(),
+                "nose_tip": pts_t[2].tolist(),
+                "source": str(emb_i.get("source", "baked_ply_header")),
+            })
         icp_reports.append(dict(
             scan=scan_infos[i]["filename"], role="aligned",
             fitness=round(float(fitness), 4),
@@ -794,8 +1014,24 @@ def fuse_face_scans(scan_paths: list[str | Path], out_dir: Path,
     del tgt_pts_all, tgt_nrm_all, tgt_pts, tgt_nrms
     gc.collect()
 
+    single_clean_passthrough = (
+        len(aligned) == 1
+        and len(aligned[0].faces) <= 55000
+        and len(aligned[0].faces) >= 1000
+    )
     use_poisson = (fusion_method != "spherical") and HAS_OPEN3D
-    if not use_poisson:
+    if single_clean_passthrough:
+        if progress_cb:
+            progress_cb("Preserving clean single face mesh (zero-loss pass-through)...", 65)
+        fused = aligned[0].copy()
+        fused.compute_vertex_normals()
+        overlap_stats = dict(
+            method="single_clean_passthrough",
+            scan_count=1,
+            verts=int(len(fused.vertices)),
+            faces=int(len(fused.faces)),
+        )
+    elif not use_poisson:
         if progress_cb:
             progress_cb("Averaging scans via spherical depth-map fusion...", 65)
         # 0.58 deg desktop WASM (~1.0 mm), 0.72 deg mobile low-mem (~1.25 mm, ~36% lower RAM)
@@ -807,7 +1043,20 @@ def fuse_face_scans(scan_paths: list[str | Path], out_dir: Path,
         fused, overlap_stats = _poisson_fuse_open3d(aligned, ref_tip, depth=8)
     aligned.clear()
     gc.collect()
-    landmarks = guess_landmarks(fused, ref_tip)
+    if aligned_embedded_lms:
+        pL_avg = np.mean([e["pupil_L"] for e in aligned_embedded_lms], axis=0)
+        pR_avg = np.mean([e["pupil_R"] for e in aligned_embedded_lms], axis=0)
+        nt_avg = np.mean([e["nose_tip"] for e in aligned_embedded_lms], axis=0)
+        src_set = {str(e.get("source", "baked_ply_header")) for e in aligned_embedded_lms}
+        lm_source = "hidden_landmark_dot_map" if "hidden_landmark_dot_map" in src_set else "baked_ply_header"
+        landmarks = dict(
+            nose_tip=[round(float(x), 3) for x in nt_avg],
+            pupil_L=[round(float(x), 3) for x in pL_avg],
+            pupil_R=[round(float(x), 3) for x in pR_avg],
+            source=lm_source,
+        )
+    else:
+        landmarks = guess_landmarks(fused, ref_tip)
     sweet_spot = estimate_optimal_headset_pitch(
         fused,
         landmarks["pupil_L"],
@@ -817,12 +1066,15 @@ def fuse_face_scans(scan_paths: list[str | Path], out_dir: Path,
     )
 
     fused_path = out_dir / "fused_face_native.ply"
-    write_ply(fused_path, fused)
+    write_ply(fused_path, fused, landmarks=landmarks)
 
-    prev = decimate_preview_mesh(fused, target_tris=26000 if low_mem else 45000)
-    prev = taubin_smooth(prev, n_iter=4, lam=0.45, mu=-0.48, drop_folded=True)
+    if single_clean_passthrough and len(fused.faces) <= (26000 if low_mem else 45000):
+        prev = fused.copy()
+    else:
+        prev = decimate_preview_mesh(fused, target_tris=26000 if low_mem else 45000)
+        prev = taubin_smooth(prev, n_iter=4, lam=0.45, mu=-0.48, drop_folded=True)
     prev_path = out_dir / "fused_face_preview.ply"
-    write_ply(prev_path, prev)
+    write_ply(prev_path, prev, landmarks=landmarks)
     del prev
     gc.collect()
 
@@ -873,16 +1125,21 @@ def compute_headset_transform(pupil_L, pupil_R, nose_tip,
                               face_pitch_deg: float = 0.0,
                               shift_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0),
                               known_ipd_mm: float | None = None,
-                              base_pitch_deg: float = 0.0) -> tuple[np.ndarray, dict]:
-    """Compute 4x4 transform placing the fused face into Valve Steam Frame headset coordinates.
+                              base_pitch_deg: float = 0.0,
+                              headset: str = "steam_frame") -> tuple[np.ndarray, dict]:
+    """Compute 4x4 transform placing the fused face into canonical headset coordinates.
 
     Headset coords: +X wearer's left, +Y up, +Z forward toward visor.
     The anatomical zero frame is built strictly from (pupil_L, pupil_R, nose_tip) so it is
     100% invariant to camera/phone tilt during scanning (no world Y-axis contamination).
     `base_pitch_deg` carries the auto-solved optical sweet-spot pitch (balancing forehead &
-    cheekbone contact against Valve's SG08/lens geometry), and `face_pitch_deg` is the user's
-    fine-tuning offset around that sweet spot (0.0° = auto sweet spot).
+    cheekbone contact against the selected headset's mounting geometry), and `face_pitch_deg`
+    is the user's fine-tuning offset around that sweet spot (0.0° = auto sweet spot).
     """
+    prof = get_headset_profile(headset)
+    lens_plane_z = float(prof["lens_plane_z"])
+    opt_y = float(prof["opt_y"])
+
     pL = np.asarray(pupil_L, dtype=np.float64)
     pR = np.asarray(pupil_R, dtype=np.float64)
     nose = np.asarray(nose_tip, dtype=np.float64)
@@ -930,7 +1187,7 @@ def compute_headset_transform(pupil_L, pupil_R, nose_tip,
     R0 = np.stack([xax, yax, zax], axis=0)
     RS = scale_factor * R0
     sx, sy, sz = shift_xyz
-    target_mid = np.array([float(sx), OPT_Y + float(sy), LENS_PLANE_Z - float(eye_relief_mm) + float(sz)])
+    target_mid = np.array([float(sx), opt_y + float(sy), lens_plane_z - float(eye_relief_mm) + float(sz)])
     T0 = np.eye(4)
     T0[:3, :3] = RS
     T0[:3, 3] = target_mid - RS @ mid
@@ -946,10 +1203,16 @@ def compute_headset_transform(pupil_L, pupil_R, nose_tip,
     pL_h = T[:3, :3] @ pL + T[:3, 3]
     pR_h = T[:3, :3] @ pR + T[:3, 3]
     nose_h = T[:3, :3] @ nose + T[:3, 3]
+    # Monocular Left / Right PD relative to nose-bridge X centerline (sums to measured_ipd_mm)
+    pd_left = max(0.0, float(pL_h[0] - nose_h[0]))
+    pd_right = max(0.0, float(nose_h[0] - pR_h[0]))
     return T, dict(
+        headset=prof["id"],
         raw_ipd_mm=round(raw_ipd, 2),
         ipd_scale_factor=round(scale_factor, 4),
-        measured_ipd_mm=round(ipd, 2),
+        measured_ipd_mm=round(ipd, 4),
+        pd_left_mm=round(pd_left, 4),
+        pd_right_mm=round(pd_right, 4),
         eye_relief_mm=round(float(eye_relief_mm), 2),
         base_pitch_deg=round(float(base_pitch_deg), 2),
         face_pitch_deg=round(float(face_pitch_deg), 2),
@@ -957,14 +1220,22 @@ def compute_headset_transform(pupil_L, pupil_R, nose_tip,
         pupil_L_headset=np.round(pL_h, 2).tolist(),
         pupil_R_headset=np.round(pR_h, 2).tolist(),
         nose_tip_headset=np.round(nose_h, 2).tolist(),
-        nose_to_lens_plane_mm=round(float(LENS_PLANE_Z - nose_h[2]), 2),
+        nose_to_lens_plane_mm=round(float(lens_plane_z - nose_h[2]), 4),
     )
 
 
-def _eval_brow_cheek_depths(vp: np.ndarray, half_ipd: float = 32.0) -> tuple[float, float, float]:
-    """Fast vectorized brow depth, cheek depth (vs SG08), and min lens clearance (vs circular ETS rim)."""
-    # Filter to upper/lower contact & lens bounding volume first
-    m_zone = (np.abs(vp[:, 0]) <= 58.0) & (vp[:, 1] >= -48.0) & (vp[:, 1] <= 56.0)
+def _eval_brow_cheek_depths(vp: np.ndarray, half_ipd: float = 32.0,
+                            headset: str = "steam_frame") -> tuple[float, float, float]:
+    """Fast vectorized brow depth, cheek depth, and min lens clearance for the active headset."""
+    prof = get_headset_profile(headset)
+    ss = prof["sweet_spot"]
+    opt_y = float(prof["opt_y"])
+    brow_ref = ss["brow_ref"]
+    cheek_ref = ss["cheek_ref"]
+    by0, by1 = ss["brow_y_band"]
+    cy0, cy1 = ss["cheek_y_band"]
+
+    m_zone = (np.abs(vp[:, 0]) <= 62.0) & (vp[:, 1] >= min(cy0 - 6.0, -48.0)) & (vp[:, 1] <= max(by1 + 4.0, 56.0))
     vz = vp[m_zone]
     if len(vz) < 40:
         return float("nan"), float("nan"), float("nan")
@@ -986,18 +1257,20 @@ def _eval_brow_cheek_depths(vp: np.ndarray, half_ipd: float = 32.0) -> tuple[flo
                 depths.append(float(ref[j, 2]) - z_skin)
         return float(np.median(depths)) if len(depths) >= 3 else float("nan")
 
-    d_brow = _zone_depth(_SG08_BROW_REF, 25.0, 55.0)
-    d_cheek = _zone_depth(_SG08_CHEEK_REF, -47.0, -17.0)
+    d_brow = _zone_depth(brow_ref, by0, by1)
+    d_cheek = _zone_depth(cheek_ref, cy0, cy1)
 
-    # Circular optical lens rim check centered on the wearer's L/R lens barrels (±half_ipd, OPT_Y),
-    # excluding the central nose gap (|X| < max(11.5, half_ipd - 21.5)) so the nose bridge isn't misread as lens clash.
     ax = np.abs(vz[:, 0])
-    r_lens = np.hypot(ax - half_ipd, vz[:, 1] - OPT_Y)
-    m_lens = (r_lens <= 23.0) & (ax >= max(11.5, half_ipd - 21.5))
+    r_lens = np.hypot(ax - half_ipd, vz[:, 1] - opt_y)
+    r_lim = float(ss["lens_radius_mm"])
+    m_lens = (r_lens <= r_lim) & (ax >= max(11.5, half_ipd - (r_lim - 1.5)))
     if m_lens.sum() >= 10:
         vl = vz[m_lens]
-        # Exact fitted rear rim plane of Valve ETS__05/06 (pitched -4.77°, canted ±4.84°)
-        z_rim = 6.28 + 0.0828 * (vl[:, 1] + 2.0) - 0.0841 * (np.abs(vl[:, 0]) - 32.0)
+        z_rim = (
+            float(ss["lens_rim_z0"])
+            + float(ss["lens_rim_ky"]) * (vl[:, 1] - float(ss["lens_rim_y0"]))
+            + float(ss["lens_rim_kx"]) * (np.abs(vl[:, 0]) - float(ss["lens_rim_x0"]))
+        )
         min_lens_clear = float(np.percentile(z_rim - vl[:, 2], 1))
     else:
         min_lens_clear = float("nan")
@@ -1006,20 +1279,27 @@ def _eval_brow_cheek_depths(vp: np.ndarray, half_ipd: float = 32.0) -> tuple[flo
 
 def estimate_optimal_headset_pitch(mesh_or_path,
                                    pupil_L, pupil_R, nose_tip,
-                                   eye_relief_mm: float = 16.5,
+                                   eye_relief_mm: float | None = None,
                                    known_ipd_mm: float | None = None,
-                                   shift_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> dict:
+                                   shift_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0),
+                                   headset: str = "steam_frame") -> dict:
     """Solve the optimal anatomical face-to-headset pitch angle (sweet spot) for a face scan.
 
     Pivots the face around the optical pupil center so the wearer's eyes stay centered on
-    Valve's pancake lens sweet spot while balancing forehead & cheekbone cushion depth against
-    Valve's SG08 mounting plate (matching Valve's stock SG07 ergonomic plane and preventing
-    thin forehead / oversized cheek gaskets).
+    the headset's pancake lens sweet spot while balancing forehead & cheekbone cushion depth.
     """
+    prof = get_headset_profile(headset)
+    ss = prof["sweet_spot"]
+    lens_plane_z = float(prof["lens_plane_z"])
+    opt_y = float(prof["opt_y"])
+    if eye_relief_mm is None:
+        eye_relief_mm = float(prof["default_eye_relief_mm"])
+
     m = read_mesh(mesh_or_path) if isinstance(mesh_or_path, (str, Path)) else mesh_or_path
     verts = np.asarray(m.vertices, dtype=np.float64)
     if len(verts) == 0:
         return dict(
+            headset=prof["id"],
             base_pitch_deg=0.0, brow_depth_mm=15.0, cheek_depth_mm=15.0,
             balance_diff_mm=0.0, min_lens_clear_mm=6.0, recommended_eye_relief_mm=round(float(eye_relief_mm), 1),
             status="fallback",
@@ -1032,15 +1312,15 @@ def estimate_optimal_headset_pitch(mesh_or_path,
         shift_xyz=shift_xyz,
         known_ipd_mm=known_ipd_mm,
         base_pitch_deg=0.0,
+        headset=prof["id"],
     )
     half_ipd = 0.5 * float(info0["measured_ipd_mm"])
     v0 = (T0[:3, :3] @ verts.T).T + T0[:3, 3]
-    # Keep front facial region; if brow/forehead triangles are coarse (e.g. FLAME has dense eyes/lips
-    # but 6-8 mm forehead triangles, or low-poly photogrammetry), densify brow/cheek triangles with
-    # edge midpoints + centroids so 5.5 mm brow/cheek disks never starve!
+    # Keep front facial region; if brow/forehead triangles are coarse, densify brow/cheek triangles
     m_front = (np.abs(v0[:, 0]) <= 64.0) & (v0[:, 1] >= -54.0) & (v0[:, 1] <= 62.0) & (v0[:, 2] >= -55.0)
     vf = v0[m_front]
-    n_brow_v = int(((vf[:, 1] >= 24.0) & (np.abs(vf[:, 0]) <= 46.0)).sum()) if len(vf) > 0 else 0
+    by0 = float(ss["brow_y_band"][0])
+    n_brow_v = int(((vf[:, 1] >= by0) & (np.abs(vf[:, 0]) <= 46.0)).sum()) if len(vf) > 0 else 0
     if (n_brow_v < 500 or len(vf) < 3500) and len(m.faces) > 0:
         f_arr = np.asarray(m.faces, dtype=np.int32)
         f_front = f_arr[m_front[f_arr].any(axis=1)]
@@ -1061,12 +1341,12 @@ def estimate_optimal_headset_pitch(mesh_or_path,
         vf = vf[::stride]
 
     sx, sy, sz = shift_xyz
-    piv = np.array([float(sx), OPT_Y + float(sy), LENS_PLANE_Z - float(eye_relief_mm) + float(sz)], dtype=np.float64)
+    piv = np.array([float(sx), opt_y + float(sy), lens_plane_z - float(eye_relief_mm) + float(sz)], dtype=np.float64)
     dv = vf - piv
 
-    # Target pure-Z brow - cheek difference (~ -3.5 mm) which accounts for SG08's radial station tilt
-    # (+0.20 radial at brow vs -0.22..-0.55 at cheeks) so the actual printed gasket has equal brow & cheek depth!
-    target_diff = -3.5
+    target_diff = float(ss["target_diff_mm"])
+    min_guard = float(ss["min_depth_guard_mm"])
+    min_rec = float(ss["min_depth_rec_mm"])
     vp = np.empty_like(dv)
     vp[:, 0] = dv[:, 0] + piv[0]
 
@@ -1075,21 +1355,19 @@ def estimate_optimal_headset_pitch(mesh_or_path,
         c, s = math.cos(th), math.sin(th)
         vp[:, 1] = c * dv[:, 1] - s * dv[:, 2] + piv[1]
         vp[:, 2] = s * dv[:, 1] + c * dv[:, 2] + piv[2]
-        db, dc, dlc = _eval_brow_cheek_depths(vp, half_ipd=half_ipd)
+        db, dc, dlc = _eval_brow_cheek_depths(vp, half_ipd=half_ipd, headset=prof["id"])
         if not (np.isfinite(db) and np.isfinite(dc)):
             return None
         loss = abs((db - dc) - target_diff)
-        # Guard against razor-thin brow (locking-tab bleed-through) or crushed cheeks
-        if db < 10.5:
-            loss += 8.0 * (10.5 - db)
-        if dc < 10.5:
-            loss += 8.0 * (10.5 - dc)
-        if np.isfinite(dlc) and dlc < 1.5:
-            loss += 4.0 * (1.5 - dlc)
+        if db < min_guard:
+            loss += 8.0 * (min_guard - db)
+        if dc < min_guard:
+            loss += 8.0 * (min_guard - dc)
+        if np.isfinite(dlc) and dlc < 1.25:
+            loss += 4.0 * (1.25 - dlc)
         loss += 0.01 * abs(pitch)
         return (loss, pitch, db, dc, dlc)
 
-    # 2-stage coarse (2.0 deg) -> fine (0.5 deg) search
     best = None
     for pitch in np.linspace(-30.0, 30.0, 31):
         cand = _eval_pitch(float(pitch))
@@ -1104,27 +1382,37 @@ def estimate_optimal_headset_pitch(mesh_or_path,
 
     if best is None:
         return dict(
+            headset=prof["id"],
             base_pitch_deg=0.0, brow_depth_mm=15.0, cheek_depth_mm=15.0,
             balance_diff_mm=0.0, min_lens_clear_mm=6.0, recommended_eye_relief_mm=round(float(eye_relief_mm), 1),
             status="fallback",
         )
 
     _, p_opt, db, dc, dlc = best
-    # Recommend eye relief bump if balanced brow/cheek depth is still thin (< 11.5 mm) or lens clearance < 2.5 mm
-    extra_er = 0.0
+    delta_er = 0.0
     min_d = min(db, dc)
-    if min_d < 11.5:
-        extra_er = max(extra_er, 11.5 - min_d)
-    if np.isfinite(dlc) and dlc < 2.5:
-        extra_er = max(extra_er, 2.5 - dlc)
-    rec_er = float(np.clip(round((float(eye_relief_mm) + extra_er) * 2.0) / 2.0, 14.0, 23.0))
+    if min_d < min_rec:
+        delta_er = max(delta_er, min_rec - min_d)
+    elif min_d > (min_rec + 2.0) and (not np.isfinite(dlc) or dlc > 2.5):
+        headroom = min_d - (min_rec + 0.5)
+        if np.isfinite(dlc):
+            headroom = min(headroom, dlc - 1.8)
+        delta_er = -max(0.0, headroom)
+    if np.isfinite(dlc) and dlc < 1.5:
+        delta_er = max(delta_er, 1.5 - dlc)
+    rec_er = float(np.clip(
+        round((float(eye_relief_mm) + delta_er) * 2.0) / 2.0,
+        float(prof["recommended_er_min_mm"]),
+        float(prof["recommended_er_max_mm"]),
+    ))
 
     return dict(
-        base_pitch_deg=round(p_opt, 2),
-        brow_depth_mm=round(db, 2),
-        cheek_depth_mm=round(dc, 2),
-        balance_diff_mm=round(db - dc, 2),
-        min_lens_clear_mm=round(dlc, 2) if np.isfinite(dlc) else None,
+        headset=prof["id"],
+        base_pitch_deg=round(p_opt, 4),
+        brow_depth_mm=round(db, 4),
+        cheek_depth_mm=round(dc, 4),
+        balance_diff_mm=round(db - dc, 4),
+        min_lens_clear_mm=round(dlc, 4) if np.isfinite(dlc) else None,
         recommended_eye_relief_mm=round(rec_er, 1),
         status="ok",
     )
@@ -1136,15 +1424,27 @@ def place_face_in_headset(fused_mesh_path: str | Path, out_path: str | Path,
                           face_pitch_deg: float = 0.0,
                           shift_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0),
                           known_ipd_mm: float | None = None,
-                          base_pitch_deg: float = 0.0) -> dict:
-    """Transform fused face mesh into Valve Steam Frame headset coordinates and save PLY."""
+                          base_pitch_deg: float = 0.0,
+                          headset: str = "steam_frame") -> dict:
+    """Transform fused face mesh into selected headset canonical coordinates and save PLY."""
     T, info = compute_headset_transform(
         pupil_L, pupil_R, nose_tip, eye_relief_mm, face_pitch_deg, shift_xyz,
-        known_ipd_mm=known_ipd_mm, base_pitch_deg=base_pitch_deg,
+        known_ipd_mm=known_ipd_mm, base_pitch_deg=base_pitch_deg, headset=headset,
     )
     m = read_mesh(fused_mesh_path)
     m.transform(T)
-    write_ply(out_path, m)
+    pL_h = T[:3, :3] @ np.asarray(pupil_L, dtype=np.float64) + T[:3, 3]
+    pR_h = T[:3, :3] @ np.asarray(pupil_R, dtype=np.float64) + T[:3, 3]
+    nose_h = T[:3, :3] @ np.asarray(nose_tip, dtype=np.float64) + T[:3, 3]
+    write_ply(
+        out_path,
+        m,
+        landmarks={
+            "pupil_L": [round(float(x), 3) for x in pL_h],
+            "pupil_R": [round(float(x), 3) for x in pR_h],
+            "nose_tip": [round(float(x), 3) for x in nose_h],
+        },
+    )
     info["transform_4x4"] = T.tolist()
     info["placed_mesh"] = str(out_path)
     return info

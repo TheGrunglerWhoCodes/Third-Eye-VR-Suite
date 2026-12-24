@@ -1,0 +1,325 @@
+{
+  "schema": 1,
+  "source": "Bigscreen VR Official CAD Data (CC BY 4.0)",
+  "coordinate_frame": "Studio Canonical (+X Left, +Y Up, +Z Forward into headset)",
+  "magnets": [
+    {
+      "id": "outer_top_L",
+      "x": 54.0,
+      "y": 16.5,
+      "z_face": 14.0,
+      "z_back": 12.0,
+      "dia": 3.0,
+      "depth": 2.0,
+      "mating": "headset_magnet"
+    },
+    {
+      "id": "outer_top_R",
+      "x": -54.0,
+      "y": 16.5,
+      "z_face": 14.0,
+      "z_back": 12.0,
+      "dia": 3.0,
+      "depth": 2.0,
+      "mating": "headset_magnet"
+    },
+    {
+      "id": "outer_bot_L",
+      "x": 52.5,
+      "y": -20.5,
+      "z_face": 15.0,
+      "z_back": 13.0,
+      "dia": 3.0,
+      "depth": 2.0,
+      "mating": "headset_magnet"
+    },
+    {
+      "id": "outer_bot_R",
+      "x": -52.5,
+      "y": -20.5,
+      "z_face": 15.0,
+      "z_back": 13.0,
+      "dia": 3.0,
+      "depth": 2.0,
+      "mating": "headset_magnet"
+    },
+    {
+      "id": "inner_top_L",
+      "x": 15.0,
+      "y": 17.0,
+      "z_face": 25.4,
+      "z_back": 23.4,
+      "dia": 3.0,
+      "depth": 2.0,
+      "mating": "headset_screw"
+    },
+    {
+      "id": "inner_top_R",
+      "x": -15.0,
+      "y": 17.0,
+      "z_face": 25.4,
+      "z_back": 23.4,
+      "dia": 3.0,
+      "depth": 2.0,
+      "mating": "headset_screw"
+    }
+  ],
+  "grid": {
+    "npz": "bsb_mating_grid.npz",
+    "brow_ref": [
+      [
+        -35.0,
+        20.5,
+        19.3
+      ],
+      [
+        -25.0,
+        20.5,
+        22.52
+      ],
+      [
+        -15.0,
+        20.5,
+        23.95
+      ],
+      [
+        -5.0,
+        20.5,
+        24.34
+      ],
+      [
+        5.0,
+        20.5,
+        24.34
+      ],
+      [
+        15.0,
+        20.5,
+        23.95
+      ],
+      [
+        25.0,
+        20.5,
+        22.52
+      ],
+      [
+        35.0,
+        20.5,
+        19.3
+      ]
+    ],
+    "cheek_ref": [
+      [
+        -45.0,
+        -23.0,
+        15.07
+      ],
+      [
+        -38.0,
+        -23.0,
+        18.15
+      ],
+      [
+        -30.0,
+        -23.0,
+        21.05
+      ],
+      [
+        -22.0,
+        -23.0,
+        23.26
+      ],
+      [
+        22.0,
+        -23.0,
+        23.26
+      ],
+      [
+        30.0,
+        -23.0,
+        21.05
+      ],
+      [
+        38.0,
+        -23.0,
+        18.15
+      ],
+      [
+        45.0,
+        -23.0,
+        15.07
+      ]
+    ],
+    "z_front_range": [
+      -37.69,
+      26.95
+    ]
+  },
+  "files": {
+    "optic1_L": {
+      "file": "bsb1_optic_L.stl",
+      "tris": 6522,
+      "kb": 318.5,
+      "bounds_min": [
+        15.32,
+        -20.26,
+        9.26
+      ],
+      "bounds_max": [
+        53.06,
+        16.84,
+        25.68
+      ]
+    },
+    "optic2_L": {
+      "file": "bsb2_optic_L.stl",
+      "tris": 9443,
+      "kb": 461.2,
+      "bounds_min": [
+        14.85,
+        -20.51,
+        8.14
+      ],
+      "bounds_max": [
+        52.98,
+        17.38,
+        26.13
+      ]
+    },
+    "et2_L": {
+      "file": "bsb2e_et_L.stl",
+      "tris": 712,
+      "kb": 34.8,
+      "bounds_min": [
+        31.72,
+        -19.72,
+        3.12
+      ],
+      "bounds_max": [
+        50.89,
+        -5.04,
+        11.1
+      ]
+    },
+    "proxy": {
+      "file": "bsb_proxy.stl",
+      "tris": 214,
+      "kb": 10.5,
+      "bounds_min": [
+        -3.09,
+        -15.64,
+        31.39
+      ],
+      "bounds_max": [
+        3.09,
+        -8.86,
+        37.08
+      ]
+    },
+    "bsb1_ipd_cradle_L": {
+      "file": "bsb1_ipd_cradle_L.stl",
+      "tris": 6800,
+      "kb": 332.1,
+      "bounds_min": [
+        17.4,
+        -14.68,
+        -8.65
+      ],
+      "bounds_max": [
+        52.75,
+        17.63,
+        1.74
+      ]
+    },
+    "preview_bsb": {
+      "file": "bsb_headset_preview.stl",
+      "tris": 12000,
+      "kb": 586.0,
+      "bounds_min": [
+        -79.89,
+        -28.43,
+        -45.05
+      ],
+      "bounds_max": [
+        79.89,
+        25.02,
+        39.31
+      ]
+    },
+    "preview_bsb_visor": {
+      "file": "bsb_visor_preview.stl",
+      "tris": 4000,
+      "kb": 195.4,
+      "bounds_min": [
+        -67.86,
+        -26.97,
+        18.45
+      ],
+      "bounds_max": [
+        68.16,
+        22.21,
+        51.0
+      ]
+    }
+  },
+  "optics": {
+    "bsb1": {
+      "lens_plane_z": 11.8,
+      "barrel_front_z": 9.21,
+      "opt_y": -1.74,
+      "nominal_ipd_mm": 68.38,
+      "adjustable_ipd": false
+    },
+    "bsb2e": {
+      "lens_plane_z": 10.99,
+      "barrel_front_z": 8.14,
+      "opt_y": -1.55,
+      "nominal_ipd_mm": 67.96,
+      "adjustable_ipd": true,
+      "et_front_z": 3.12
+    },
+    "bsb2": {
+      "lens_plane_z": 10.99,
+      "barrel_front_z": 8.14,
+      "opt_y": -1.55,
+      "nominal_ipd_mm": 67.96,
+      "adjustable_ipd": true
+    }
+  },
+  "ipd_plate_bsb1": {
+    "file": "bsb1_ipd_cradle_L.stl",
+    "tris": 6800,
+    "kb": 332.1,
+    "bounds_min": [
+      17.4,
+      -14.68,
+      -8.65
+    ],
+    "bounds_max": [
+      52.75,
+      17.63,
+      1.74
+    ],
+    "pitch_deg": 5.01538,
+    "d_front_mm": 29.13806,
+    "flange_u_min_mm": 11.924,
+    "flange_u_max_mm": 54.881,
+    "flange_v_min_mm": -12.0,
+    "flange_v_max_mm": 12.0,
+    "flange_thick_mm": 1.5,
+    "flange_corner_r_mm": 1.0,
+    "cradle_u_bounds_mm": [
+      17.4,
+      52.75
+    ],
+    "nominal_mono_pd_mm": 32.0,
+    "mono_pd_min_mm": 26.5,
+    "mono_pd_max_mm": 35.0,
+    "label_plane_w_mm": -3.15,
+    "label_center_uv_mm": [
+      35.0,
+      14.75
+    ],
+    "watertight": true
+  }
+}

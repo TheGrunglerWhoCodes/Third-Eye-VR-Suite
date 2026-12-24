@@ -1,5 +1,5 @@
 /**
- * Dual-Mode API Client for Steam Frame Interface Studio.
+ * Dual-Mode API Client for Third Eye VR Suite (TEVRS).
  *
  * Automatically selects:
  *   1. Local Flask Backend (`mode = "flask"`) when running on a local Flask server (`127.0.0.1:5050`).
@@ -69,9 +69,14 @@ export class StudioApiClient {
     this.worker = new Worker(new URL("./pyodide_worker.js?v=6", import.meta.url), { type: "module" });
     this.worker.onmessage = (ev) => this._onWorkerMessage(ev.data);
     this.worker.onerror = (err) => {
-      const msg = err?.message || "Browser Web Worker failed to start";
+      const msg = err?.message || "Browser Web Worker crashed or failed to start";
       this.initError = msg;
+      this.isReady = false;
       this._emitInit(`CAD Engine Error: ${msg}`, 0, "error");
+      for (const [, entry] of this._pending.entries()) {
+        if (entry?.reject) entry.reject(new Error(msg));
+      }
+      this._pending.clear();
     };
 
     this.readyPromise = this._rpc("init", { baseUrl: this.siteBaseUrl })
@@ -126,9 +131,33 @@ export class StudioApiClient {
     if (this.readyPromise) await this.readyPromise;
   }
 
+  async getDefaults() {
+    if (this.mode === "flask") {
+      const r = await fetch("/api/defaults", { cache: "no-store" });
+      if (!r.ok) throw new Error(`Failed to fetch defaults (${r.status})`);
+      return await r.json();
+    }
+    await this.ensureReady();
+    return await this._rpc("defaults", {});
+  }
+
   valveAssetUrl(relpath) {
     if (this.mode === "flask") return `/api/assets/valve/${relpath}`;
     return new URL(`assets/valve_cad/${relpath}`, this.siteBaseUrl).href;
+  }
+
+  headsetAssetUrl(assetPath) {
+    // Resolves any `<alias_or_pack>/<relpath>` (e.g. "valve/...", "bsb/...", "index/...", "quest3/...", or "quest3_cad/...")
+    if (this.mode === "flask") return `/api/assets/${assetPath}`;
+    const raw = String(assetPath || "");
+    const slash = raw.indexOf("/");
+    if (slash > 0) {
+      const prefix = raw.slice(0, slash);
+      const rest = raw.slice(slash + 1);
+      const packDir = prefix.endsWith("_cad") ? prefix : `${prefix}_cad`;
+      return new URL(`assets/${packDir}/${rest}`, this.siteBaseUrl).href;
+    }
+    return new URL(`assets/${raw}`, this.siteBaseUrl).href;
   }
 
   webcamAssetUrl(filename) {
@@ -260,6 +289,22 @@ export class StudioApiClient {
     }
     await this.ensureReady();
     return this._rpc("reconstruct_webcam_scan", payload, { onProgress });
+  }
+
+  async reblendWebcamScan(scanJobId, fits, basisModel = "gnm") {
+    const payload = { scan_job_id: scanJobId, fits, basis_model: basisModel };
+    if (this.mode === "flask") {
+      const res = await fetch("/api/scans/webcam/reblend", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Webcam scan re-blend failed");
+      return data;
+    }
+    await this.ensureReady();
+    return this._rpc("reblend_webcam_scan", payload);
   }
 
   async getScanStatus(scanId) {

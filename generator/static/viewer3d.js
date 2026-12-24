@@ -1,5 +1,5 @@
 /**
- * Zero-dependency WebGL2 3D CAD Viewer for Steam Frame Interface Studio.
+ * Zero-dependency WebGL2 3D CAD Viewer for Third Eye VR Suite (TEVRS).
  * Supports:
  *   - Binary & ASCII STL loading
  *   - Binary little-endian & ASCII vertex-colored PLY loading (RGB face scans!)
@@ -167,9 +167,10 @@ function computeFaceNormals(pos) {
 }
 
 /**
- * Blender-style "Shade Auto Smooth": welds coincident STL vertices (0.01 mm grid)
- * and averages area-weighted normals across adjacent faces within creaseDeg,
- * keeping curved surfaces silky smooth while preserving sharp mechanical edges.
+ * Blender-style "Shade Auto Smooth": welds coincident STL vertices and averages
+ * corner-angle-weighted normals (Thurmer & Wuthrich) across adjacent faces within
+ * creaseDeg, keeping curved surfaces and CSG cutout rims silky smooth regardless of
+ * adjacent triangle area ratios while preserving sharp mechanical edges.
  */
 function computeAutoSmoothNormals(pos, creaseDeg = 42) {
   const nVerts = (pos.length / 3) | 0;
@@ -177,31 +178,43 @@ function computeAutoSmoothNormals(pos, creaseDeg = 42) {
   if (nTri === 0) return new Float32Array(0);
   const cosCrease = Math.cos((creaseDeg * Math.PI) / 180);
 
-  const fnx = new Float32Array(nTri);
-  const fny = new Float32Array(nTri);
-  const fnz = new Float32Array(nTri);
   const unx = new Float32Array(nTri);
   const uny = new Float32Array(nTri);
   const unz = new Float32Array(nTri);
+  const vAng = new Float32Array(nVerts);
 
   for (let t = 0; t < nTri; t++) {
     const i = t * 9;
     const ax = pos[i], ay = pos[i+1], az = pos[i+2];
-    const ux = pos[i+3] - ax, uy = pos[i+4] - ay, uz = pos[i+5] - az;
-    const vx = pos[i+6] - ax, vy = pos[i+7] - ay, vz = pos[i+8] - az;
-    const nx = uy * vz - uz * vy;
-    const ny = uz * vx - ux * vz;
-    const nz = ux * vy - uy * vx;
-    fnx[t] = nx; fny[t] = ny; fnz[t] = nz;
+    const bx = pos[i+3], by = pos[i+4], bz = pos[i+5];
+    const cx = pos[i+6], cy = pos[i+7], cz = pos[i+8];
+    const abx = bx - ax, aby = by - ay, abz = bz - az;
+    const acx = cx - ax, acy = cy - ay, acz = cz - az;
+    const bcx = cx - bx, bcy = cy - by, bcz = cz - bz;
+    const nx = aby * acz - abz * acy;
+    const ny = abz * acx - abx * acz;
+    const nz = abx * acy - aby * acx;
     const l = Math.hypot(nx, ny, nz);
     if (l > 1e-12) {
       unx[t] = nx / l; uny[t] = ny / l; unz[t] = nz / l;
     } else {
       unx[t] = 0; uny[t] = 0; unz[t] = 1;
     }
+    const lab = Math.hypot(abx, aby, abz) || 1e-12;
+    const lac = Math.hypot(acx, acy, acz) || 1e-12;
+    const lbc = Math.hypot(bcx, bcy, bcz) || 1e-12;
+    const dotA = Math.max(-1, Math.min(1, (abx * acx + aby * acy + abz * acz) / (lab * lac)));
+    const dotB = Math.max(-1, Math.min(1, (-abx * bcx - aby * bcy - abz * bcz) / (lab * lbc)));
+    const angA = Math.acos(dotA);
+    const angB = Math.acos(dotB);
+    const angC = Math.max(0, Math.PI - angA - angB);
+    const v0 = t * 3;
+    vAng[v0] = angA;
+    vAng[v0 + 1] = angB;
+    vAng[v0 + 2] = angC;
   }
 
-  // Zero-allocation linked-list spatial hash keyed by quantized 0.01 mm position
+  // Zero-allocation linked-list spatial hash keyed by quantized 0.004 mm position
   const head = new Map();
   const next = new Int32Array(nVerts);
   const vKeys = new Float64Array(nVerts);
@@ -210,15 +223,15 @@ function computeAutoSmoothNormals(pos, creaseDeg = 42) {
     const k3 = v * 3;
     const x = pos[k3], y = pos[k3 + 1], z = pos[k3 + 2];
     let key;
-    if (x > -600 && x < 600 && y > -600 && y < 600 && z > -600 && z < 600) {
-      const qx = Math.round(x * 100) + 65536;
-      const qy = Math.round(y * 100) + 65536;
-      const qz = Math.round(z * 100) + 65536;
+    if (x > -250 && x < 250 && y > -250 && y < 250 && z > -250 && z < 250) {
+      const qx = Math.round(x * 250) + 65536;
+      const qy = Math.round(y * 250) + 65536;
+      const qz = Math.round(z * 250) + 65536;
       key = (qx * 131072 + qy) * 131072 + qz;
       vKeys[v] = key;
     } else {
       if (!fallbackKeys) fallbackKeys = new Map();
-      key = `${Math.round(x * 100)},${Math.round(y * 100)},${Math.round(z * 100)}`;
+      key = `${Math.round(x * 250)},${Math.round(y * 250)},${Math.round(z * 250)}`;
       vKeys[v] = -1;
       fallbackKeys.set(v, key);
     }
@@ -231,16 +244,18 @@ function computeAutoSmoothNormals(pos, creaseDeg = 42) {
   for (let v = 0; v < nVerts; v++) {
     const t = (v / 3) | 0;
     const nx0 = unx[t], ny0 = uny[t], nz0 = unz[t];
-    let sx = fnx[t], sy = fny[t], sz = fnz[t];
+    const w0 = Math.max(vAng[v], 1e-4);
+    let sx = nx0 * w0, sy = ny0 * w0, sz = nz0 * w0;
     const vk = vKeys[v];
     let j = head.get(vk === -1 && fallbackKeys ? fallbackKeys.get(v) : vk);
     let steps = 0;
-    while (j !== -1 && steps < 64) {
+    while (j !== -1 && steps < 192) {
       const t2 = (j / 3) | 0;
       if (t2 !== t && (nx0 * unx[t2] + ny0 * uny[t2] + nz0 * unz[t2]) >= cosCrease) {
-        sx += fnx[t2];
-        sy += fny[t2];
-        sz += fnz[t2];
+        const w2 = Math.max(vAng[j], 1e-4);
+        sx += unx[t2] * w2;
+        sy += uny[t2] * w2;
+        sz += unz[t2] * w2;
       }
       j = next[j];
       steps++;
@@ -374,16 +389,20 @@ function parsePLY(buffer) {
     }
   }
 
-  const pos = new Float32Array(idx.length * 3);
-  const col = new Float32Array(idx.length * 3);
-  const nrm = new Float32Array(idx.length * 3);
-  for (let i = 0; i < idx.length; i++) {
-    const vi = idx[i], k = i * 3;
-    pos[k] = vx[vi]; pos[k+1] = vy[vi]; pos[k+2] = vz[vi];
-    col[k] = vr[vi]; col[k+1] = vg[vi]; col[k+2] = vb[vi];
-    nrm[k] = vnx[vi]; nrm[k+1] = vny[vi]; nrm[k+2] = vnz[vi];
+  // Return indexed mesh directly (3.2x less VRAM, faster upload, and faster gl.drawElements vertex caching!)
+  const pos = new Float32Array(nVerts * 3);
+  const nrm = new Float32Array(nVerts * 3);
+  const col = hasColor ? new Float32Array(nVerts * 3) : null;
+  for (let i = 0; i < nVerts; i++) {
+    const k = i * 3;
+    pos[k] = vx[i]; pos[k + 1] = vy[i]; pos[k + 2] = vz[i];
+    nrm[k] = vnx[i]; nrm[k + 1] = vny[i]; nrm[k + 2] = vnz[i];
+    if (col) {
+      col[k] = vr[i]; col[k + 1] = vg[i]; col[k + 2] = vb[i];
+    }
   }
-  return { positions: pos, normals: nrm, colors: col, vertexCount: idx.length };
+  const indices = new Uint32Array(idx);
+  return { positions: pos, normals: nrm, colors: col, indices, vertexCount: idx.length };
 }
 
 function makeSphereGeometry(radius = 2.2, latBands = 14, lonBands = 18) {
@@ -408,11 +427,35 @@ function makeSphereGeometry(radius = 2.2, latBands = 14, lonBands = 18) {
 export class CADViewer3D {
   constructor(canvas, opts = {}) {
     this.canvas = canvas;
-    this.gl = canvas.getContext("webgl2", { antialias: true, alpha: false, preserveDrawingBuffer: true });
-    if (!this.gl) throw new Error("WebGL2 is required for the 3D CAD viewer.");
+    const isMobile = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(max-width: 900px)").matches;
+    this.gl = canvas.getContext("webgl2", { antialias: !isMobile, alpha: true, premultipliedAlpha: false, preserveDrawingBuffer: false });
+    if (!this.gl) {
+      const host = canvas.parentElement;
+      if (host && !host.querySelector(".webgl-fallback-banner")) {
+        const msg = document.createElement("div");
+        msg.className = "webgl-fallback-banner";
+        msg.style.cssText = "position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;color:#e2e8f0;background:rgba(12,34,49,0.94);font-size:13px;line-height:1.5;z-index:20;";
+        msg.innerHTML = "<div><b>WebGL2 3D Preview Unavailable</b><br/>Your browser or device does not support WebGL2. You can still scan, generate, and download STLs, or switch to a modern browser for the 3D viewport.</div>";
+        host.appendChild(msg);
+      }
+      throw new Error("WebGL2 is required for the 3D CAD viewer.");
+    }
     this.layers = new Map();
     this.markers = new Map();
     this.xrayConflicts = true;
+    this.normalMatcap = false;
+    this.shadingMode = 0; // 0 = studio PBR, 1 = normal matcap, 2 = zebra reflection stripes
+    this.rainbowNormal = false;
+    this.fitHeatmap = true;
+    this._paused = false;
+    this._fpsEl = null;
+    this._fpsLastDraw = 0;
+    this._fpsAvg = 0;
+    this._fpsFrames = 0;
+    this._fpsWindowStart = 0;
+    this._fpsIdleShown = false;
+    this._faceHmVer = 0;
+    this._faceHmGrid = null;
     this.focusedConflictId = null;
     this.pickCallback = opts.onPick || null;
     this.pickEnabled = false;
@@ -421,16 +464,88 @@ export class CADViewer3D {
     this.target = [0, 8, -8];
     this.yaw = 0.55;
     this.pitch = 0.25;
+    this._spinVel = 0;
+    this._spinTarget = 0;
+    this._spinLastNow = 0;
+    this._spinSettleYaw = null;
+    this._heliFlight = null;
+    this._heliHidden = false;
     this.dist = 230;
     this._anim = null;
-    this._dirty = true;
+    this._dirtyFlag = true;
+    this._rafId = 0;
+    this._inDrawFrame = false;
+    this._idleTimer = 0;
     this._lastW = 0;
     this._lastH = 0;
+    this._isMobile = isMobile;
 
     this._initGL();
     this._initControls();
-    window.addEventListener("resize", () => this.requestRender());
+    window.addEventListener("resize", () => {
+      this._isMobile = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(max-width: 900px)").matches;
+      this.requestRender();
+    });
+    if (typeof ResizeObserver !== "undefined") {
+      this._resizeObs = new ResizeObserver(() => this.requestRender());
+      this._resizeObs.observe(this.canvas);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && !this._paused) this.requestRender();
+      });
+    }
     this._startLoop();
+  }
+
+  get _dirty() {
+    return this._dirtyFlag;
+  }
+
+  set _dirty(v) {
+    this._dirtyFlag = !!v;
+    if (this._dirtyFlag) this._scheduleFrame();
+  }
+
+  _scheduleFrame() {
+    if (this._rafId || this._inDrawFrame || this._paused || !this._drawFrame) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    this._rafId = requestAnimationFrame(this._drawFrame);
+  }
+
+  setNormalMatcap(enabled) {
+    this.normalMatcap = !!enabled;
+    this.shadingMode = enabled ? 1 : (this.shadingMode === 1 ? 0 : this.shadingMode);
+    this.requestRender();
+  }
+
+  setShadingMode(mode) {
+    const m = (mode === 1 || mode === 2) ? mode : 0;
+    this.shadingMode = m;
+    this.normalMatcap = (m === 1);
+    if (m !== 1) this.rainbowNormal = false;
+    this.requestRender();
+  }
+
+  setRainbowNormal(enabled) {
+    this.rainbowNormal = !!enabled;
+    if (this.rainbowNormal) {
+      this.shadingMode = 1;
+      this.normalMatcap = true;
+    }
+    this.requestRender();
+  }
+
+  setFitHeatmap(enabled) {
+    this.fitHeatmap = !!enabled;
+    this.requestRender();
+  }
+
+  setPaused(paused) {
+    this._paused = !!paused;
+    if (!this._paused) {
+      this._dirty = true;
+    }
   }
 
   requestRender() {
@@ -443,6 +558,7 @@ export class CADViewer3D {
       layout(location=0) in vec3 aPos;
       layout(location=1) in vec3 aNrm;
       layout(location=2) in vec3 aCol;
+      layout(location=3) in float aFitPen;
       uniform mat4 uProj;
       uniform mat4 uView;
       uniform mat4 uModel;
@@ -451,11 +567,13 @@ export class CADViewer3D {
       out vec3 vWorldPos;
       out vec3 vNormal;
       out vec3 vColor;
+      out float vFitPen;
       void main() {
         vec4 wp = uModel * vec4(aPos, 1.0);
         vWorldPos = wp.xyz;
         vNormal = normalize(mat3(uModel) * aNrm);
         vColor = mix(uBaseColor, aCol, uUseVertColor);
+        vFitPen = aFitPen;
         gl_Position = uProj * uView * wp;
       }`;
     const fsSrc = `#version 300 es
@@ -463,11 +581,15 @@ export class CADViewer3D {
       in vec3 vWorldPos;
       in vec3 vNormal;
       in vec3 vColor;
+      in float vFitPen;
       uniform mat4 uView;
       uniform vec3 uCamPos;
       uniform float uUseVertColor;
       uniform float uAlpha;
       uniform float uEmissive;
+      uniform float uNormalMatcap;
+      uniform float uRainbowPhase;
+      uniform float uShowFitHm;
       out vec4 outColor;
       void main() {
         vec3 N = normalize(vNormal);
@@ -477,6 +599,35 @@ export class CADViewer3D {
         vec3 camR = vec3(uView[0][0], uView[1][0], uView[2][0]);
         vec3 camU = vec3(uView[0][1], uView[1][1], uView[2][1]);
         vec3 camF = vec3(uView[0][2], uView[1][2], uView[2][2]);
+        if (uNormalMatcap > 1.5) {
+          // True CAD Zebra Reflection Stripes (SolidWorks / Rhino Class-A curvature & G1/G2 inspection)
+          vec3 R = reflect(-V, N);
+          float coord = (dot(R, camU) * 0.84 + dot(R, camR) * 0.54) * 26.0;
+          float wave = sin(coord);
+          float fw = max(fwidth(coord), 0.002);
+          float stripe = smoothstep(-fw, fw, wave);
+          vec3 zCol = mix(vec3(0.06, 0.08, 0.11), vec3(0.96, 0.98, 1.0), stripe);
+          outColor = vec4(zCol, uAlpha);
+          return;
+        }
+        if (uNormalMatcap > 0.5) {
+          vec3 nv = normalize(vec3(dot(N, camR), dot(N, camU), dot(N, camF)));
+          if (uRainbowPhase > 0.0) {
+            // Animated rainbow normal map: smoothly rotate view-space normal colors around the (1,1,1) axis
+            // with a subtle sweeping diagonal wave so the rainbow gradient flows continuously over curved surfaces!
+            float ang = uRainbowPhase + (nv.x * 0.85 + nv.y * 0.55) * 1.4;
+            float cA = cos(ang);
+            float sA = sin(ang);
+            vec3 k = vec3(0.57735027);
+            vec3 baseN = nv * 0.5 + 0.5;
+            vec3 shifted = baseN * cA + cross(k, baseN) * sA + k * dot(k, baseN) * (1.0 - cA);
+            outColor = vec4(clamp(shifted, 0.0, 1.0), uAlpha);
+            return;
+          }
+          vec3 nCol = nv * 0.5 + 0.5;
+          outColor = vec4(nCol, uAlpha);
+          return;
+        }
         vec3 L1 = normalize(camF * 0.72 + camR * 0.42 + camU * 0.55);
         vec3 L2 = normalize(camF * 0.48 - camR * 0.62 - camU * 0.25);
         float d1 = max(dot(N, L1), 0.0);
@@ -488,6 +639,25 @@ export class CADViewer3D {
         float diff = mix(0.52 * d1 + 0.34 * d2, 0.34 * d1 + 0.20 * d2, uUseVertColor);
         vec3 lit = vColor * (hemi + diff) + vec3(spec);
         vec3 col = mix(lit, vColor * 1.25, uEmissive);
+        // True 3D view-independent Fit Heatmap baked onto cushion vertices (signed distance in mm):
+        // zero swimming, zero ray artifacts, and natural hardware depth occlusion!
+        if (uShowFitHm > 0.5 && vFitPen > -0.60) {
+          if (vFitPen < 0.15) {
+            float rim = 1.0 - smoothstep(0.05, 0.38, abs(vFitPen + 0.18));
+            vec3 seamCol = mix(vec3(0.20, 0.98, 1.0), vec3(1.0, 1.0, 1.0), rim);
+            col = mix(col, seamCol, 0.85);
+          } else {
+            vec3 colLight = vec3(1.00, 0.90, 0.15);
+            vec3 colFirm  = vec3(1.00, 0.48, 0.05);
+            vec3 colDeep  = vec3(1.00, 0.08, 0.38);
+            vec3 hmCol = (vFitPen < 0.85)
+              ? mix(colLight, colFirm, smoothstep(0.15, 0.85, vFitPen))
+              : mix(colFirm, colDeep, smoothstep(0.85, 2.10, vFitPen));
+            // Keep gentle studio shading cue so 3D curvature stays readable!
+            float shade = 0.68 + 0.32 * max(dot(N, L1), 0.0);
+            col = mix(col, hmCol * shade, 0.88);
+          }
+        }
         outColor = vec4(col, uAlpha);
       }`;
     const compile = (type, src) => {
@@ -510,30 +680,163 @@ export class CADViewer3D {
       uCamPos: gl.getUniformLocation(this.prog, "uCamPos"),
       uAlpha: gl.getUniformLocation(this.prog, "uAlpha"),
       uEmissive: gl.getUniformLocation(this.prog, "uEmissive"),
+      uNormalMatcap: gl.getUniformLocation(this.prog, "uNormalMatcap"),
+      uRainbowPhase: gl.getUniformLocation(this.prog, "uRainbowPhase"),
+      uShowFitHm: gl.getUniformLocation(this.prog, "uShowFitHm"),
     };
 
-    // Subtle reference grid at Y = -65 mm
-    const gPos = [];
-    for (let i = -120; i <= 120; i += 20) {
-      gPos.push(i, -68, -120, i, -68, 120);
-      gPos.push(-120, -68, i, 120, -68, i);
-    }
-    this.gridVao = gl.createVertexArray();
-    gl.bindVertexArray(this.gridVao);
-    const gb = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, gb);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gPos), gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-    gl.disableVertexAttribArray(1);
-    gl.vertexAttrib3f(1, 0, 1, 0);
-    gl.disableVertexAttribArray(2);
-    gl.vertexAttrib3f(2, 0.25, 0.32, 0.42);
-    this.gridCount = gPos.length / 3;
     gl.bindVertexArray(null);
   }
 
-  _uploadMesh(geom, keepPositions = false) {
+  _isCushionLayerId(id) {
+    return id === "gen_live_preview" || id === "gen_cushion" || id === "gen_gasket_1piece_tpu" || id === "gen_fitring";
+  }
+
+  _buildFaceSpatialHash(faceLayer) {
+    const pos = faceLayer.gpu.rawPositions;
+    const nrm = faceLayer.gpu.rawNormals;
+    if (!pos || !nrm) return null;
+    const M = faceLayer.model;
+    const nVerts = (pos.length / 3) | 0;
+    const wPos = new Float32Array(nVerts * 3);
+    const wNrm = new Float32Array(nVerts * 3);
+
+    let cx = 0, cy = 0, cz = 0;
+    for (let i = 0; i < nVerts; i++) {
+      const k = i * 3;
+      const x = pos[k], y = pos[k + 1], z = pos[k + 2];
+      const wx = M[0] * x + M[4] * y + M[8] * z + M[12];
+      const wy = M[1] * x + M[5] * y + M[9] * z + M[13];
+      const wz = M[2] * x + M[6] * y + M[10] * z + M[14];
+      wPos[k] = wx; wPos[k + 1] = wy; wPos[k + 2] = wz;
+      cx += wx; cy += wy; cz += wz;
+
+      const nx = nrm[k], ny = nrm[k + 1], nz = nrm[k + 2];
+      let wnx = M[0] * nx + M[4] * ny + M[8] * nz;
+      let wny = M[1] * nx + M[5] * ny + M[9] * nz;
+      let wnz = M[2] * nx + M[6] * ny + M[10] * nz;
+      const nl = Math.hypot(wnx, wny, wnz) || 1;
+      wNrm[k] = wnx / nl; wNrm[k + 1] = wny / nl; wNrm[k + 2] = wnz / nl;
+    }
+    cx /= Math.max(nVerts, 1);
+    cy /= Math.max(nVerts, 1);
+    cz /= Math.max(nVerts, 1);
+
+    // Auto-verify outward normal sign using radial vector from head centroid
+    let dotSum = 0;
+    const step = Math.max(1, (nVerts / 400) | 0);
+    for (let i = 0; i < nVerts; i += step) {
+      const k = i * 3;
+      dotSum += (wPos[k] - cx) * wNrm[k] + (wPos[k + 1] - cy) * wNrm[k + 1] + (wPos[k + 2] - cz) * wNrm[k + 2];
+    }
+    if (dotSum < 0) {
+      for (let i = 0; i < nVerts * 3; i++) wNrm[i] = -wNrm[i];
+    }
+
+    const cell = 4.0;
+    const invCell = 1.0 / cell;
+    const grid = new Map();
+    const keyOf = (ix, iy, iz) => ((ix + 256) * 512 + (iy + 256)) * 512 + (iz + 256);
+    for (let i = 0; i < nVerts; i++) {
+      const k = i * 3;
+      const ix = Math.floor(wPos[k] * invCell);
+      const iy = Math.floor(wPos[k + 1] * invCell);
+      const iz = Math.floor(wPos[k + 2] * invCell);
+      const gk = keyOf(ix, iy, iz);
+      let arr = grid.get(gk);
+      if (!arr) { arr = []; grid.set(gk, arr); }
+      arr.push(i);
+    }
+    return { wPos, wNrm, cell, invCell, grid, keyOf };
+  }
+
+  _bakeCushionFitHeatmap(cushLayer, faceLayer) {
+    const gl = this.gl;
+    if (!this._faceHmGrid || this._faceHmGridVer !== this._faceHmVer) {
+      this._faceHmGrid = this._buildFaceSpatialHash(faceLayer);
+      this._faceHmGridVer = this._faceHmVer;
+    }
+    const fh = this._faceHmGrid;
+    const cPos = cushLayer.gpu.rawPositions;
+    const cNrm = cushLayer.gpu.rawNormals;
+    if (!fh || !cPos || !cNrm) return;
+
+    const { wPos, wNrm, invCell, grid, keyOf } = fh;
+    const M = cushLayer.model;
+    const nVerts = (cPos.length / 3) | 0;
+    const pen = new Float32Array(nVerts);
+    const maxDistSq = 9.0 * 9.0;
+
+    for (let i = 0; i < nVerts; i++) {
+      const k = i * 3;
+      const x = cPos[k], y = cPos[k + 1], z = cPos[k + 2];
+      const wx = M[0] * x + M[4] * y + M[8] * z + M[12];
+      const wy = M[1] * x + M[5] * y + M[9] * z + M[13];
+      const wz = M[2] * x + M[6] * y + M[10] * z + M[14];
+
+      const nx = cNrm[k], ny = cNrm[k + 1], nz = cNrm[k + 2];
+      let wnx = M[0] * nx + M[4] * ny + M[8] * nz;
+      let wny = M[1] * nx + M[5] * ny + M[9] * nz;
+      let wnz = M[2] * nx + M[6] * ny + M[10] * nz;
+      const nl = Math.hypot(wnx, wny, wnz) || 1;
+      wnx /= nl; wny /= nl; wnz /= nl;
+
+      const ix0 = Math.floor(wx * invCell);
+      const iy0 = Math.floor(wy * invCell);
+      const iz0 = Math.floor(wz * invCell);
+
+      let bestD2 = maxDistSq;
+      let bestIdx = -1;
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dz = -2; dz <= 2; dz++) {
+            const bucket = grid.get(keyOf(ix0 + dx, iy0 + dy, iz0 + dz));
+            if (!bucket) continue;
+            for (let b = 0; b < bucket.length; b++) {
+              const vi = bucket[b];
+              const vk = vi * 3;
+              const rx = wx - wPos[vk], ry = wy - wPos[vk + 1], rz = wz - wPos[vk + 2];
+              const d2 = rx * rx + ry * ry + rz * rz;
+              if (d2 < bestD2) {
+                bestD2 = d2;
+                bestIdx = vi;
+              }
+            }
+          }
+        }
+      }
+
+      if (bestIdx < 0) {
+        pen[i] = -999.0;
+        continue;
+      }
+      const fk = bestIdx * 3;
+      const fnx = wNrm[fk], fny = wNrm[fk + 1], fnz = wNrm[fk + 2];
+      // Skip headset-facing mounting wall so heatmap only paints the skin-contact side!
+      if (wnx * fnx + wny * fny + wnz * fnz > 0.35) {
+        pen[i] = -999.0;
+        continue;
+      }
+      // True perpendicular signed overlap (mm): > 0 means cushion presses inside skin!
+      const signedOut = (wx - wPos[fk]) * fnx + (wy - wPos[fk + 1]) * fny + (wz - wPos[fk + 2]) * fnz;
+      pen[i] = -signedOut;
+    }
+
+    // Upload into location=3 vertex attribute on the cushion's VAO
+    if (!cushLayer.gpu.hmBuf) {
+      cushLayer.gpu.hmBuf = gl.createBuffer();
+      cushLayer.gpu.bufs.push(cushLayer.gpu.hmBuf);
+    }
+    gl.bindVertexArray(cushLayer.gpu.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, cushLayer.gpu.hmBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, pen, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
+    cushLayer.gpu.hmBakedVer = this._faceHmVer;
+  }
+
+  _uploadMesh(geom, keepPositions = false, keepRawForHm = false) {
     const gl = this.gl;
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
@@ -554,13 +857,27 @@ export class CADViewer3D {
       gl.disableVertexAttribArray(2);
       gl.vertexAttrib3f(2, 1, 1, 1);
     }
+    if (geom.indices) {
+      const ib = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geom.indices, gl.STATIC_DRAW);
+      bufs.push(ib);
+    }
+    gl.disableVertexAttribArray(3);
+    gl.vertexAttrib1f(3, -999.0);
     gl.bindVertexArray(null);
     return {
       vao,
       bufs,
       vertexCount: geom.vertexCount,
+      indexed: !!geom.indices,
       hasColors: !!geom.colors,
       positions: keepPositions ? geom.positions : null,
+      indices: keepPositions ? (geom.indices || null) : null,
+      rawPositions: keepRawForHm ? geom.positions : null,
+      rawNormals: keepRawForHm ? geom.normals : null,
+      hmBuf: null,
+      hmBakedVer: -1,
     };
   }
 
@@ -582,10 +899,29 @@ export class CADViewer3D {
 
   setLayerGeometry(id, geom, opts = {}) {
     this.removeLayer(id);
-    const gpu = this._uploadMesh(geom, !!opts.pickable);
+    const keepRawForHm = (id === "face_preview") || this._isCushionLayerId(id);
+    const gpu = this._uploadMesh(geom, !!opts.pickable, keepRawForHm);
+    if (id === "face_preview") this._faceHmVer++;
+    const pos = geom.positions;
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i < pos.length; i += 3) {
+      const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    }
+    const center = Number.isFinite(minX)
+      ? [0.5 * (minX + maxX), 0.5 * (minY + maxY), 0.5 * (minZ + maxZ)]
+      : [0, 0, 0];
+    const bounds = Number.isFinite(minX)
+      ? [minX, minY, minZ, maxX, maxY, maxZ]
+      : null;
     this.layers.set(id, {
       id,
       gpu,
+      center,
+      bounds,
       visible: opts.visible !== false,
       color: opts.color || [0.65, 0.72, 0.80],
       alpha: opts.alpha ?? 1.0,
@@ -594,6 +930,8 @@ export class CADViewer3D {
       conflictId: opts.conflictId || null,
       pickable: !!opts.pickable,
       emissive: opts.emissive ?? 0.0,
+      outerShell: !!opts.outerShell,
+      polygonOffset: !!opts.polygonOffset,
     });
     this._dirty = true;
   }
@@ -602,6 +940,8 @@ export class CADViewer3D {
     const layer = this.layers.get(id);
     if (layer) {
       layer.model = Mat4.fromRowMajor(rowMajor4x4);
+      if (id === "face_preview") this._faceHmVer++;
+      else if (layer.gpu) layer.gpu.hmBakedVer = -1;
       this._dirty = true;
     }
   }
@@ -618,6 +958,14 @@ export class CADViewer3D {
     const layer = this.layers.get(id);
     if (layer) {
       layer.alpha = Number(alpha);
+      this._dirty = true;
+    }
+  }
+
+  setLayerColor(id, color) {
+    const layer = this.layers.get(id);
+    if (layer && Array.isArray(color) && color.length >= 3) {
+      layer.color = [Number(color[0]), Number(color[1]), Number(color[2])];
       this._dirty = true;
     }
   }
@@ -769,7 +1117,7 @@ export class CADViewer3D {
         const midX = 0.5 * (pts[0].x + pts[1].x);
         const midY = 0.5 * (pts[0].y + pts[1].y);
         if (prevPinchDist > 8 && distNow > 8) {
-          this.dist = Math.max(35, Math.min(600, this.dist * (prevPinchDist / distNow)));
+          this.dist = Math.max(18, Math.min(600, this.dist * (prevPinchDist / distNow)));
         }
         panBy(midX - prevMidX, midY - prevMidY);
         prevPinchDist = distNow;
@@ -813,9 +1161,14 @@ export class CADViewer3D {
     c.addEventListener("wheel", (e) => {
       e.preventDefault();
       this._anim = null;
-      this.dist = Math.max(35, Math.min(600, this.dist * Math.exp(e.deltaY * 0.0012)));
+      this.dist = Math.max(18, Math.min(600, this.dist * Math.exp(e.deltaY * 0.0012)));
       this._dirty = true;
     }, { passive: false });
+  }
+
+  _nearPlane() {
+    // Tight adaptive near clip plane prevents close-up angled inspection from slicing away the cushion body
+    return Math.max(0.10, Math.min(0.45, this.dist * 0.0025));
   }
 
   _raycastPick(clientX, clientY) {
@@ -823,7 +1176,7 @@ export class CADViewer3D {
     const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ny = 1 - ((clientY - rect.top) / rect.height) * 2;
     const aspect = rect.width / Math.max(rect.height, 1);
-    const proj = Mat4.perspective(0.72, aspect, 1.0, 2000.0);
+    const proj = Mat4.perspective(0.72, aspect, this._nearPlane(), Math.max(2500.0, this.dist + 1200.0));
     const view = Mat4.lookAt(this._getEye(), this.target, [0, 1, 0]);
     const invVP = Mat4.invert(Mat4.multiply(proj, view));
     const pNear = Mat4.transformPoint(invVP, [nx, ny, -1]);
@@ -842,10 +1195,15 @@ export class CADViewer3D {
       rd = rd.map((v) => v / rdl);
       const pos = layer.gpu.positions;
       if (!pos) continue;
-      for (let i = 0; i < pos.length; i += 9) {
-        const ax = pos[i], ay = pos[i+1], az = pos[i+2];
-        const e1x = pos[i+3]-ax, e1y = pos[i+4]-ay, e1z = pos[i+5]-az;
-        const e2x = pos[i+6]-ax, e2y = pos[i+7]-ay, e2z = pos[i+8]-az;
+      const ind = layer.gpu.indices;
+      const triCount = ind ? ind.length : pos.length / 3;
+      for (let i = 0; i < triCount; i += 3) {
+        const i0 = (ind ? ind[i] : i) * 3;
+        const i1 = (ind ? ind[i + 1] : i + 1) * 3;
+        const i2 = (ind ? ind[i + 2] : i + 2) * 3;
+        const ax = pos[i0], ay = pos[i0 + 1], az = pos[i0 + 2];
+        const e1x = pos[i1] - ax, e1y = pos[i1 + 1] - ay, e1z = pos[i1 + 2] - az;
+        const e2x = pos[i2] - ax, e2y = pos[i2 + 1] - ay, e2z = pos[i2 + 2] - az;
         const hx = rd[1]*e2z - rd[2]*e2y, hy = rd[2]*e2x - rd[0]*e2z, hz = rd[0]*e2y - rd[1]*e2x;
         const a = e1x*hx + e1y*hy + e1z*hz;
         if (Math.abs(a) < 1e-7) continue;
@@ -868,8 +1226,49 @@ export class CADViewer3D {
     return bestHit;
   }
 
+  kickSpin(impulseRadPerSec = 3.2) {
+    this._spinVel += Number(impulseRadPerSec) || 0;
+    this._spinLastNow = performance.now();
+    this._dirty = true;
+  }
+
+  setSpinTarget(radPerSec = 0, settleYaw = null) {
+    this._spinTarget = Number(radPerSec) || 0;
+    this._spinSettleYaw = (settleYaw != null && Number.isFinite(settleYaw)) ? Number(settleYaw) : null;
+    this._spinLastNow = performance.now();
+    this._dirty = true;
+  }
+
+  startHelicopterFlight(baseTargetY = null, baseYaw = null) {
+    const by = (baseTargetY != null && Number.isFinite(baseTargetY)) ? Number(baseTargetY) : this.target[1];
+    const liftOffset = Math.max(290, this.dist * 1.35);
+    this._heliHidden = false;
+    this._heliFlight = {
+      t0: performance.now(),
+      baseY: by,
+      baseYaw: (baseYaw != null && Number.isFinite(baseYaw)) ? Number(baseYaw) : this.yaw,
+      baseDist: this.dist,
+      liftOffset,
+    };
+    this._dirty = true;
+  }
+
+  endHelicopterFlight() {
+    const f = this._heliFlight;
+    this._heliFlight = null;
+    this._heliHidden = false;
+    if (f) {
+      this.target[1] = f.baseY;
+      this.yaw = f.baseYaw;
+      this.dist = f.baseDist;
+    }
+    this._dirty = true;
+  }
+
   _hasActiveAnimation(now) {
-    if (this._anim) return true;
+    if (this._anim || this._heliFlight) return true;
+    if (Math.abs(this._spinVel) > 0.015 || Math.abs(this._spinTarget) > 0.015) return true;
+    if (this.rainbowNormal && this.shadingMode === 1) return true;
     for (const l of this.layers.values()) {
       if (l.visible && l.isConflict) return true;
     }
@@ -882,7 +1281,83 @@ export class CADViewer3D {
   }
 
   _startLoop() {
-    const draw = (now) => {
+    this._drawFrame = (now) => {
+      this._rafId = 0;
+      if (this._paused || (typeof document !== "undefined" && document.hidden)) {
+        return;
+      }
+      this._inDrawFrame = true;
+      try {
+        if (this._heliFlight) {
+        const f = this._heliFlight;
+        const sec = (now - f.t0) / 1000;
+        const farDist = Math.min(3600, f.baseDist * 14);
+        if (sec < 2.2) {
+          // Charge up helicopter RPM in place
+          this.target[1] = f.baseY;
+          this.dist = f.baseDist;
+          this._heliHidden = false;
+        } else if (sec < 5.4) {
+          // Slow, heavy helicopter liftoff (ease-in climb off the top of the screen)
+          const u = (sec - 2.2) / 3.2;
+          const s = u * u;
+          this.target[1] = f.baseY - f.liftOffset * s;
+          this.dist = f.baseDist;
+          this._heliHidden = false;
+        } else if (sec < 8.2) {
+          // Gone offscreen in total silence: hide view, silently reset center/yaw & zoom way out
+          this._heliHidden = true;
+          this.target[1] = f.baseY;
+          this.yaw = f.baseYaw;
+          this.dist = farDist;
+          this._spinVel = 0;
+          this._spinTarget = 0;
+        } else if (sec < 8.95) {
+          // Re-enable tiny in the distance and zoom smoothly in so it pops/grows back into place
+          this._heliHidden = false;
+          this.target[1] = f.baseY;
+          this.yaw = f.baseYaw;
+          const u = (sec - 8.2) / 0.75;
+          // Smooth exponential-feeling ease-out from farDist -> baseDist
+          const s = 1 - Math.pow(1 - u, 3.2);
+          this.dist = farDist * Math.pow(f.baseDist / farDist, s);
+        } else {
+          // Landed cleanly back in place
+          this.target[1] = f.baseY;
+          this.yaw = f.baseYaw;
+          this.dist = f.baseDist;
+          this._spinVel = 0;
+          this._spinTarget = 0;
+          this._heliHidden = false;
+          this._heliFlight = null;
+        }
+        this._dirty = true;
+      }
+      if (Math.abs(this._spinVel) > 0.015 || Math.abs(this._spinTarget) > 0.015) {
+        const dt = this._spinLastNow ? Math.min(0.05, Math.max(0.001, (now - this._spinLastNow) / 1000)) : 0.016;
+        this._spinLastNow = now;
+        const rate = Math.abs(this._spinTarget) > 0.015 ? 4.2 : 1.55;
+        this._spinVel += (this._spinTarget - this._spinVel) * Math.min(1, rate * dt);
+        if (Math.abs(this._spinTarget) <= 0.015 && this._spinSettleYaw !== null && Math.abs(this._spinVel) < 2.2) {
+          const tau = Math.PI * 2;
+          const dir = this._spinVel >= 0 ? 1 : -1;
+          let delta = ((this._spinSettleYaw - this.yaw) % tau + tau) % tau;
+          if (dir < 0 && delta > 0) delta -= tau;
+          if (Math.abs(delta) < 0.25) delta += dir * tau;
+          const targetYaw = this.yaw + delta;
+          this._spinVel = 0;
+          this._spinSettleYaw = null;
+          this._spinLastNow = 0;
+          this.flyTo(this.target, targetYaw, this.pitch, this.dist, Math.min(950, Math.max(420, Math.abs(delta) * 260)));
+        } else if (Math.abs(this._spinTarget) <= 0.015 && Math.abs(this._spinVel) <= 0.015) {
+          this._spinVel = 0;
+          this._spinSettleYaw = null;
+        }
+        this.yaw += this._spinVel * dt;
+        this._dirty = true;
+      } else {
+        this._spinLastNow = 0;
+      }
       if (this._anim) {
         const t = Math.min(1, (now - this._anim.t0) / this._anim.dur);
         const s = t * t * (3 - 2 * t);
@@ -902,17 +1377,60 @@ export class CADViewer3D {
         this._dirty = true;
       }
       if (this._dirty || this._hasActiveAnimation(now)) {
-        this._dirty = false;
+        this._dirtyFlag = false;
         this._render(now);
+        this._updateFpsHud(now);
       }
-      requestAnimationFrame(draw);
+      } finally {
+        this._inDrawFrame = false;
+      }
+      if (this._dirtyFlag || this._hasActiveAnimation(now)) {
+        if (this._idleTimer) { clearTimeout(this._idleTimer); this._idleTimer = 0; }
+        this._scheduleFrame();
+      } else if (!this._fpsIdleShown && !this._idleTimer) {
+        this._idleTimer = setTimeout(() => {
+          this._idleTimer = 0;
+          if (!this._rafId) {
+            this._setFpsText("idle", true);
+            this._fpsFrames = 0;
+            this._fpsWindowStart = 0;
+            this._fpsIdleShown = true;
+          }
+        }, 650);
+      }
     };
-    requestAnimationFrame(draw);
+    this._scheduleFrame();
+  }
+
+  _setFpsText(txt, isIdle = false) {
+    if (!this._fpsEl) this._fpsEl = document.getElementById("viewerFps");
+    if (!this._fpsEl) return;
+    this._fpsEl.textContent = txt;
+    this._fpsEl.classList.toggle("is-idle", isIdle);
+  }
+
+  _updateFpsHud(now) {
+    this._fpsLastDraw = now;
+    this._fpsIdleShown = false;
+    if (!this._fpsWindowStart) {
+      this._fpsWindowStart = now;
+      this._fpsFrames = 1;
+      return;
+    }
+    this._fpsFrames++;
+    const dt = now - this._fpsWindowStart;
+    if (dt >= 250) {
+      const fps = (this._fpsFrames * 1000) / dt;
+      this._fpsAvg = this._fpsAvg > 0 ? (this._fpsAvg * 0.4 + fps * 0.6) : fps;
+      this._setFpsText(`${Math.round(this._fpsAvg)} fps`, false);
+      this._fpsWindowStart = now;
+      this._fpsFrames = 0;
+    }
   }
 
   _render(now) {
     const gl = this.gl;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, this._isMobile ? 1.5 : 2);
     const w = Math.max(1, Math.floor(this.canvas.clientWidth * dpr));
     const h = Math.max(1, Math.floor(this.canvas.clientHeight * dpr));
     if (this.canvas.width !== w || this.canvas.height !== h) {
@@ -920,14 +1438,23 @@ export class CADViewer3D {
       this.canvas.height = h;
     }
     gl.viewport(0, 0, w, h);
-    gl.clearColor(0.082, 0.125, 0.176, 1.0);
+    if (this.rainbowNormal && this.shadingMode === 1) {
+      // Zero-cost rainbow backdrop pulse right inside gl.clearColor (zero CSS overdraw!)
+      const ph = ((now || performance.now()) * 0.0045);
+      const r = 0.22 + 0.18 * Math.sin(ph);
+      const g = 0.20 + 0.18 * Math.sin(ph + 2.094);
+      const b = 0.28 + 0.18 * Math.sin(ph + 4.188);
+      gl.clearColor(r, g, b, 0.42);
+    } else {
+      gl.clearColor(0.0, 0.0, 0.0, 0.0);
+    }
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    if (this._heliHidden) return;
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.disable(gl.BLEND);
 
-    const proj = Mat4.perspective(0.72, w / h, 1.0, 2000.0);
+    const proj = Mat4.perspective(0.72, w / h, this._nearPlane(), Math.max(2500.0, this.dist + 1200.0));
     const eye = this._getEye();
     const view = Mat4.lookAt(eye, this.target, [0, 1, 0]);
 
@@ -936,53 +1463,103 @@ export class CADViewer3D {
     gl.uniformMatrix4fv(this.u.uView, false, view);
     gl.uniform3fv(this.u.uCamPos, eye);
 
-    // Subtle floor grid
+    // Floor grid removed for a cleaner atmospheric backdrop
     gl.uniformMatrix4fv(this.u.uModel, false, Mat4.identity());
-    gl.uniform1f(this.u.uUseVertColor, 0.0);
-    gl.uniform3f(this.u.uBaseColor, 0.22, 0.29, 0.40);
-    gl.uniform1f(this.u.uAlpha, 0.35);
-    gl.uniform1f(this.u.uEmissive, 0.8);
-    gl.bindVertexArray(this.gridVao);
-    gl.drawArrays(gl.LINES, 0, this.gridCount);
+    gl.uniform1f(this.u.uNormalMatcap, 0.0);
+    gl.uniform1f(this.u.uRainbowPhase, 0.0);
 
-    // Separate opaque, transparent, and conflict layers
+    // Separate opaque, transparent, and conflict layers.
+    // In Normal/Zebra inspection modes, draw solid CAD layers (alpha >= 0.85) strictly opaque in the
+    // single depth-tested pass so translucent layer-sorting/depth-prepass can never clip or occlude them on close zoom!
+    const inspectOpaque = (this.shadingMode === 1 || this.shadingMode === 2);
     const opaque = [], trans = [], conflicts = [];
     for (const l of this.layers.values()) {
       if (!l.visible) continue;
       if (l.isConflict) conflicts.push(l);
-      else if (l.alpha < 0.99) trans.push(l);
-      else opaque.push(l);
+      else if (l.alpha >= 0.99 || (inspectOpaque && l.alpha >= 0.85) || l.alpha >= 0.93) opaque.push(l);
+      else trans.push(l);
     }
 
+    // Pre-bake true 3D view-independent Fit Heatmap onto visible cushion vertices (once per change!)
+    const hmFace = this.fitHeatmap ? this.layers.get("face_preview") : null;
+    const hmReady = !!(hmFace && hmFace.visible && hmFace.gpu?.rawPositions);
+
     const drawLayer = (l, alphaOverride = null, emissiveOverride = null) => {
+      const useHm = hmReady && this._isCushionLayerId(l.id) && this.shadingMode === 0;
+      if (useHm && l.gpu.hmBakedVer !== this._faceHmVer) {
+        this._bakeCushionFitHeatmap(l, hmFace);
+      }
       gl.uniformMatrix4fv(this.u.uModel, false, l.model);
       gl.uniform1f(this.u.uUseVertColor, l.gpu.hasColors ? 1.0 : 0.0);
       gl.uniform3fv(this.u.uBaseColor, l.color);
       gl.uniform1f(this.u.uAlpha, alphaOverride ?? l.alpha);
       gl.uniform1f(this.u.uEmissive, emissiveOverride ?? l.emissive);
+      gl.uniform1f(this.u.uNormalMatcap, this.shadingMode || 0);
+      gl.uniform1f(this.u.uRainbowPhase, (this.rainbowNormal && this.shadingMode === 1) ? ((now || performance.now()) * 0.0065 + 0.01) : 0.0);
+      gl.uniform1f(this.u.uShowFitHm, (useHm && l.gpu.hmBuf) ? 1.0 : 0.0);
       gl.bindVertexArray(l.gpu.vao);
-      gl.drawArrays(gl.TRIANGLES, 0, l.gpu.vertexCount);
+      if (l.gpu.indexed) {
+        gl.drawElements(gl.TRIANGLES, l.gpu.vertexCount, gl.UNSIGNED_INT, 0);
+      } else {
+        gl.drawArrays(gl.TRIANGLES, 0, l.gpu.vertexCount);
+      }
     };
 
     gl.depthMask(true);
     for (const l of opaque) {
-      if (l.id === "ref_headset") {
+      const aOut = inspectOpaque ? 1.0 : (l.alpha >= 0.93 ? 1.0 : l.alpha);
+      if (l.polygonOffset || l.id === "ref_headset") {
         gl.enable(gl.POLYGON_OFFSET_FILL);
         gl.polygonOffset(1.5, 2.0);
-        drawLayer(l);
+        drawLayer(l, aOut);
         gl.disable(gl.POLYGON_OFFSET_FILL);
       } else {
-        drawLayer(l);
+        drawLayer(l, aOut);
       }
     }
 
-    // Depth-prepass per translucent mesh eliminates internal back-triangle speckling cleanly!
+    // Enable alpha blending only for translucent & conflict passes (opaque pass skips ROP blending!)
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+    // Sort remaining translucent layers back-to-front using closest AABB point to eye so close angled zoom never swaps order.
+    if (trans.length > 1) {
+      const distSq = (l) => {
+        let p = l.center || [0, 0, 0];
+        if (l.bounds) {
+          const b = l.bounds;
+          p = [
+            Math.max(b[0], Math.min(b[3], eye[0])),
+            Math.max(b[1], Math.min(b[4], eye[1])),
+            Math.max(b[2], Math.min(b[5], eye[2])),
+          ];
+        }
+        const w = Mat4.transformPoint(l.model, p);
+        const dx = w[0] - eye[0], dy = w[1] - eye[1], dz = w[2] - eye[2];
+        return dx * dx + dy * dy + dz * dz;
+      };
+      const isVisorLayer = (l) => typeof l.id === "string" && l.id.includes("visor");
+      // Draw outer translucent visors last so their single-shell depth pre-pass never occludes
+      // lenses or internal transparent layers already rendered behind them.
+      trans.sort((a, b) => {
+        const av = isVisorLayer(a) ? 1 : 0;
+        const bv = isVisorLayer(b) ? 1 : 0;
+        if (av !== bv) return av - bv;
+        return distSq(b) - distSq(a);
+      });
+    }
+
+    // Run depth-prepass on closed shells (face_preview, outer visors, and high-opacity translucent parts)
+    // so internal ribs/bosses/back-faces never stack up as messy X-ray overdraw!
     for (const l of trans) {
-      gl.colorMask(false, false, false, false);
-      gl.depthMask(true);
-      gl.depthFunc(gl.LEQUAL);
-      drawLayer(l);
-      gl.colorMask(true, true, true, true);
+      const isVisor = typeof l.id === "string" && l.id.includes("visor");
+      if (l.id === "face_preview" || isVisor || l.alpha >= 0.78) {
+        gl.colorMask(false, false, false, false);
+        gl.depthMask(true);
+        gl.depthFunc(gl.LEQUAL);
+        drawLayer(l);
+        gl.colorMask(true, true, true, true);
+      }
       gl.depthMask(false);
       gl.depthFunc(gl.LEQUAL);
       drawLayer(l);
@@ -1042,6 +1619,7 @@ export class CADViewer3D {
         gl.uniform3fv(this.u.uBaseColor, col);
         gl.uniform1f(this.u.uAlpha, 0.96);
         gl.uniform1f(this.u.uEmissive, em);
+        gl.uniform1f(this.u.uNormalMatcap, 0.0);
         gl.bindVertexArray(this._sphereGpu.vao);
         gl.drawArrays(gl.TRIANGLES, 0, this._sphereGpu.vertexCount);
       }

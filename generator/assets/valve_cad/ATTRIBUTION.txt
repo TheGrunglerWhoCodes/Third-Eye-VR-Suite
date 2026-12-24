@@ -1,0 +1,13 @@
+Valve Steam Frame Reference CAD Attribution
+===========================================
+
+Reference meshes in this directory (headset preview, optics barrels,
+eye-tracking modules, proximity window, nose light blockers, and facial
+interface mounting geometry) are derived from Valve Corporation's official
+public Steam Frame CAD STEP release:
+
+  https://gitlab.steamos.cloud/SteamHardware/SteamFrame
+
+Used strictly as non-commercial reference geometry for custom 3D-printed
+facial interfaces and accessories. This project is an independent community
+tool and is not affiliated with or endorsed by Valve Corporation.

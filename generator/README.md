@@ -1,4 +1,4 @@
-# Steam Frame Interface Studio - Custom & Generic Facial Interface Generator
+# VR FaceFit Suite - Custom 3D-Scanned VR Gaskets, Molds & Mods
 
 A **privacy-first** parametric CAD Studio (100% in-browser GitHub Pages app, local Flask Web UI, and headless CLI) that lets anyone generate custom face-fitted Valve Steam Frame facial interfaces OR stock-cushion magnetic spacers - with multi-scan averaging, an optional webcam 3D face scanner, configurable hardware/fit options, and an interactive **3D viewer with pulsing red collision conflict highlighting**.
 
@@ -17,7 +17,7 @@ All face scans and generated STLs stay **100% on your local machine** - zero clo
 
 ## GitHub Pages Hosting (Zero-Download Browser Version)
 
-Steam Frame Interface Studio also runs **100% client-side on GitHub Pages** (no Python install, no backend server, face scans never leave the user's browser) using **Pyodide + `manifold-3d` WebAssembly + a zero-dependency JS BVH raycaster** in a Web Worker.
+VR FaceFit Suite also runs **100% client-side on GitHub Pages** (no Python install, no backend server, face scans never leave the user's browser) using **Pyodide + `manifold-3d` WebAssembly + a zero-dependency JS BVH raycaster** in a Web Worker.
 
 - **Automatic Deploy:** Push to `main` and enable **Settings → Pages → Source: GitHub Actions**. The workflow at `.github/workflows/deploy-pages.yml` builds `_site/` via `generator/build_gh_pages.py` and publishes it directly to GitHub Pages.
 - **Test the exact static site locally:**

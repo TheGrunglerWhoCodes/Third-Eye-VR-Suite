@@ -31,10 +31,13 @@ from generator.mesh_ops import read_mesh
 from generator.webcam_reconstruct import (
     CARD_CORNERS_3D,
     CARD_THICKNESS_MM,
+    EYE_ROTATION_CENTER_OFFSET_MM,
+    _bake_vertex_colors,
     _project_points,
     default_basis_path,
     load_ict_basis,
     reconstruct_webcam_face,
+    refine_intrinsics_from_card_quads,
 )
 
 
@@ -259,6 +262,227 @@ def run_benchmark_case(name: str, seed: int, true_hfov_deg: float, true_k1: floa
         return res
 
 
+def test_three_shot_multi_distance_and_double_pass() -> dict:
+    """Verify 3-shot multi-distance IPD lock (with vergence + outlier rejection) and 12-view double-pass turn."""
+    rng = np.random.default_rng(777)
+    basis = load_ict_basis(n_fit_modes=45)
+    img_w, img_h = 1280, 720
+    cx, cy = 0.5 * img_w, 0.5 * img_h
+    true_hfov_deg = 70.4
+    true_k1 = -0.03
+    scale_true = 1.03
+    f_true = 0.5 * img_w / math.tan(0.5 * math.radians(true_hfov_deg))
+
+    # Realistic non-average head identity
+    beta_true = np.zeros(45, dtype=np.float64)
+    beta_true[:30] = rng.normal(0.0, 1.1, size=30)
+    verts_gt, mp468_gt, eyes_gt, fh_gt = _synth_face_mesh(basis, beta_true, scale_true)
+    true_ipd_mm = float(np.linalg.norm(eyes_gt[0] - eyes_gt[1]))
+
+    R_front = Rotation.from_rotvec(np.array([math.pi, 0.0, 0.0])).as_matrix()
+
+    def make_pose(yaw_deg: float, pitch_deg: float, roll_deg: float, z_mm: float):
+        R_head = Rotation.from_euler("yxz", [yaw_deg, pitch_deg, roll_deg], degrees=True).as_matrix() @ R_front
+        rvec = Rotation.from_matrix(R_head).as_rotvec()
+        tvec = np.array([rng.uniform(-14.0, 14.0), rng.uniform(-10.0, 10.0), z_mm], dtype=np.float64)
+        return rvec, tvec, R_head
+
+    def project_verged_landmarks(rvec: np.ndarray, tvec: np.ndarray, R_head: np.ndarray, noise_px: float) -> np.ndarray:
+        p_mid = 0.5 * (eyes_gt[0] + eyes_gt[1])
+        p_half = 0.5 * (eyes_gt[0] - eyes_gt[1])
+        d_eye_cam = max(float((R_head @ p_mid + tvec)[2]), 180.0)
+        k_verg = d_eye_cam / (d_eye_cam + EYE_ROTATION_CENTER_OFFSET_MM)
+        lm478 = np.zeros((478, 3), dtype=np.float64)
+        lm478[:468] = mp468_gt
+        lm478[468] = p_mid - k_verg * p_half  # Right iris (verged at camera distance)
+        lm478[473] = p_mid + k_verg * p_half  # Left iris (verged at camera distance)
+        lm_px, _ = _project_points(lm478, rvec, tvec, f_true, cx, cy, true_k1)
+        lm_px += rng.normal(0.0, noise_px, size=lm_px.shape)
+        return lm_px
+
+    # 1. Build 3 multi-distance forehead card shots (410, 520, 630 mm camera-to-forehead distance)
+    #    at distinct small pitches (-6, 0, +6 deg) with realistic near-camera eye vergence and
+    #    an injected +4.2 mm finger-clipped outlier on shot #2.
+    shot_specs = [
+        ("near_410mm", 410.0, -6.0, 2.0, -1.5, 0.0),
+        ("mid_520mm_outlier", 520.0, 0.0, -1.5, 1.0, 4.2),
+        ("far_630mm", 630.0, 6.0, -2.0, 1.5, 0.0),
+    ]
+    card_shots = []
+    for label, card_dist_mm, pitch_deg, yaw_deg, roll_deg, inject_ipd_err_mm in shot_specs:
+        # Place forehead plane at exact target distance card_dist_mm from webcam lens
+        rv_s, tv_s, R_s = make_pose(yaw_deg, pitch_deg, roll_deg, card_dist_mm + float(fh_gt[2]))
+        fh_cam = R_s @ fh_gt + tv_s
+        tv_s[2] += card_dist_mm - float(fh_cam[2])
+        fh_cam = R_s @ fh_gt + tv_s
+        card_tilt_r = Rotation.from_euler(
+            "xyz", [rng.uniform(-3.0, 3.0), rng.uniform(-3.0, 3.0), rng.uniform(-2.0, 2.0)], degrees=True
+        ).as_matrix()
+        R_card = card_tilt_r @ R_s
+        n_card_cam = R_card[:, 2]
+        if n_card_cam[2] > 0.0:
+            n_card_cam = -n_card_cam
+        t_card = fh_cam + CARD_THICKNESS_MM * n_card_cam
+        r_card = Rotation.from_matrix(R_card).as_rotvec()
+        quad_px, _ = _project_points(CARD_CORNERS_3D, r_card, t_card, f_true, cx, cy, true_k1)
+        quad_px += rng.normal(0.0, 0.30, size=quad_px.shape)
+        if inject_ipd_err_mm != 0.0:
+            # Finger-clipped card edges shrink detected quad width/height -> inflates apparent mm/px and IPD
+            shrink = true_ipd_mm / (true_ipd_mm + inject_ipd_err_mm)
+            q_ctr = quad_px.mean(axis=0, keepdims=True)
+            quad_px = q_ctr + (quad_px - q_ctr) * shrink
+        lm_s_px = project_verged_landmarks(rv_s, tv_s, R_s, noise_px=0.55)
+        card_shots.append(
+            dict(
+                label=label,
+                card_corners_px=quad_px.tolist(),
+                landmarks_2d=lm_s_px.tolist(),
+                excluded=False,
+            )
+        )
+
+    # Confirm raised 18 deg tilt threshold prevents flat-ish forehead cards (1-15 deg) from distorting C920 prior
+    tilt_guard = refine_intrinsics_from_card_quads(
+        [np.asarray(s["card_corners_px"], dtype=np.float64) for s in card_shots],
+        img_w,
+        img_h,
+        f_true,
+        true_k1,
+        0.40,
+    )
+    assert tilt_guard["refined_from_card_tilt"] is False, (
+        f"Expected flat forehead cards (< 18 deg) to preserve webcam prior, got {tilt_guard}"
+    )
+
+    # 2. Build 12-view double-pass head turn sequence (outbound + return sweep)
+    pose_specs_12 = [
+        ("front", 0.0, 0.0, 0.0, 520.0),
+        ("yaw_L25", 25.0, 0.0, 0.0, 525.0),
+        ("yaw_L50", 50.0, 0.0, 0.0, 535.0),
+        ("profile_L", 74.0, 0.0, 0.0, 540.0),
+        ("yaw_L25_2", 24.0, 1.5, -1.0, 522.0),
+        ("front_2", 1.0, -1.0, 0.5, 518.0),
+        ("yaw_R25", -25.0, 0.0, 0.0, 525.0),
+        ("yaw_R50", -50.0, 0.0, 0.0, 535.0),
+        ("profile_R", -74.0, 0.0, 0.0, 540.0),
+        ("yaw_R25_2", -24.0, -1.5, 1.0, 522.0),
+        ("pitch_up", 0.0, -18.0, 0.0, 520.0),
+        ("pitch_down", 0.0, 18.0, 0.0, 520.0),
+    ]
+    sil_pts_gt = verts_gt[basis["sil_vidx"]]
+    views = []
+    for tag, yaw, pitch, roll, z_mm in pose_specs_12:
+        rv, tv, R_h = make_pose(yaw, pitch, roll, z_mm)
+        lm_px = project_verged_landmarks(rv, tv, R_h, noise_px=1.0)
+        sil_contour = None
+        if abs(yaw) >= 45.0:
+            sc = _extract_true_profile_contour(
+                sil_pts_gt, basis["sil_normals"], rv, tv, f_true, cx, cy, true_k1, verts_gt[basis["nose_tip_vidx"]]
+            )
+            sc += rng.normal(0.0, 1.1, size=sc.shape)
+            sil_contour = sc.tolist()
+        views.append(dict(pose_tag=tag, landmarks_2d=lm_px.tolist(), silhouette_contour=sil_contour))
+
+    payload = dict(
+        img_w=img_w,
+        img_h=img_h,
+        device_label="HD Pro Webcam C920 (046d:082d)",
+        card_calibration=dict(
+            card_shots=card_shots,
+            gaze_mode="lens",
+            known_ipd_mm=None,
+        ),
+        views=views,
+    )
+
+    t0 = time.perf_counter()
+    with tempfile.TemporaryDirectory() as td:
+        out_dir = Path(td)
+        rep = reconstruct_webcam_face(payload, out_dir)
+        dt = time.perf_counter() - t0
+        mesh_rec = read_mesh(out_dir / "fused_face_native.ply")
+        verts_rec = np.asarray(mesh_rec.vertices, dtype=np.float64)
+
+    nose_gt = verts_gt[basis["nose_tip_vidx"]]
+    T_gt, _ = compute_headset_transform(eyes_gt[0], eyes_gt[1], nose_gt, eye_relief_mm=16.5)
+    lm_r = rep["landmarks_auto"]
+    T_rec, _ = compute_headset_transform(lm_r["pupil_L"], lm_r["pupil_R"], lm_r["nose_tip"], eye_relief_mm=16.5)
+    v_gt_h = (T_gt[:3, :3] @ verts_gt.T).T + T_gt[:3, 3]
+    v_rec_h = (T_rec[:3, :3] @ verts_rec.T).T + T_rec[:3, 3]
+
+    gasket_roi = (
+        (np.abs(v_gt_h[:, 0]) <= 76.0)
+        & (v_gt_h[:, 1] >= -42.0)
+        & (v_gt_h[:, 1] <= 58.0)
+        & (v_gt_h[:, 2] >= -55.0)
+    )
+    tree_gt = cKDTree(v_gt_h)
+    surf_err, _ = tree_gt.query(v_rec_h[:len(v_gt_h)][gasket_roi])
+    surf_rms_mm = float(np.sqrt(np.mean(surf_err ** 2)))
+
+    wdiag = rep["webcam"]
+    ipd_err_mm = abs(float(wdiag["solved_ipd_mm"]) - true_ipd_mm)
+    card_ipd_err_mm = abs(float(wdiag["card_est_ipd_mm"]) - true_ipd_mm)
+
+    # Verify RGB baking prefers primary "front" over return-pass "front_2"
+    rv0, tv0, _ = make_pose(0.0, 0.0, 0.0, 520.0)
+    rgb_front = np.full((64, 64, 3), [0.90, 0.70, 0.60], dtype=np.float32)
+    rgb_front_2 = np.full((64, 64, 3), [0.30, 0.30, 0.30], dtype=np.float32)
+    baked = _bake_vertex_colors(
+        verts_gt[:200],
+        basis["v_normals"][:200],
+        [
+            dict(pose_tag="front", rvec=rv0, tvec=tv0, yaw_deg=0.0, rgb_img=rgb_front),
+            dict(pose_tag="front_2", rvec=rv0, tvec=tv0, yaw_deg=0.5, rgb_img=rgb_front_2),
+        ],
+        f_true,
+        cx,
+        cy,
+        true_k1,
+        img_w,
+        img_h,
+    )
+    # Weighted blend prefers front (1.8 vs 1.0 -> red channel ~ (1.8*0.9 + 1.0*0.3)/2.8 = 0.686 > 0.60)
+    assert float(np.median(baked[:, 0])) > 0.62, f"Expected front RGB preference over front_2, got {np.median(baked[:, 0]):.3f}"
+
+    print("-" * 98)
+    print(
+        f"3-Shot Multi-Distance IPD Lock + 12-View Double-Pass Head Turn\n"
+        f"  time={dt:.2f}s | views={wdiag['n_views']} | shots={wdiag['card_shots_used']}/{wdiag['card_shots_total']} "
+        f"(spread={wdiag['card_ipd_spread_mm']} mm) | HFOV={wdiag['hfov_solved_deg']:.1f} deg\n"
+        f"  IPD: true={true_ipd_mm:.2f} card_est={wdiag['card_est_ipd_mm']:.2f} (err={card_ipd_err_mm:.2f} mm) "
+        f"solved={wdiag['solved_ipd_mm']:.2f} (err={ipd_err_mm:.2f} mm)\n"
+        f"  GASKET RING 3D ERROR: surface_RMS={surf_rms_mm:.2f} mm | lm={wdiag['landmark_rms_px']}px "
+        f"sil={wdiag['silhouette_rms_px']}px | grade={wdiag['quality_grade']}"
+    )
+    print("-" * 98)
+
+    assert wdiag["card_used"] is True, "Expected card_used=True"
+    assert wdiag["card_shots_total"] == 3, f"Expected card_shots_total=3, got {wdiag['card_shots_total']}"
+    assert wdiag["card_shots_used"] == 2, f"Expected outlier rejected (card_shots_used=2), got {wdiag['card_shots_used']}"
+    assert wdiag["card_ipd_spread_mm"] is not None and wdiag["card_ipd_spread_mm"] <= 1.5, (
+        f"Expected tight inlier spread <= 1.5 mm, got {wdiag['card_ipd_spread_mm']}"
+    )
+    assert wdiag["n_views"] == 13, f"Expected 13 views (12 turn + 1 card), got {wdiag['n_views']}"
+    assert ipd_err_mm < 0.50, f"Expected solved Far IPD error < 0.50 mm, got {ipd_err_mm:.3f} mm"
+    assert surf_rms_mm < 0.70, f"Expected gasket-ring surface RMS < 0.70 mm, got {surf_rms_mm:.3f} mm"
+    assert wdiag["quality_grade"] == "good", f"Expected quality_grade='good', got {wdiag['quality_grade']}"
+
+    return dict(
+        elapsed_s=round(dt, 2),
+        true_ipd_mm=round(true_ipd_mm, 2),
+        card_est_ipd_mm=wdiag["card_est_ipd_mm"],
+        solved_ipd_mm=wdiag["solved_ipd_mm"],
+        ipd_err_mm=round(ipd_err_mm, 2),
+        card_shots_used=wdiag["card_shots_used"],
+        card_shots_total=wdiag["card_shots_total"],
+        card_ipd_spread_mm=wdiag["card_ipd_spread_mm"],
+        surf_rms_mm=round(surf_rms_mm, 2),
+        n_views=wdiag["n_views"],
+        grade=wdiag["quality_grade"],
+    )
+
+
 def main() -> None:
     cases = [
         ("C920 (70.4° true, matched label, 1.04x head)", 42, 70.4, -0.03, 1.04, "HD Pro Webcam C920 (046d:082d)", False, 1.2, False),
@@ -286,7 +510,8 @@ def main() -> None:
             all_ok = False
     print("=" * 98)
     assert all_ok, "One or more benchmark cases exceeded accuracy thresholds!"
-    print("ALL BENCHMARK ACCURACY & CAD INTEGRATION GATES PASSED!")
+    test_three_shot_multi_distance_and_double_pass()
+    print("ALL BENCHMARK ACCURACY, MULTI-SHOT IPD, DOUBLE-PASS & CAD INTEGRATION GATES PASSED!")
 
 
 if __name__ == "__main__":

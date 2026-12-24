@@ -117,26 +117,427 @@ class SimpleMesh:
 
 
 # --------------------------------------------------------------------------- Fast Portable PLY I/O
-def write_ply(path: str | Path, mesh: SimpleMesh) -> None:
-    """Write binary little-endian PLY (vertices + optional RGB colors + triangle faces)."""
+_PLY_TYPE_MAP = {
+    "char": "i1", "int8": "i1",
+    "uchar": "u1", "uint8": "u1",
+    "short": "i2", "int16": "i2",
+    "ushort": "u2", "uint16": "u2",
+    "int": "i4", "int32": "i4",
+    "uint": "u4", "uint32": "u4",
+    "float": "f4", "float32": "f4",
+    "double": "f8", "float64": "f8",
+}
+
+
+def _bake_single_dot_weights(verts: np.ndarray, pt: np.ndarray,
+                             radius: float, sigma: float,
+                             allowed_mask: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Paint a smooth, localized dot weight profile (uint8 0..255) whose weighted 3D centroid matches `pt`.
+
+    Uses maximum-entropy exponential tilting (damped 3x3 Newton) followed by 1-unit uint8
+    rounding refinement so the weighted surface centroid recovers `pt` to ~0.00 mm even on
+    non-uniform meshes and survives arbitrary rotation, translation, scaling, or comment stripping.
+    """
+    pt = np.asarray(pt, dtype=np.float64)
+    d = np.linalg.norm(verts - pt[None, :], axis=1)
+    if allowed_mask is not None:
+        d_sel = np.where(allowed_mask, d, np.inf)
+    else:
+        d_sel = d
+
+    idx = np.where(d_sel <= radius)[0]
+    if len(idx) < 12:
+        k_take = min(24, int(np.isfinite(d_sel).sum()))
+        if k_take <= 0:
+            return np.zeros(0, dtype=np.int32), np.zeros(0, dtype=np.uint8)
+        idx = np.argsort(d_sel)[:k_take]
+
+    pts = verts[idx]
+    dv = pts - pt[None, :]
+    d_sub = d[idx]
+    w0 = np.exp(-0.5 * (d_sub / max(sigma, 1e-6)) ** 2) + 1e-6
+
+    # Exponential tilting: w_i(lam) = w0_i * exp(lam . (v_i - pt)) so sum(w_i * v_i)/sum(w_i) == pt
+    lam = np.zeros(3, dtype=np.float64)
+    ridge = 1e-6 * (sigma * sigma)
+    for _ in range(20):
+        arg = np.clip(dv @ lam, -30.0, 30.0)
+        w = w0 * np.exp(arg)
+        wsum = float(w.sum())
+        if wsum <= 1e-12:
+            break
+        wn = w / wsum
+        err = wn @ dv
+        if float(np.linalg.norm(err)) < 1e-4 * max(sigma, 1.0):
+            break
+        centered = dv - err[None, :]
+        H = (centered * wn[:, None]).T @ centered + ridge * np.eye(3)
+        try:
+            step = np.linalg.solve(H, -err)
+        except np.linalg.LinAlgError:
+            break
+        sn = float(np.linalg.norm(step))
+        max_step = 4.0 / max(sigma, 1e-3)
+        if sn > max_step:
+            step *= max_step / sn
+        lam = np.clip(lam + step, -30.0 / max(sigma, 1e-3), 30.0 / max(sigma, 1e-3))
+
+    w = w0 * np.exp(np.clip(dv @ lam, -30.0, 30.0))
+    w_max = float(w.max())
+    j_min = int(np.argmin(d_sub))
+    if w_max <= 1e-12:
+        q = np.zeros(len(idx), dtype=np.uint8)
+        q[j_min] = 255
+        return idx.astype(np.int32), q
+
+    q = np.clip(np.round(255.0 * (w / w_max)), 0, 255).astype(np.int32)
+    if int(q.sum()) == 0:
+        q[j_min] = 255
+        return idx.astype(np.int32), q.astype(np.uint8)
+
+    # Greedy integer rounding refinement to crush uint8 quantization drift below 0.005 mm
+    tol = 0.002 * max(sigma / 1.4, 1e-4)
+    for _ in range(36):
+        qsum = float(q.sum())
+        cur_err = (q @ dv) / qsum
+        e_norm = float(np.linalg.norm(cur_err))
+        if e_norm < tol:
+            break
+        best_e = e_norm
+        best_j = -1
+        best_delta = 0
+        for delta in (+1, -1):
+            for j in range(len(q)):
+                if (delta == 1 and q[j] >= 255) or (delta == -1 and q[j] <= 0):
+                    continue
+                nsum = qsum + delta
+                if nsum <= 0:
+                    continue
+                ne = (qsum * cur_err + delta * dv[j]) / nsum
+                nn = float(np.linalg.norm(ne))
+                if nn < best_e - 1e-6:
+                    best_e = nn
+                    best_j = j
+                    best_delta = delta
+        if best_j < 0:
+            break
+        q[best_j] += best_delta
+
+    # Guard for strict convex boundary vertices: never do worse than the nearest vertex itself
+    final_err = float(np.linalg.norm((q @ dv) / max(float(q.sum()), 1.0)))
+    if final_err > float(d_sub[j_min]) + tol:
+        q[:] = 0
+        q[j_min] = 255
+
+    return idx.astype(np.int32), q.astype(np.uint8)
+
+
+def bake_landmark_dot_map(verts: np.ndarray, landmarks: dict) -> np.ndarray:
+    """Build hidden per-vertex auxiliary RGB landmark dot map `(N, 3) uint8` (`sfis_lm_r/g/b`).
+
+    Color encoding on black `(0, 0, 0)` background (NEVER rendered on visible skin texture):
+      - `pupil_L` (Left Pupil):  Cyan/Blue dot  `(0, round(0.75 * q), q)` -> decoded via `w_L = B`
+      - `pupil_R` (Right Pupil): Green dot      `(0, q, 0)`               -> decoded via `w_R = max(0, G - max(R, B))`
+      - `nose_tip` (Nose Tip):   Yellow dot     `(q, q, 0)`               -> decoded via `w_N = R`
+
+    Because the 3 channels are algebraically orthogonal and Voronoi-separated, decoding is
+    exact with zero crosstalk and survives scaling, rotation, translation, and comment stripping.
+    """
+    v = np.asarray(verts, dtype=np.float64)
+    n_v = len(v)
+    out = np.zeros((n_v, 3), dtype=np.uint8)
+    if n_v == 0 or not landmarks:
+        return out
+    if not all(k in landmarks for k in ("pupil_L", "pupil_R", "nose_tip")):
+        return out
+
+    pL = np.asarray(landmarks["pupil_L"], dtype=np.float64)
+    pR = np.asarray(landmarks["pupil_R"], dtype=np.float64)
+    nt = np.asarray(landmarks["nose_tip"], dtype=np.float64)
+    if not (np.all(np.isfinite(pL)) and np.all(np.isfinite(pR)) and np.all(np.isfinite(nt))):
+        return out
+
+    ipd = float(np.linalg.norm(pL - pR))
+    if ipd <= 1e-9:
+        return out
+
+    # Scale dot footprint proportionally to mesh units (mm / cm / m)
+    unit_scale = ipd / 64.0
+    radius = 5.0 * unit_scale
+    sigma = 1.4 * unit_scale
+
+    # Voronoi ownership ensures zero channel overlap even if two markers sit unusually close
+    dL = np.linalg.norm(v - pL[None, :], axis=1)
+    dR = np.linalg.norm(v - pR[None, :], axis=1)
+    dN = np.linalg.norm(v - nt[None, :], axis=1)
+    mL = (dL < dR) & (dL < dN)
+    mR = (dR <= dL) & (dR < dN)
+    mN = (dN <= dL) & (dN <= dR)
+
+    idxL, qL = _bake_single_dot_weights(v, pL, radius, sigma, mL)
+    if len(idxL):
+        out[idxL, 0] = 0
+        out[idxL, 1] = np.round(0.75 * qL.astype(np.float64)).astype(np.uint8)
+        out[idxL, 2] = qL
+
+    idxR, qR = _bake_single_dot_weights(v, pR, radius, sigma, mR)
+    if len(idxR):
+        out[idxR, 0] = 0
+        out[idxR, 1] = qR
+        out[idxR, 2] = 0
+
+    idxN, qN = _bake_single_dot_weights(v, nt, radius, sigma, mN)
+    if len(idxN):
+        out[idxN, 0] = qN
+        out[idxN, 1] = qN
+        out[idxN, 2] = 0
+
+    return out
+
+
+def decode_landmark_dot_map(verts: np.ndarray,
+                            lm_r: np.ndarray,
+                            lm_g: np.ndarray,
+                            lm_b: np.ndarray) -> dict | None:
+    """Decode `(pupil_L, pupil_R, nose_tip)` directly from hidden `sfis_lm_r/g/b` vertex dots."""
+    v = np.asarray(verts, dtype=np.float64)
+    if len(v) == 0:
+        return None
+    r = np.asarray(lm_r, dtype=np.float64)
+    g = np.asarray(lm_g, dtype=np.float64)
+    b = np.asarray(lm_b, dtype=np.float64)
+    if len(r) != len(v) or len(g) != len(v) or len(b) != len(v):
+        return None
+
+    # Normalize float [0..1] channels if an external tool converted uchar -> float
+    cmax = max(float(r.max()), float(g.max()), float(b.max()))
+    if cmax <= 0.0:
+        return None
+    if cmax <= 1.0001:
+        r = r * 255.0
+        g = g * 255.0
+        b = b * 255.0
+
+    # Orthogonal channel decoding:
+    #   pupil_L (cyan/blue): B > 0
+    #   nose_tip (yellow):   R > 0
+    #   pupil_R (green):     G - max(R, B) > 0
+    w_L = np.maximum(0.0, b)
+    w_N = np.maximum(0.0, r)
+    w_R = np.maximum(0.0, g - np.maximum(r, b))
+
+    bbox_diag = float(np.linalg.norm(v.max(axis=0) - v.min(axis=0)))
+    cluster_lim = max(0.20 * bbox_diag, 1e-6)
+
+    def _centroid(w: np.ndarray) -> np.ndarray | None:
+        active = w >= 0.5
+        if not np.any(active):
+            return None
+        idx = np.where(active)[0]
+        wi = w[idx]
+        pts = v[idx]
+        # Guard against stray far-away corrupted vertices by keeping the local cluster around peak weight
+        if len(idx) > 1:
+            peak_pt = pts[int(np.argmax(wi))]
+            keep = np.linalg.norm(pts - peak_pt[None, :], axis=1) <= cluster_lim
+            if np.any(keep):
+                wi = wi[keep]
+                pts = pts[keep]
+        wsum = float(wi.sum())
+        if wsum <= 1e-9:
+            return None
+        ctr = (wi[:, None] * pts).sum(axis=0) / wsum
+        return ctr if np.all(np.isfinite(ctr)) else None
+
+    pL = _centroid(w_L)
+    pR = _centroid(w_R)
+    nt = _centroid(w_N)
+    if pL is None or pR is None or nt is None:
+        return None
+    if float(np.linalg.norm(pL - pR)) <= 1e-6:
+        return None
+    return {
+        "pupil_L": [float(c) for c in pL],
+        "pupil_R": [float(c) for c in pR],
+        "nose_tip": [float(c) for c in nt],
+        "source": "hidden_landmark_dot_map",
+    }
+
+
+def _parse_ply_header_landmarks(header_lines: list[str]) -> dict | None:
+    """Parse fallback `comment sfis_landmarks_v1 ...` line from PLY header lines."""
+    for line in header_lines:
+        if line.startswith("comment sfis_landmarks_v1 "):
+            tokens = line.split()[2:]
+            out: dict[str, object] = {}
+            for tok in tokens:
+                if "=" not in tok:
+                    continue
+                k, val = tok.split("=", 1)
+                if k in ("pupil_L", "pupil_R", "nose_tip"):
+                    coords = [float(x) for x in val.split(",")]
+                    if len(coords) == 3 and all(math.isfinite(c) for c in coords):
+                        out[k] = coords
+            if {"pupil_L", "pupil_R", "nose_tip"}.issubset(out.keys()):
+                out["source"] = "baked_ply_header"
+                return out
+    return None
+
+
+def read_ply_landmarks(path: str | Path) -> dict | None:
+    """Read baked facial landmarks from a PLY file.
+
+    Priority 1: Hidden auxiliary per-vertex landmark dot map (`sfis_lm_r`, `sfis_lm_g`, `sfis_lm_b`
+                or `landmark_r/g/b`), surviving comment-stripping, rotation, and scaling.
+    Priority 2: Fallback `comment sfis_landmarks_v1 ...` header metadata.
+    """
+    p = Path(path)
+    if p.suffix.lower() != ".ply" or not p.exists():
+        return None
+    try:
+        with open(p, "rb") as fp:
+            if fp.readline().strip() != b"ply":
+                return None
+            fmt = None
+            elements: list[dict] = []
+            cur_elem: dict | None = None
+            header_lines: list[str] = []
+            for _ in range(256):
+                raw = fp.readline()
+                if not raw:
+                    break
+                line = raw.decode("ascii", errors="ignore").strip()
+                header_lines.append(line)
+                if line == "end_header":
+                    break
+                if not line or line.startswith("comment") or line.startswith("obj_info"):
+                    continue
+                parts = line.split()
+                if parts[0] == "format" and len(parts) >= 2:
+                    fmt = parts[1]
+                elif parts[0] == "element" and len(parts) >= 3:
+                    cur_elem = {"name": parts[1], "count": int(parts[2]), "props": []}
+                    elements.append(cur_elem)
+                elif parts[0] == "property" and cur_elem is not None:
+                    cur_elem["props"].append(parts[1:])
+
+            # Priority 1: Hidden auxiliary dot map channel on vertex element
+            if elements and elements[0]["name"] == "vertex" and elements[0]["count"] > 0:
+                v_elem = elements[0]
+                n_v = v_elem["count"]
+                prop_names = [ps[1] for ps in v_elem["props"] if ps[0] != "list" and len(ps) >= 2]
+                prop_set = set(prop_names)
+                lm_keys = None
+                if {"sfis_lm_r", "sfis_lm_g", "sfis_lm_b"}.issubset(prop_set):
+                    lm_keys = ("sfis_lm_r", "sfis_lm_g", "sfis_lm_b")
+                elif {"landmark_r", "landmark_g", "landmark_b"}.issubset(prop_set):
+                    lm_keys = ("landmark_r", "landmark_g", "landmark_b")
+
+                if lm_keys is not None and {"x", "y", "z"}.issubset(prop_set):
+                    if fmt in ("binary_little_endian", "binary_big_endian"):
+                        endian = "<" if fmt == "binary_little_endian" else ">"
+                        v_fields = []
+                        ok_layout = True
+                        for ps in v_elem["props"]:
+                            if ps[0] == "list" or len(ps) < 2 or ps[0] not in _PLY_TYPE_MAP:
+                                ok_layout = False
+                                break
+                            v_fields.append((ps[1], endian + _PLY_TYPE_MAP[ps[0]]))
+                        if ok_layout:
+                            v_raw = np.fromfile(fp, dtype=np.dtype(v_fields), count=n_v)
+                            if len(v_raw) == n_v:
+                                verts = np.column_stack([v_raw["x"], v_raw["y"], v_raw["z"]]).astype(np.float64)
+                                dot_lm = decode_landmark_dot_map(
+                                    verts, v_raw[lm_keys[0]], v_raw[lm_keys[1]], v_raw[lm_keys[2]]
+                                )
+                                if dot_lm is not None:
+                                    return dot_lm
+                    elif fmt == "ascii":
+                        p_idx = {name: i for i, name in enumerate(prop_names)}
+                        ix, iy, iz = p_idx["x"], p_idx["y"], p_idx["z"]
+                        ir, ig, ib = p_idx[lm_keys[0]], p_idx[lm_keys[1]], p_idx[lm_keys[2]]
+                        verts = np.empty((n_v, 3), dtype=np.float64)
+                        lr = np.empty(n_v, dtype=np.float64)
+                        lg = np.empty(n_v, dtype=np.float64)
+                        lb = np.empty(n_v, dtype=np.float64)
+                        read_ok = True
+                        for i in range(n_v):
+                            ln = fp.readline()
+                            if not ln:
+                                read_ok = False
+                                break
+                            toks = ln.decode("ascii", errors="ignore").split()
+                            verts[i, 0] = float(toks[ix])
+                            verts[i, 1] = float(toks[iy])
+                            verts[i, 2] = float(toks[iz])
+                            lr[i] = float(toks[ir])
+                            lg[i] = float(toks[ig])
+                            lb[i] = float(toks[ib])
+                        if read_ok:
+                            dot_lm = decode_landmark_dot_map(verts, lr, lg, lb)
+                            if dot_lm is not None:
+                                return dot_lm
+
+            # Priority 2: Fallback PLY header comment
+            return _parse_ply_header_landmarks(header_lines)
+    except Exception:
+        return None
+
+
+def write_ply(path: str | Path, mesh: SimpleMesh, landmarks: dict | None = None) -> None:
+    """Write binary little-endian PLY (vertices + RGB colors + hidden landmark dot channel + faces).
+
+    When `landmarks` is supplied, embeds:
+      1. Hidden per-vertex auxiliary RGB dot map (`sfis_lm_r`, `sfis_lm_g`, `sfis_lm_b`) painted with
+         cyan/blue (`pupil_L`), green (`pupil_R`), and yellow (`nose_tip`) dots directly on the mesh
+         surface (ONLY read for landmark/IPD detection; NEVER displayed on visible `red/green/blue`).
+      2. Matching `comment sfis_landmarks_v1 ...` header metadata as a lightweight fallback.
+    """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     v = np.asarray(mesh.vertices, dtype=np.float32)
     f = np.asarray(mesh.faces, dtype=np.int32)
     has_col = mesh.vertex_colors is not None and len(mesh.vertex_colors) == len(v)
+    has_lm = bool(landmarks and all(k in landmarks for k in ("pupil_L", "pupil_R", "nose_tip")))
+    lm_dots = None
+    if has_lm:
+        lm_dots = bake_landmark_dot_map(v.astype(np.float64), landmarks)
+        if int(lm_dots.max()) == 0:
+            lm_dots = None
+
     header = [
         "ply",
         "format binary_little_endian 1.0",
+    ]
+    if has_lm:
+        pL = [float(x) for x in landmarks["pupil_L"]]
+        pR = [float(x) for x in landmarks["pupil_R"]]
+        nt = [float(x) for x in landmarks["nose_tip"]]
+        ipd = float(np.linalg.norm(np.asarray(pL) - np.asarray(pR)))
+        header.append(
+            f"comment sfis_landmarks_v1 "
+            f"pupil_L={pL[0]:.3f},{pL[1]:.3f},{pL[2]:.3f} "
+            f"pupil_R={pR[0]:.3f},{pR[1]:.3f},{pR[2]:.3f} "
+            f"nose_tip={nt[0]:.3f},{nt[1]:.3f},{nt[2]:.3f} "
+            f"ipd_mm={ipd:.2f}"
+        )
+    header.extend([
         f"element vertex {len(v)}",
         "property float x",
         "property float y",
         "property float z",
-    ]
+    ])
     if has_col:
         header.extend([
             "property uchar red",
             "property uchar green",
             "property uchar blue",
+        ])
+    if lm_dots is not None:
+        header.extend([
+            "property uchar sfis_lm_r",
+            "property uchar sfis_lm_g",
+            "property uchar sfis_lm_b",
         ])
     header.extend([
         f"element face {len(f)}",
@@ -146,19 +547,25 @@ def write_ply(path: str | Path, mesh: SimpleMesh) -> None:
 
     with open(p, "wb") as fp:
         fp.write("\n".join(header).encode("ascii"))
+        fields = [("x", "<f4"), ("y", "<f4"), ("z", "<f4")]
         if has_col:
-            c = np.clip(np.round(mesh.vertex_colors * 255.0), 0, 255).astype(np.uint8)
-            dt_v = np.dtype([
-                ("x", "<f4"), ("y", "<f4"), ("z", "<f4"),
-                ("r", "u1"), ("g", "u1"), ("b", "u1"),
-            ])
-            vbuf = np.empty(len(v), dtype=dt_v)
+            fields.extend([("r", "u1"), ("g", "u1"), ("b", "u1")])
+        if lm_dots is not None:
+            fields.extend([("lr", "u1"), ("lg", "u1"), ("lb", "u1")])
+        if len(fields) > 3:
+            vbuf = np.empty(len(v), dtype=np.dtype(fields))
             vbuf["x"] = v[:, 0]
             vbuf["y"] = v[:, 1]
             vbuf["z"] = v[:, 2]
-            vbuf["r"] = c[:, 0]
-            vbuf["g"] = c[:, 1]
-            vbuf["b"] = c[:, 2]
+            if has_col:
+                c = np.clip(np.round(mesh.vertex_colors * 255.0), 0, 255).astype(np.uint8)
+                vbuf["r"] = c[:, 0]
+                vbuf["g"] = c[:, 1]
+                vbuf["b"] = c[:, 2]
+            if lm_dots is not None:
+                vbuf["lr"] = lm_dots[:, 0]
+                vbuf["lg"] = lm_dots[:, 1]
+                vbuf["lb"] = lm_dots[:, 2]
             fp.write(vbuf.tobytes())
         else:
             fp.write(np.ascontiguousarray(v, dtype="<f4").tobytes())
@@ -170,18 +577,6 @@ def write_ply(path: str | Path, mesh: SimpleMesh) -> None:
         fbuf["i1"] = f[:, 1]
         fbuf["i2"] = f[:, 2]
         fp.write(fbuf.tobytes())
-
-
-_PLY_TYPE_MAP = {
-    "char": "i1", "int8": "i1",
-    "uchar": "u1", "uint8": "u1",
-    "short": "i2", "int16": "i2",
-    "ushort": "u2", "uint16": "u2",
-    "int": "i4", "int32": "i4",
-    "uint": "u4", "uint32": "u4",
-    "float": "f4", "float32": "f4",
-    "double": "f8", "float64": "f8",
-}
 
 
 def _read_ply_fast(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray | None] | None:
@@ -415,14 +810,19 @@ def taubin_smooth(
 
     f_out = f.copy()
     if drop_folded and len(f_out):
+        # Never delete triangles (deleting triangles punches holes in face previews!).
+        # Instead, roll back only vertices incident to any folded triangle to their pre-smooth position.
         v0_f32 = v0.astype(np.float32, copy=False)
-        v_f32 = v.astype(np.float32, copy=False)
         fn0 = np.cross(v0_f32[f_out[:, 1]] - v0_f32[f_out[:, 0]], v0_f32[f_out[:, 2]] - v0_f32[f_out[:, 0]])
-        fn1 = np.cross(v_f32[f_out[:, 1]] - v_f32[f_out[:, 0]], v_f32[f_out[:, 2]] - v_f32[f_out[:, 0]])
-        keep = (fn0 * fn1).sum(axis=1) > 0.0
-        del v0_f32, v_f32, fn0, fn1
-        if not keep.all():
-            f_out = f_out[keep]
+        for _ in range(2):
+            v_f32 = v.astype(np.float32, copy=False)
+            fn1 = np.cross(v_f32[f_out[:, 1]] - v_f32[f_out[:, 0]], v_f32[f_out[:, 2]] - v_f32[f_out[:, 0]])
+            folded = (fn0 * fn1).sum(axis=1) <= 0.0
+            if not folded.any():
+                break
+            bad_v = np.unique(f_out[folded].ravel())
+            v[bad_v] = v0[bad_v]
+        del v0_f32, fn0
 
     out = SimpleMesh(v, f_out, None if mesh.vertex_colors is None else mesh.vertex_colors.copy())
     out.compute_vertex_normals()

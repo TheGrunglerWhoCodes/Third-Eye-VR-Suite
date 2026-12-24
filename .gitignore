@@ -4,3 +4,7 @@ __pycache__/
 .venv/
 outputs/
 .DS_Store
+generator/engine.py.orig
+generator/assets/quest*_cad/
+generator/assets/pico*_cad/
+generator/assets/index_cad/

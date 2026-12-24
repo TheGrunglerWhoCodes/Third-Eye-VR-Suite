@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+"""Build Valve Index mating grid (.npz) and verified CAD metadata from official STEP.
+
+Reads Valve Corporation's official `index_hmd_facegasket.stp` (from
+ValveSoftware/IndexHardware, CC BY-NC-SA 4.0) and generates:
+  - `generator/assets/index_cad/index_mating_grid.npz`
+      Exact `bsb_mating_grid.npz` float32 schema:
+      `xs`, `ys`, `z_front`, `outer_sdf`, `eye_sdf`,
+      `hmd_zmin`, `strap_zmin`, `cs_face_z`
+  - `generator/assets/index_cad/index_gasket_preview.ply` (optional lightweight preview)
+  - Updates `generator/assets/index_cad/index_cad_spec.json` with exact B-Rep
+    verified magnet post dimensions and mating grid stats.
+
+Coordinate frame: Studio Canonical (+X wearer's left, +Y up, +Z forward into headset).
+Valve Index native STEP coordinates match Studio Canonical 1:1 (identity transform).
+
+Usage:
+  .venv/bin/python generator/build_index_grid.py \
+    --facegasket-step /path/to/index_hmd_facegasket.stp
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import tempfile
+from pathlib import Path
+
+import build123d as b3d
+import numpy as np
+import open3d as o3d
+import trimesh
+from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepGProp import BRepGProp
+from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Plane
+from OCP.GProp import GProp_GProps
+from OCP.TopAbs import TopAbs_FACE
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopoDS import TopoDS
+from scipy import ndimage
+
+
+def _collect_leaves(node, path: str = ""):
+    lbl = getattr(node, "label", "") or ""
+    full = f"{path}/{lbl}" if path else lbl
+    children = getattr(node, "children", None) or []
+    if not children:
+        return [(full, lbl, node)]
+    out = []
+    for ch in children:
+        out.extend(_collect_leaves(ch, full))
+    return out
+
+
+def _shape_to_trimesh(shape, tol: float = 0.10, ang_tol: float = 0.25) -> trimesh.Trimesh:
+    with tempfile.NamedTemporaryFile(suffix=".stl", delete=False) as tf:
+        tmp = tf.name
+    try:
+        b3d.export_stl(shape, tmp, tolerance=tol, angular_tolerance=ang_tol)
+        return trimesh.load(tmp, force="mesh")
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _raycast_z_envelope(mesh: trimesh.Trimesh, xs: np.ndarray, ys: np.ndarray, take: str = "max") -> np.ndarray:
+    """Orthographic Z raycast envelope on a regular (ny, nx) grid."""
+    sc = o3d.t.geometry.RaycastingScene()
+    sc.add_triangles(
+        o3d.core.Tensor(np.asarray(mesh.vertices, dtype=np.float32)),
+        o3d.core.Tensor(np.asarray(mesh.faces, dtype=np.uint32)),
+    )
+    gx, gy = np.meshgrid(xs, ys)
+    ny, nx = gx.shape
+    z0 = 200.0 if take == "max" else -200.0
+    dz = -1.0 if take == "max" else 1.0
+    rays = np.zeros((ny * nx, 6), dtype=np.float32)
+    rays[:, 0] = gx.ravel().astype(np.float32)
+    rays[:, 1] = gy.ravel().astype(np.float32)
+    rays[:, 2] = z0
+    rays[:, 5] = dz
+    res = sc.cast_rays(o3d.core.Tensor(rays))
+    t = res["t_hit"].numpy().reshape(ny, nx)
+    return np.where(np.isfinite(t), z0 + dz * t, np.nan).astype(np.float64)
+
+
+def _inspect_magnet_brep(ws) -> dict:
+    """Extract exact stepped cylindrical dimensions directly from OCC B-Rep faces."""
+    cylinders = []
+    planes_z = []
+    exp = TopExp_Explorer(ws.wrapped, TopAbs_FACE)
+    while exp.More():
+        face = TopoDS.Face(exp.Current())
+        surf = BRepAdaptor_Surface(face, True)
+        props = GProp_GProps()
+        BRepGProp.SurfaceProperties_s(face, props) if hasattr(BRepGProp, "SurfaceProperties_s") else BRepGProp.SurfaceProperties(face, props)
+        area = float(props.Mass())
+        stype = surf.GetType()
+        if stype == GeomAbs_Cylinder:
+            c = surf.Cylinder()
+            cylinders.append({
+                "r": float(c.Radius()),
+                "d": float(2.0 * c.Radius()),
+                "x": float(c.Location().X()),
+                "y": float(c.Location().Y()),
+                "area": area,
+            })
+        elif stype == GeomAbs_Plane:
+            p = surf.Plane()
+            planes_z.append((float(p.Location().Z()), area))
+        exp.Next()
+
+    bb = ws.bounding_box()
+    cx = 0.5 * (float(bb.min.X) + float(bb.max.X))
+    cy = 0.5 * (float(bb.min.Y) + float(bb.max.Y))
+    z_rear = float(bb.min.Z)
+    z_front = float(bb.max.Z)
+    if cylinders:
+        outer_d = max(c["d"] for c in cylinders)
+        step_d = min(c["d"] for c in cylinders)
+        cx = float(np.mean([c["x"] for c in cylinders if abs(c["d"] - outer_d) < 1e-3]))
+        cy = float(np.mean([c["y"] for c in cylinders if abs(c["d"] - outer_d) < 1e-3]))
+    else:
+        outer_d = 0.5 * ((float(bb.max.X) - float(bb.min.X)) + (float(bb.max.Y) - float(bb.min.Y)))
+        step_d = outer_d
+
+    # Measure chamfer/step length at front/rear ends if present
+    zs = sorted({round(z, 3) for z, _ in planes_z})
+    step_len_front = round(z_front - zs[-2], 3) if len(zs) >= 2 else 0.0
+    step_len_rear = round(zs[1] - z_rear, 3) if len(zs) >= 2 else 0.0
+
+    side_y = "top" if cy >= 0.0 else "bot"
+    side_x = "L" if cx >= 0.0 else "R"
+    return {
+        "id": f"{side_y}_{side_x}",
+        "label": "MAGNET_N52",
+        "x": round(cx, 3),
+        "y": round(cy, 3),
+        "z_center": round(0.5 * (z_rear + z_front), 3),
+        "z_rear": round(z_rear, 3),
+        "z_front": round(z_front, 3),
+        "dia_mm": round(outer_d, 3),
+        "dia_front_mm": round(step_d, 3),
+        "dia_rear_mm": round(step_d, 3),
+        "step_front_mm": step_len_front,
+        "step_rear_mm": step_len_rear,
+        "length_mm": round(z_front - z_rear, 3),
+        "volume_mm3": round(float(ws.volume), 2),
+    }
+
+
+def _export_gasket_preview_ply(frame_mesh: trimesh.Trimesh, mag_meshes: list[trimesh.Trimesh], out_path: Path, target_tris: int = 12000) -> dict:
+    """Create a lightweight smooth-normal colored PLY preview of the official gasket."""
+    def _dec(m: trimesh.Trimesh, tgt: int) -> trimesh.Trimesh:
+        if len(m.faces) <= tgt:
+            return m
+        om = o3d.geometry.TriangleMesh(
+            o3d.utility.Vector3dVector(np.asarray(m.vertices, dtype=np.float64)),
+            o3d.utility.Vector3iVector(np.asarray(m.faces, dtype=np.int32)),
+        )
+        om.merge_close_vertices(1e-4)
+        om = om.simplify_quadric_decimation(target_number_of_triangles=int(tgt))
+        om.remove_degenerate_triangles()
+        om.remove_duplicated_triangles()
+        om.remove_unreferenced_vertices()
+        return trimesh.Trimesh(
+            vertices=np.asarray(om.vertices, dtype=np.float64),
+            faces=np.asarray(om.triangles, dtype=np.int64),
+            process=False,
+        )
+
+    f_dec = _dec(frame_mesh, max(2000, target_tris - 1200))
+    f_dec.visual.vertex_colors = np.tile([76, 86, 106, 255], (len(f_dec.vertices), 1)).astype(np.uint8)
+    m_all = trimesh.util.concatenate(mag_meshes)
+    m_dec = _dec(m_all, 1200)
+    m_dec.visual.vertex_colors = np.tile([190, 198, 210, 255], (len(m_dec.vertices), 1)).astype(np.uint8)
+    comb = trimesh.util.concatenate([f_dec, m_dec])
+    comb.fix_normals()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    comb.export(str(out_path), file_type="ply")
+    return {
+        "file": out_path.name,
+        "tris": int(len(comb.faces)),
+        "kb": round(out_path.stat().st_size / 1024.0, 1),
+        "bounds_min": [round(float(x), 2) for x in comb.bounds[0]],
+        "bounds_max": [round(float(x), 2) for x in comb.bounds[1]],
+    }
+
+
+def build_index_mating_grid(
+    frame_mesh: trimesh.Trimesh,
+    mag_meshes: list[trimesh.Trimesh],
+    magnets: list[dict],
+    out_dir: Path,
+    step: float = 0.5,
+) -> dict:
+    """Bake exact Studio-Canonical Valve Index mating surface heightfield & SDFs (.npz)."""
+    # Full gasket extent is X in [-77.68, +77.68], Y in [-50.07, +53.09].
+    # Use generous margin for wide-forehead carrier flare (up to +14 mm temple flare).
+    x_half = 92.0
+    y_min, y_max = -58.0, 60.0
+    nx = int(round(2.0 * x_half / step)) + 1
+    ny = int(round((y_max - y_min) / step)) + 1
+    xs = np.linspace(-x_half, x_half, nx, dtype=np.float64)
+    ys = np.linspace(y_min, y_max, ny, dtype=np.float64)
+    gx, gy = np.meshgrid(xs, ys)
+
+    print(f"  Raycasting FRAME_GASKET_FACE on {step:.2f} mm grid ({ny} x {nx})...")
+    frame_zmax = _raycast_z_envelope(frame_mesh, xs, ys, take="max")
+    frame_zmin = _raycast_z_envelope(frame_mesh, xs, ys, take="min")
+
+    mag_all = trimesh.util.concatenate(mag_meshes)
+    mag_zmax = _raycast_z_envelope(mag_all, xs, ys, take="max")
+    mag_zmin = _raycast_z_envelope(mag_all, xs, ys, take="min")
+
+    # Combine frame and magnet footprints to close the 4 mounting pin holes cleanly
+    frame_valid = np.isfinite(frame_zmax) & np.isfinite(frame_zmin)
+    mag_valid = np.isfinite(mag_zmax) & np.isfinite(mag_zmin)
+    body_mask = frame_valid | mag_valid
+
+    # Enforce clean left-right symmetry (union to preserve outer/inner support across tiny tessellation asymmetry)
+    body_mask = body_mask | body_mask[:, ::-1]
+    struct3 = ndimage.generate_binary_structure(2, 2)
+    # Close tiny 1-2 px seams around the stepped magnet collars
+    body_mask = ndimage.binary_closing(body_mask, structure=struct3, iterations=2)
+
+    # Separate outer boundary vs interior binocular eye opening using connected components
+    bg = ~body_mask
+    lbl, n_comp = ndimage.label(bg)
+    outside_lbl = int(lbl[0, 0])
+    # Also exclude any small corner background components touching the grid border
+    border_labels = set(np.unique(np.concatenate([lbl[0, :], lbl[-1, :], lbl[:, 0], lbl[:, -1]])))
+    is_outside = np.isin(lbl, list(border_labels))
+    outer_mask = ~is_outside
+    eye_hole_mask = bg & (~is_outside)
+
+    # Keep only the largest interior hole (the binocular eye opening); fill any tiny pinholes in frame
+    hole_lbl, n_holes = ndimage.label(eye_hole_mask)
+    if n_holes > 1:
+        sizes = ndimage.sum(eye_hole_mask, hole_lbl, range(1, n_holes + 1))
+        main_hole = int(np.argmax(sizes)) + 1
+        eye_hole_mask = hole_lbl == main_hole
+        outer_mask = body_mask | eye_hole_mask
+    eye_hole_mask = eye_hole_mask | eye_hole_mask[:, ::-1]
+    outer_mask = outer_mask | outer_mask[:, ::-1]
+
+    # Signed distance fields (in mm): negative inside, positive outside
+    outer_sdf = (ndimage.distance_transform_edt(~outer_mask) - ndimage.distance_transform_edt(outer_mask)) * step
+    outer_sdf = ndimage.gaussian_filter(outer_sdf, sigma=1.2)
+    eye_sdf = (ndimage.distance_transform_edt(~eye_hole_mask) - ndimage.distance_transform_edt(eye_hole_mask)) * step
+    eye_sdf = ndimage.gaussian_filter(eye_sdf, sigma=1.0)
+    # Enforce exact left-right symmetry
+    outer_sdf = 0.5 * (outer_sdf + outer_sdf[:, ::-1])
+    eye_sdf = 0.5 * (eye_sdf + eye_sdf[:, ::-1])
+
+    # Measure raw frame Z around each magnet hole (annulus r in [4.0, 7.0] mm)
+    magnet_frame_z = {}
+    for m in magnets:
+        r = np.hypot(gx - m["x"], gy - m["y"])
+        ring = frame_valid & (r >= 4.0) & (r <= 7.0)
+        if np.any(ring):
+            magnet_frame_z[m["id"]] = float(np.nanmedian(frame_zmax[ring]))
+
+    # Build smooth mating surface z_front(y, x) from FRAME_GASKET_FACE front surface
+    # Clamp extreme nose-lip forward fin spikes above +30 mm? No, keep actual geometry up to smooth cap:
+    # Let's check the percentile and blend smoothly so the nasal bridge stays true to Valve's gasket.
+    valid_m = frame_valid & np.isfinite(frame_zmax)
+    z_sym = np.where(valid_m & valid_m[:, ::-1], 0.5 * (frame_zmax + frame_zmax[:, ::-1]), frame_zmax)
+    _, idx = ndimage.distance_transform_edt(~valid_m, return_indices=True)
+    z_filled = z_sym[idx[0], idx[1]]
+    z_smooth = ndimage.gaussian_filter(z_filled, sigma=2.2)
+    # Blend smoothly outside the gasket rim
+    blend = np.clip((outer_sdf + 1.0) / 4.0, 0.0, 1.0)
+    z_front = (1.0 - blend) * z_filled + blend * z_smooth
+    # Continue smooth backward temple wrap beyond |X| > 74 mm
+    extra_x = np.maximum(np.abs(gx) - 74.0, 0.0)
+    z_front = z_front - 0.55 * extra_x
+    z_front = ndimage.gaussian_filter(z_front, sigma=1.4)
+    # Exact left-right symmetry
+    z_front = 0.5 * (z_front + z_front[:, ::-1])
+
+    # Official rear face-contact surface reference (cs_face_z)
+    cs_face_z = np.where(frame_valid, frame_zmin, np.nan)
+    cs_face_z = np.where(
+        np.isfinite(cs_face_z) & np.isfinite(cs_face_z[:, ::-1]),
+        0.5 * (cs_face_z + cs_face_z[:, ::-1]),
+        cs_face_z,
+    )
+
+    # Valve's public IndexHardware STEP omits the middle HMD optical body, so there is
+    # no separate rear HMD blocking mesh in the gasket plane (use 999.0 sentinel like BSB).
+    hmd_zmin = np.full_like(z_front, 999.0, dtype=np.float32)
+    strap_zmin = np.full_like(z_front, 999.0, dtype=np.float32)
+
+    npz_path = out_dir / "index_mating_grid.npz"
+    np.savez_compressed(
+        npz_path,
+        xs=xs.astype(np.float32),
+        ys=ys.astype(np.float32),
+        z_front=z_front.astype(np.float32),
+        outer_sdf=outer_sdf.astype(np.float32),
+        eye_sdf=eye_sdf.astype(np.float32),
+        hmd_zmin=hmd_zmin,
+        strap_zmin=strap_zmin,
+        cs_face_z=np.where(np.isfinite(cs_face_z), cs_face_z, np.nan).astype(np.float32),
+    )
+
+    # Report interpolated z_front right at the 4 magnet centers
+    magnet_z_front_grid = {}
+    for m in magnets:
+        ix = int(np.argmin(np.abs(xs - m["x"])))
+        iy = int(np.argmin(np.abs(ys - m["y"])))
+        magnet_z_front_grid[m["id"]] = round(float(z_front[iy, ix]), 2)
+
+    stats = {
+        "file": npz_path.name,
+        "kb": round(npz_path.stat().st_size / 1024.0, 1),
+        "shape": [int(ny), int(nx)],
+        "step_mm": float(step),
+        "x_range_mm": [round(float(xs[0]), 2), round(float(xs[-1]), 2)],
+        "y_range_mm": [round(float(ys[0]), 2), round(float(ys[-1]), 2)],
+        "z_front_range_mm": [round(float(np.nanmin(z_front)), 2), round(float(np.nanmax(z_front)), 2)],
+        "outer_sdf_range_mm": [round(float(np.nanmin(outer_sdf)), 2), round(float(np.nanmax(outer_sdf)), 2)],
+        "eye_sdf_range_mm": [round(float(np.nanmin(eye_sdf)), 2), round(float(np.nanmax(eye_sdf)), 2)],
+        "cs_face_z_range_mm": [round(float(np.nanmin(cs_face_z)), 2), round(float(np.nanmax(cs_face_z)), 2)],
+        "magnet_frame_annulus_z_mm": {k: round(v, 2) for k, v in magnet_frame_z.items()},
+        "magnet_grid_z_front_mm": magnet_z_front_grid,
+    }
+    print(f"  Saved {npz_path.name} ({stats['kb']:.1f} KB, shape={stats['shape']})")
+    return stats
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Build Valve Index mating grid (.npz) from official STEP")
+    parser.add_argument("--facegasket-step", type=Path, required=True, help="Path to index_hmd_facegasket.stp")
+    parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parent / "assets" / "index_cad")
+    parser.add_argument("--step-mm", type=float, default=0.5, help="Grid resolution in mm (default 0.5)")
+    parser.add_argument("--write-preview-ply", action="store_true", help="Also export lightweight index_gasket_preview.ply")
+    args = parser.parse_args()
+
+    out_dir = args.out.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"1/4 Loading {args.facegasket_step.name}...")
+    asm = b3d.import_step(str(args.facegasket_step))
+    leaves = _collect_leaves(asm)
+
+    frame_ws = None
+    mag_ws_list = []
+    magnets = []
+    for full, lbl, node in leaves:
+        ws = node.located(node.global_location)
+        if "MAGNET" in lbl.upper():
+            mag_ws_list.append(ws)
+            magnets.append(_inspect_magnet_brep(ws))
+        elif "FRAME" in lbl.upper() or "GASKET" in lbl.upper():
+            frame_ws = ws
+
+    if frame_ws is None or len(mag_ws_list) != 4:
+        raise RuntimeError(f"Expected 1 FRAME_GASKET_FACE and 4 MAGNET_N52 solids, got frame={frame_ws is not None}, mags={len(mag_ws_list)}")
+
+    magnets.sort(key=lambda d: (0 if d["y"] >= 0 else 1, -d["x"]))
+    print("2/4 Verified 4x stepped magnetic posts (B-Rep exact):")
+    for m in magnets:
+        print(f"    {m['id']:5s}: x={m['x']:+7.3f}, y={m['y']:+7.3f}, z=[{m['z_rear']:.3f}, {m['z_front']:.3f}], D={m['dia_mm']:.3f} (step {m['dia_front_mm']:.3f})")
+
+    frame_bb = frame_ws.bounding_box()
+    frame_bounds = {
+        "bounds_min": [round(float(frame_bb.min.X), 3), round(float(frame_bb.min.Y), 3), round(float(frame_bb.min.Z), 3)],
+        "bounds_max": [round(float(frame_bb.max.X), 3), round(float(frame_bb.max.Y), 3), round(float(frame_bb.max.Z), 3)],
+        "volume_mm3": round(float(frame_ws.volume), 2),
+    }
+
+    print("3/4 Tessellating gasket frame & building mating grid...")
+    frame_mesh = _shape_to_trimesh(frame_ws, tol=0.10, ang_tol=0.25)
+    mag_meshes = [_shape_to_trimesh(mw, tol=0.08, ang_tol=0.20) for mw in mag_ws_list]
+    grid_stats = build_index_mating_grid(frame_mesh, mag_meshes, magnets, out_dir, step=args.step_mm)
+
+    ply_meta = None
+    if args.write_preview_ply:
+        ply_meta = _export_gasket_preview_ply(frame_mesh, mag_meshes, out_dir / "index_gasket_preview.ply")
+        print(f"  Exported {ply_meta['file']}: {ply_meta['tris']:,} tris ({ply_meta['kb']:.1f} KB)")
+
+    print("4/4 Updating index_cad_spec.json...")
+    spec_path = out_dir / "index_cad_spec.json"
+    spec = json.loads(spec_path.read_text(encoding="utf-8")) if spec_path.exists() else {}
+    spec["mating_grid"] = grid_stats
+    if ply_meta is not None:
+        spec["gasket_preview"] = ply_meta
+    spec.setdefault("face_gasket", {})
+    spec["face_gasket"]["source_step"] = args.facegasket_step.name
+    spec["face_gasket"]["mount_type"] = "4x_stepped_magnetic_posts"
+    spec["face_gasket"]["magnets"] = magnets
+    spec["face_gasket"]["frame_bounds"] = {
+        "bounds_min": frame_bounds["bounds_min"],
+        "bounds_max": frame_bounds["bounds_max"],
+    }
+    spec["face_gasket"]["frame_volume_mm3"] = frame_bounds["volume_mm3"]
+    spec["face_gasket"]["notes"] = [
+        "Valve Index face gasket attaches via 4x stepped N52 cylindrical magnetic posts (2 top brow, 2 lower cheek).",
+        "Official IndexHardware STEP assembly contains front visor, frunk bay, and magnetic face gasket frame (middle HMD optical body is not included in Valve's public STEP release).",
+        "Top magnets sit at X=+/-23.000 mm, Y=+38.000 mm (Z_rear=14.658 mm, Z_front=22.420 mm); bottom magnets sit at X=+/-44.000 mm, Y=-40.500 mm (Z_rear=6.657 mm, Z_front=14.420 mm).",
+        "Each magnet is a 4.763 mm OD (3/16 in) x 7.763 mm long cylinder with 3.763 mm OD x 0.500 mm stepped chamfers on both ends (volume 131.56 mm3).",
+    ]
+    spec_text = json.dumps(spec, indent=2) + "\n"
+    if "\u2014" in spec_text or "\u2013" in spec_text:
+        raise RuntimeError("Em-dash or en-dash detected in generated JSON.")
+    spec_path.write_text(spec_text, encoding="utf-8")
+    print("=== VALVE INDEX MATING GRID COMPLETE ===")
+    print(json.dumps(grid_stats, indent=2))
+
+
+if __name__ == "__main__":
+    main()

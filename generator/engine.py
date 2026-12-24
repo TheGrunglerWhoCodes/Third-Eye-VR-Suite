@@ -1,4 +1,4 @@
-"""Unified Parametric CAD Engine - Steam Frame Interface Studio.
+"""Unified Parametric CAD Engine - VR FaceFit Suite.
 
 Supports 4 base modes:
   1. "custom_1piece_tpu" : Seamless single-piece custom face-fitted TPU gasket (+ optional nose flaps)
@@ -8,7 +8,7 @@ Supports 4 base modes:
 
 Supports full user customization:
   - Optional AMVR v1 prescription lens insert optical clearance (`enable_amvr_clearance`)
-  - Optional companion snap-in magnetic depth spacer (`build_extra_spacer`, 6.0 - 16.0 mm)
+  - Optional companion snap-in magnetic depth spacer (`build_extra_spacer`, 2.0 - 10.0 mm)
   - Pegged (customizable count, std/fdm_strong/heavy presets, or exact dims) OR Pegless Velcro-ready flat mating face
   - Print targets: FDM solid, MJF PA12 hollowed (2.0 mm SDF box-beam + symmetric drains), or Both
   - Magnet presets (Ø5x2, Ø5x3, Ø6x2, Ø7x2 OEM) or custom diameter/depth, plus fit tolerance & mesh quality presets
@@ -44,12 +44,16 @@ from scipy.interpolate import CubicSpline, RBFInterpolator, RegularGridInterpola
 from scipy.spatial import Delaunay, cKDTree
 
 from . import REPO_ROOT, resolve_valve_cad
+from .headsets import get_headset_profile, is_conformal_headset, normalize_headset_id
 from .mesh_ops import IS_PYODIDE, RaycastingScene, marching_cubes_isosurface, read_mesh
 
 YC = 5.0  # Radial sweep axis origin (0, YC, Z) in Valve headset coordinates
 
 # --------------------------------------------------------------------------- Presets & Defaults
 MAGNET_PRESETS = {
+    "3x1": dict(magnet_d=3.25, magnet_depth=1.20),
+    "3x2": dict(magnet_d=3.25, magnet_depth=2.20),
+    "4x2": dict(magnet_d=4.25, magnet_depth=2.20),
     "5x2": dict(magnet_d=5.30, magnet_depth=2.20),
     "5x3": dict(magnet_d=5.30, magnet_depth=3.20),
     "6x2": dict(magnet_d=6.30, magnet_depth=2.20),
@@ -87,34 +91,48 @@ MESH_QUALITY_PRESETS = {
 }
 
 
-def default_config(mode: str = "custom_face") -> dict:
+def default_config(mode: str = "custom_face", headset: str = "steam_frame") -> dict:
     """Return a clean, fully populated default configuration dictionary."""
+    hid = normalize_headset_id(headset)
+    prof = get_headset_profile(hid)
     is_spacer = mode == "stock_spacer"
     is_1piece = mode == "custom_1piece_tpu"
+    has_mjf = bool((prof.get("capabilities") or {}).get("mjf_hollow", False))
+    def_mp = prof["default_spacer_magnet_preset"] if is_spacer else prof["default_magnet_preset"]
+    def_md = MAGNET_PRESETS[def_mp]["magnet_d"]
+    def_mdep = MAGNET_PRESETS[def_mp]["magnet_depth"]
+    def_cmp = "3x2" if prof.get("family") == "bsb" else "5x2"
+    def_cmd = MAGNET_PRESETS[def_cmp]["magnet_d"]
+    def_cmdep = MAGNET_PRESETS[def_cmp]["magnet_depth"]
     return dict(
+        headset=hid,
         mode=mode,  # "custom_face" | "custom_1piece_tpu" | "stock_spacer" | "stock_2piece"
         # Optional optical clearance toggle
         enable_amvr_clearance=False,
         # Print target, fit tolerance & export options
-        print_target="fdm" if is_1piece else "both",  # "fdm" | "mjf" | "both"
+        print_target="fdm" if (is_1piece or not has_mjf) else "both",  # "fdm" | "mjf" | "both"
         fit_tolerance="standard",                     # "tight" (-0.10 mm) | "standard" (0) | "loose" (+0.15 mm)
         fit_tolerance_mm=0.00,
         mesh_quality="standard",                      # "fast" | "standard" | "ultra"
         auto_orient_slicer=False,                     # Rotate exported ZIP STLs top-brow-down onto Z=0 bed
         flat_print_face=False,                        # Add flat top-brow landing face for stable bed-down printing
         # Magnets
-        magnet_preset="5x2" if is_spacer else "5x3",
-        magnet_d=5.30,
-        magnet_depth=2.20 if is_spacer else 3.20,
+        magnet_preset=def_mp,
+        magnet_d=def_md,
+        magnet_depth=def_mdep,
         magnet_plug_recess=0.24,
         magnet_backing_min=1.40,
-        rear_magnet_preset="5x2",
-        rear_magnet_d=5.30,
-        rear_magnet_depth=2.20,
+        rear_magnet_preset=prof["default_spacer_magnet_preset"],
+        rear_magnet_d=MAGNET_PRESETS[prof["default_spacer_magnet_preset"]]["magnet_d"],
+        rear_magnet_depth=MAGNET_PRESETS[prof["default_spacer_magnet_preset"]]["magnet_depth"],
         # Spacer parameters (stock_spacer mode)
-        spacer_dz_mm=8.00,
+        spacer_dz_mm=float(prof["default_spacer_dz_mm"]),
         receiver_xy_clearance_mm=0.22,
-        # Peg configuration (2-piece modes)
+        # Peg / cushion attachment configuration (2-piece modes)
+        cushion_mount_type="pegs",  # "pegs" | "magnets"
+        cushion_magnet_preset=def_cmp,
+        cushion_magnet_d=def_cmd,
+        cushion_magnet_depth=def_cmdep,
         peg_mode="velcro_pegless" if is_1piece else "pegged",  # "pegged" | "velcro_pegless"
         peg_preset="std",   # "std" | "fdm_strong" | "heavy" | "custom"
         peg_count=12,
@@ -131,11 +149,11 @@ def default_config(mode: str = "custom_face") -> dict:
         peg_min_cush_wall=1.55,
         # Fit & comfort parameters (custom_face / custom_1piece_tpu / stock_2piece)
         ipd_mm=64.0,
-        eye_relief_mm=16.5,
+        eye_relief_mm=float(prof["default_eye_relief_mm"]),
         base_pitch_deg=0.0,       # Auto-solved anatomical sweet-spot pitch (0 = phone-tilt-invariant neutral)
         face_pitch_deg=0.0,       # User fine-tune offset around sweet spot (-12..+12 deg)
         shift_xyz=[0.0, 0.0, 0.0],
-        cushion_target_mm=8.50,
+        cushion_target_mm=float(prof["default_cushion_target_mm"]),
         cushion_min_mm=4.50,
         carrier_min_mm=3.20 if (mode in ("custom_face", "custom_1piece_tpu")) else 5.80,
         carrier_brow_min_mm=8.50,
@@ -150,6 +168,7 @@ def default_config(mode: str = "custom_face") -> dict:
         hairline_guard=True,      # Suppress bangs / hairline outlier spikes along top brow rim
         enable_nose_flaps=False,  # Integrated flexible TPU nose light-blocker flaps (1-Piece TPU)
         nose_blocker_type="stock",# "stock" (NG__02, full reach) | "extended" (NG__01, rear seal)
+        open_nose_cutout=bool(prof.get("default_open_nose_cutout", hid in ("quest1", "quest2", "quest3", "quest3s"))),
         contact_window_mm=12.0,
         skin_smooth_mm=2.8,
         skin_smooth_w=1.3,
@@ -159,6 +178,15 @@ def default_config(mode: str = "custom_face") -> dict:
         build_mold=True if (not is_spacer and not is_1piece) else False,
         build_fit_check_ring=True if mode == "custom_face" else False,
         build_extra_spacer=False,
+        # Optional Bigscreen Beyond 1 custom internal IPD replacement plates
+        build_ipd_plates=True if mode == "bsb1_ipd_plates" else False,
+        ipd_plate_mode="symmetric",        # "symmetric" | "monocular"
+        ipd_plate_target_ipd_mm=64.0,
+        ipd_plate_od_mm=32.0,              # Right eye (OD) monocular PD (mm)
+        ipd_plate_os_mm=32.0,              # Left eye (OS) monocular PD (mm)
+        ipd_plate_bsb_offset_mm=0.0,       # Optional BSB 1 optical offset (0.0, -1.0, -1.5, -2.0 mm)
+        ipd_plate_print_preset="fdm_fine", # "fdm_fine" | "sla_mjf"
+        ipd_plate_emboss_labels=True,
         mjf_hollow_wall_mm=2.00,
         # Adaptive radial sweep
         phi_start=-56.69,
@@ -178,13 +206,17 @@ def default_config(mode: str = "custom_face") -> dict:
 def normalize_config(raw: dict | None) -> dict:
     """Merge user config dict into mode-appropriate defaults and resolve presets."""
     mode = (raw or {}).get("mode", "custom_face")
-    if mode not in ("custom_face", "custom_1piece_tpu", "stock_spacer", "stock_2piece"):
+    headset = normalize_headset_id((raw or {}).get("headset", "steam_frame"))
+    if mode not in ("custom_face", "custom_1piece_tpu", "stock_spacer", "stock_2piece", "bsb1_ipd_plates"):
         raise ValueError(f"Unsupported mode: {mode}")
-    cfg = default_config(mode)
+    if mode == "bsb1_ipd_plates":
+        headset = "bsb1"
+    cfg = default_config(mode, headset=headset)
     if raw:
         for k, v in raw.items():
             if v is not None:
                 cfg[k] = copy.deepcopy(v)
+    cfg["headset"] = headset
 
     # Apply magnet preset unless custom
     mp = cfg.get("magnet_preset", "custom")
@@ -198,6 +230,17 @@ def normalize_config(raw: dict | None) -> dict:
         cfg["rear_magnet_d"] = MAGNET_PRESETS[rmp]["magnet_d"]
     if rmp in MAGNET_PRESETS and (raw is None or "rear_magnet_depth" not in raw):
         cfg["rear_magnet_depth"] = MAGNET_PRESETS[rmp]["magnet_depth"]
+
+    # Resolve 2-piece cushion attachment mode ("pegs" | "magnets") & magnet preset
+    cmt = str(cfg.get("cushion_mount_type", "pegs")).lower()
+    cfg["cushion_mount_type"] = "magnets" if cmt == "magnets" else "pegs"
+    cmp = cfg.get("cushion_magnet_preset", "custom")
+    if cmp in MAGNET_PRESETS and (raw is None or "cushion_magnet_d" not in raw):
+        cfg["cushion_magnet_d"] = MAGNET_PRESETS[cmp]["magnet_d"]
+    if cmp in MAGNET_PRESETS and (raw is None or "cushion_magnet_depth" not in raw):
+        cfg["cushion_magnet_depth"] = MAGNET_PRESETS[cmp]["magnet_depth"]
+    cfg["cushion_magnet_d"] = float(np.clip(float(cfg.get("cushion_magnet_d", 5.30)), 2.20, 8.50))
+    cfg["cushion_magnet_depth"] = float(np.clip(float(cfg.get("cushion_magnet_depth", 2.20)), 0.80, 5.00))
 
     # Resolve printer fit tolerance preset
     ft = str(cfg.get("fit_tolerance", "standard")).lower()
@@ -240,7 +283,8 @@ def normalize_config(raw: dict | None) -> dict:
     cfg["peg_head_len"] = float(np.clip(float(cfg["peg_head_len"]), 1.80, 3.50))
     cfg["peg_socket_neck_d"] = float(max(float(cfg["peg_socket_neck_d"]), cfg["peg_neck_d"] - 0.25))
     cfg["peg_socket_head_d"] = float(max(float(cfg["peg_socket_head_d"]), cfg["peg_head_d"]))
-    cfg["spacer_dz_mm"] = float(np.clip(float(cfg["spacer_dz_mm"]), 5.0, 18.0))
+    sp_min = float(get_headset_profile(headset).get("spacer_min_mm", 2.0))
+    cfg["spacer_dz_mm"] = float(np.clip(float(cfg["spacer_dz_mm"]), sp_min, 10.0))
     cfg["peg_count"] = int(np.clip(int(cfg["peg_count"]) // 2 * 2, 6, 14))
     cfg["ipd_mm"] = float(np.clip(float(cfg["ipd_mm"]), 56.0, 74.0))
     cfg["eye_relief_mm"] = float(np.clip(float(cfg["eye_relief_mm"]), 5.0, 28.0))
@@ -251,6 +295,10 @@ def normalize_config(raw: dict | None) -> dict:
     cfg["temple_squeeze_mm"] = float(np.clip(float(cfg["temple_squeeze_mm"]), -1.0, 4.0))
     cfg["flare_in_mm"] = float(np.clip(float(cfg["flare_in_mm"]), 0.0, 3.0))
     cfg["flare_out_mm"] = float(np.clip(float(cfg["flare_out_mm"]), 0.0, 4.5))
+    if raw and raw.get("carrier_temple_flare_mm") is not None:
+        cfg["carrier_temple_flare_mm"] = float(np.clip(float(raw["carrier_temple_flare_mm"]), 0.0, 16.0))
+    if raw and raw.get("carrier_brow_flare_mm") is not None:
+        cfg["carrier_brow_flare_mm"] = float(np.clip(float(raw["carrier_brow_flare_mm"]), 0.0, 10.0))
     cfg["edge_round_mm"] = float(np.clip(float(cfg["edge_round_mm"]), 1.0, 4.5))
     cfg["surface_smoothness"] = float(np.clip(float(cfg.get("surface_smoothness", 0.60)), 0.0, 1.0))
     cfg["symmetry_blend"] = float(np.clip(float(cfg.get("symmetry_blend", 0.0)), 0.0, 1.0))
@@ -258,6 +306,35 @@ def normalize_config(raw: dict | None) -> dict:
     cfg["enable_nose_flaps"] = bool(cfg.get("enable_nose_flaps", False))
     nb = str(cfg.get("nose_blocker_type", "stock")).lower().strip()
     cfg["nose_blocker_type"] = "extended" if nb == "extended" else "stock"
+    default_open_nose = bool(
+        get_headset_profile(headset).get(
+            "default_open_nose_cutout",
+            headset in ("quest1", "quest2", "quest3", "quest3s"),
+        )
+    )
+    raw_open_nose = (raw or {}).get("open_nose_cutout", None)
+    if isinstance(raw_open_nose, str):
+        s_on = raw_open_nose.strip().lower()
+        if s_on in ("auto", "default", ""):
+            cfg["open_nose_cutout"] = default_open_nose
+        else:
+            cfg["open_nose_cutout"] = s_on in ("1", "true", "yes", "on", "open")
+    elif raw_open_nose is None:
+        cfg["open_nose_cutout"] = default_open_nose
+    else:
+        cfg["open_nose_cutout"] = bool(raw_open_nose)
+
+    # Normalize Bigscreen Beyond 1 custom IPD plate options (strictly bsb1 only)
+    cfg["build_ipd_plates"] = (headset == "bsb1") and (mode == "bsb1_ipd_plates" or bool(cfg.get("build_ipd_plates", False)))
+    ipm = str(cfg.get("ipd_plate_mode", "symmetric")).lower().strip()
+    cfg["ipd_plate_mode"] = "monocular" if ipm == "monocular" else "symmetric"
+    cfg["ipd_plate_target_ipd_mm"] = float(np.clip(float(cfg.get("ipd_plate_target_ipd_mm", cfg.get("ipd_mm", 64.0))), 50.0, 76.0))
+    cfg["ipd_plate_od_mm"] = float(np.clip(float(cfg.get("ipd_plate_od_mm", 0.5 * cfg["ipd_plate_target_ipd_mm"])), 24.0, 38.0))
+    cfg["ipd_plate_os_mm"] = float(np.clip(float(cfg.get("ipd_plate_os_mm", 0.5 * cfg["ipd_plate_target_ipd_mm"])), 24.0, 38.0))
+    cfg["ipd_plate_bsb_offset_mm"] = float(np.clip(float(cfg.get("ipd_plate_bsb_offset_mm", 0.0)), -3.0, 2.0))
+    ipp = str(cfg.get("ipd_plate_print_preset", "fdm_fine")).lower().strip()
+    cfg["ipd_plate_print_preset"] = "sla_mjf" if ipp == "sla_mjf" else "fdm_fine"
+    cfg["ipd_plate_emboss_labels"] = bool(cfg.get("ipd_plate_emboss_labels", True))
     return cfg
 
 
@@ -1534,12 +1611,18 @@ def build_two_part_mold(st: dict, cus_sil_m: mf.Manifold, cus_sil_tm: trimesh.Tr
     for p in peg_info:
         pos = np.asarray(p["pos"], float)
         nrm = np.asarray(p["normal"], float)
-        sprof = peg_profile(
-            p["socket_neck_d"] / 2.0, p["neck_len"],
-            p["socket_head_d"] / 2.0, p["head_len"] + 0.25,
-            tip_chamfer=p["tip_chamfer"], embed=1.5,
-        )
-        sock_plugs.append(orient(revolve_profile(sprof), pos - nrm * 0.05, nrm))
+        if p.get("attach_kind") == "magnet":
+            mr = 0.5 * float(p["magnet_d"])
+            mdep = float(p["magnet_depth"])
+            pin_m = mf.Manifold.cylinder(mdep + 2.0, mr, mr, 36).translate([0.0, 0.0, -2.0])
+            sock_plugs.append(orient(pin_m, pos, nrm))
+        else:
+            sprof = peg_profile(
+                p["socket_neck_d"] / 2.0, p["neck_len"],
+                p["socket_head_d"] / 2.0, p["head_len"] + 0.25,
+                tip_chamfer=p["tip_chamfer"], embed=1.5,
+            )
+            sock_plugs.append(orient(revolve_profile(sprof), pos - nrm * 0.05, nrm))
 
     cus_filled_A = mf.Manifold.batch_boolean([cus_sil_m] + sock_plugs, mf.OpType.Add) if sock_plugs else cus_sil_m
     half_A = max((half_A_raw - cus_filled_A).decompose(), key=lambda c: c.volume())
@@ -2302,10 +2385,14 @@ def _compute_custom_top_surface(cfg: dict, st: dict, ut: np.ndarray, wt: np.ndar
 
     # Smooth upper envelope over SG08's back face so SG08's brow locking-tab & S-clip relief
     # (which has a 5.7 mm step across the brow!) can NEVER emboss/telegraph onto the face side!
+    # 1-piece TPU has no separate carrier/cushion split, so skip the extra 2.4 mm padding.
+    is_1piece = str(cfg.get("mode", "")).lower() == "custom_1piece_tpu"
+    tab_pad = 0.8 if is_1piece else 3.2
+    tab_floor_min = 0.4 if is_1piece else 2.8
     win_u = max(7, int(round(nt * 0.25)) | 1)
     bt_peak = ndimage.maximum_filter(bt, size=(1, win_u), mode="nearest")
     bt_env = smooth_nonuniform_2d(phis_deg, bt_peak, 3.0, max(4.0 * scale_w, 1.5))
-    min_floor = np.maximum(bt, bt_env) + float(cfg["carrier_hard_min_mm"]) + 3.2
+    min_floor = np.maximum(bt, bt_env) + float(cfg["carrier_hard_min_mm"]) + tab_pad
     floor_hit = top_abs < (min_floor + 1.0)
     top_abs = np.maximum(top_abs, min_floor)
     if floor_hit.any():
@@ -2314,7 +2401,7 @@ def _compute_custom_top_surface(cfg: dict, st: dict, ut: np.ndarray, wt: np.ndar
         clamp_w = np.clip(clamp_w * 1.4, 0.0, 1.0)
         top_abs = np.maximum(
             (1.0 - clamp_w) * top_abs + clamp_w * top_sm,
-            bt + float(cfg["carrier_hard_min_mm"]) + 2.8,
+            bt + float(cfg["carrier_hard_min_mm"]) + tab_floor_min,
         )
     return top_abs
 
@@ -2868,12 +2955,16 @@ def _build_two_piece(cfg: dict, out_dir: Path, sg8: trimesh.Trimesh, sg7: trimes
 
     carrier_base = fill_voids(mf.Manifold.batch_boolean([sgm, rim] + plugs, mf.OpType.Add))
 
-    # Optional mushroom pegs (pegged vs velcro_pegless)
-    pegs, sockets_sil, sockets_tpu, peg_info = [], [], [], []
+    # Optional mushroom pegs or coaxial magnet pockets (pegged vs velcro_pegless)
+    pegs, carrier_mag_pockets, sockets_sil, sockets_tpu, peg_info = [], [], [], [], []
     mag_centers = np.array([m["center"] for m in mags.values()])
     if cfg["peg_mode"] == "pegged":
+        use_cush_mags = str(cfg.get("cushion_mount_type", "pegs")) == "magnets"
         if progress_cb:
-            progress_cb(f"Placing {cfg['peg_count']} mirror-symmetric blind mushroom pegs...", 56)
+            if use_cush_mags:
+                progress_cb(f"Placing {cfg['peg_count']} mirror-symmetric carrier/cushion magnet pockets...", 56)
+            else:
+                progress_cb(f"Placing {cfg['peg_count']} mirror-symmetric blind mushroom pegs...", 56)
         j_mid = nw // 2
         wt_mid = 0.5 * (w0s + w1s)
         P_mid = np.array([pt3(st, i, wt_mid[i], split_abs[i, j_mid]) for i in range(S)])
@@ -2884,87 +2975,173 @@ def _build_two_piece(cfg: dict, out_dir: Path, sg8: trimesh.Trimesh, sg7: trimes
         half_step = (s_center - margin) / max(n_pairs - 0.5, 1.0)
         pair_targets = np.linspace(margin, s_center - 0.5 * half_step, n_pairs)
 
-        def eval_peg_site(i, nd, nl, hd, hl, snd, shd, mcw):
-            pos = P_mid[i]
-            if float(np.min(np.linalg.norm(mag_centers - pos[None, :], axis=1))) < cfg["peg_min_mag_dist"]:
-                return None
-            if peg_info and min(np.linalg.norm(np.array(p["pos"]) - pos) for p in peg_info) < 11.0:
-                return None
-            if float(split_h[i, j_mid]) < 1.9:
-                return None
-            wl = ws_grid[i]
-            j0, j1 = max(j_mid - 4, 0), min(j_mid + 4, nw - 1)
-            pa = pt3(st, i, np.array([wl[j0], wl[j1]]), np.array([split_abs[i, j0], split_abs[i, j1]]))
-            pb0, pb1 = P_mid[max(i - 2, 0)], P_mid[min(i + 2, S - 1)]
-            nrm = np.cross(pa[1] - pa[0], pb1 - pb0)
-            nrm /= max(np.linalg.norm(nrm), 1e-6)
-            dir3 = lift(float(st["phi"][i]), st["d"][i][None])[0] - lift(float(st["phi"][i]), np.zeros((1, 2)))[0]
-            if float(nrm @ dir3) < 0:
-                nrm = -nrm
-            prof = peg_profile(nd / 2.0, nl, hd / 2.0, hl, tip_chamfer=cfg["peg_tip_chamfer"], embed=0.9)
-            sprof = peg_profile(snd / 2.0, nl, shd / 2.0, hl + 0.25, tip_chamfer=cfg["peg_tip_chamfer"], embed=1.0)
-            sprof_tpu = peg_profile(
-                (nd + eff_tpu_neck_c) / 2.0, nl,
-                (hd + eff_tpu_head_c) / 2.0, hl + 0.30,
-                tip_chamfer=cfg["peg_tip_chamfer"], embed=1.0,
-            )
-            sock = orient(revolve_profile(sprof), pos - nrm * 0.02, nrm)
-            sock_tpu = orient(revolve_profile(sprof_tpu), pos - nrm * 0.02, nrm)
-            htop = nl + hl + 0.30
-            rr = (hd + eff_tpu_head_c) / 2.0 + mcw
-            guard = orient(revolve_profile([(0, 1.0), (rr, 1.0), (rr, htop + mcw), (0, htop + mcw)]), pos, nrm)
-            if (guard - cushion_raw).volume() > 0.25:
-                return None
-            if (cushion_raw - sock).genus() != 0 or (cushion_raw - sock_tpu).genus() != 0:
-                return None
-            peg = orient(revolve_profile(prof), pos, nrm)
-            return (i, pos, nrm, peg, sock, sock_tpu)
+        if use_cush_mags:
+            cush_mag_d = float(np.clip(float(cfg.get("cushion_magnet_d", 5.30)) + float(cfg.get("fit_tolerance_mm", 0.0)), 2.20, 8.50))
+            cush_mag_depth = float(np.clip(float(cfg.get("cushion_magnet_depth", 2.20)), 0.80, 5.00))
+            cush_mag_r = 0.5 * cush_mag_d
+            min_mag_sep = max(float(cfg["peg_min_mag_dist"]), cush_mag_r + 4.0)
 
-        specs_to_try = [
-            (cfg["peg_preset"], cfg["peg_neck_d"], cfg["peg_neck_len"], cfg["peg_head_d"], cfg["peg_head_len"],
-             cfg["peg_socket_neck_d"], cfg["peg_socket_head_d"], cfg["peg_min_cush_wall"]),
-            ("std_min", 3.20, 1.60, 4.60, 1.80, 3.00, 4.60, max(cfg["peg_min_cush_wall"] - 0.25, 1.25)),
-        ]
-        for tgt in pair_targets:
-            placed = False
-            for spec_name, nd, nl, hd, hl, snd, shd, mcw in specs_to_try:
-                if placed:
-                    break
-                for off in sorted(np.arange(-20.0, 20.1, 0.6), key=abs):
-                    sa = float(np.clip(tgt + off, 4.5, s_center - 8.0))
-                    iL = min(max(int(np.searchsorted(s_arc, sa)), 2), S - 3)
-                    if float(phis_deg[iL]) >= 83.0:
-                        continue
-                    iR = S - 1 - iL
-                    if np.linalg.norm(P_mid[iL] - P_mid[iR]) < 15.0:
-                        continue
-                    resL = eval_peg_site(iL, nd, nl, hd, hl, snd, shd, mcw)
-                    if resL is None:
-                        continue
-                    resR = eval_peg_site(iR, nd, nl, hd, hl, snd, shd, mcw)
-                    if resR is None:
-                        continue
-                    for res in (resL, resR):
-                        idx_s, pos, nrm, peg, sock, sock_tpu = res
-                        pegs.append(peg); sockets_sil.append(sock); sockets_tpu.append(sock_tpu)
-                        peg_info.append(dict(
-                            kind=spec_name, phi_deg=round(float(phis_deg[idx_s]), 2),
-                            pos=np.round(pos, 3).tolist(), normal=np.round(nrm, 4).tolist(),
-                            neck_d=float(nd), neck_len=float(nl), head_d=float(hd), head_len=float(hl),
-                            tip_chamfer=float(cfg["peg_tip_chamfer"]),
-                            socket_neck_d=float(snd), socket_head_d=float(shd),
-                            cushion_thk_mm=round(float(cushion_thk[idx_s, j_mid]), 2),
-                            min_mag_dist_mm=round(float(np.min(np.linalg.norm(mag_centers - pos[None, :], axis=1))), 2),
-                        ))
-                    placed = True
-                    break
+            def eval_mag_site(i, mcw):
+                pos = P_mid[i]
+                if float(np.min(np.linalg.norm(mag_centers - pos[None, :], axis=1))) < min_mag_sep:
+                    return None
+                if peg_info and min(np.linalg.norm(np.array(p["pos"]) - pos) for p in peg_info) < max(11.0, cush_mag_d + 4.5):
+                    return None
+                car_h = float(split_h[i, j_mid])
+                if car_h < 1.8:
+                    return None
+                d_car = min(cush_mag_depth, max(0.8, car_h - 1.0))
+                cush_h = float(cushion_thk[i, j_mid])
+                if cush_h < (1.2 + mcw):
+                    return None
+                d_cush = min(cush_mag_depth, max(0.8, cush_h - mcw))
+                wl = ws_grid[i]
+                j0, j1 = max(j_mid - 4, 0), min(j_mid + 4, nw - 1)
+                pa = pt3(st, i, np.array([wl[j0], wl[j1]]), np.array([split_abs[i, j0], split_abs[i, j1]]))
+                pb0, pb1 = P_mid[max(i - 2, 0)], P_mid[min(i + 2, S - 1)]
+                nrm = np.cross(pa[1] - pa[0], pb1 - pb0)
+                nrm /= max(np.linalg.norm(nrm), 1e-6)
+                dir3 = lift(float(st["phi"][i]), st["d"][i][None])[0] - lift(float(st["phi"][i]), np.zeros((1, 2)))[0]
+                if float(nrm @ dir3) < 0:
+                    nrm = -nrm
+                r_tpu = cush_mag_r + 0.10
+                sock = orient(mf.Manifold.cylinder(d_cush + 0.60, cush_mag_r, cush_mag_r, 32).translate([0.0, 0.0, -0.60]), pos, nrm)
+                sock_tpu = orient(mf.Manifold.cylinder(d_cush + 0.60, r_tpu, r_tpu, 32).translate([0.0, 0.0, -0.60]), pos, nrm)
+                rr = r_tpu + mcw
+                guard = orient(revolve_profile([(0, 0.8), (rr, 0.8), (rr, d_cush + mcw), (0, d_cush + mcw)]), pos, nrm)
+                if (guard - cushion_raw).volume() > 0.25:
+                    return None
+                if (cushion_raw - sock).genus() != 0 or (cushion_raw - sock_tpu).genus() != 0:
+                    return None
+                car_pock = orient(mf.Manifold.cylinder(d_car + 0.60, cush_mag_r, cush_mag_r, 32).translate([0.0, 0.0, -d_car]), pos, nrm)
+                return (i, pos, nrm, car_pock, sock, sock_tpu, d_car, d_cush)
 
-        if peg_info:
-            order = np.argsort([p["phi_deg"] for p in peg_info])
-            pegs = [pegs[k_] for k_ in order]
-            sockets_sil = [sockets_sil[k_] for k_ in order]
-            sockets_tpu = [sockets_tpu[k_] for k_ in order]
-            peg_info = [peg_info[k_] for k_ in order]
+            for tgt in pair_targets:
+                placed = False
+                for mcw in (cfg["peg_min_cush_wall"], max(cfg["peg_min_cush_wall"] - 0.30, 1.15)):
+                    if placed:
+                        break
+                    for off in sorted(np.arange(-20.0, 20.1, 0.6), key=abs):
+                        sa = float(np.clip(tgt + off, 4.5, s_center - 8.0))
+                        iL = min(max(int(np.searchsorted(s_arc, sa)), 2), S - 3)
+                        if float(phis_deg[iL]) >= 83.0:
+                            continue
+                        iR = S - 1 - iL
+                        if np.linalg.norm(P_mid[iL] - P_mid[iR]) < 15.0:
+                            continue
+                        resL = eval_mag_site(iL, mcw)
+                        if resL is None:
+                            continue
+                        resR = eval_mag_site(iR, mcw)
+                        if resR is None:
+                            continue
+                        for res in (resL, resR):
+                            idx_s, pos, nrm, car_pock, sock, sock_tpu, d_car, d_cush = res
+                            carrier_mag_pockets.append(car_pock)
+                            sockets_sil.append(sock)
+                            sockets_tpu.append(sock_tpu)
+                            peg_info.append(dict(
+                                attach_kind="magnet",
+                                kind=f"magnet_{cfg.get('cushion_magnet_preset', 'custom')}",
+                                phi_deg=round(float(phis_deg[idx_s]), 2),
+                                pos=np.round(pos, 3).tolist(), normal=np.round(nrm, 4).tolist(),
+                                magnet_d=round(float(cush_mag_d), 3),
+                                magnet_depth=round(float(d_cush), 3),
+                                carrier_magnet_depth=round(float(d_car), 3),
+                                cushion_thk_mm=round(float(cushion_thk[idx_s, j_mid]), 2),
+                                min_mag_dist_mm=round(float(np.min(np.linalg.norm(mag_centers - pos[None, :], axis=1))), 2),
+                            ))
+                        placed = True
+                        break
+
+            if peg_info:
+                order = np.argsort([p["phi_deg"] for p in peg_info])
+                carrier_mag_pockets = [carrier_mag_pockets[k_] for k_ in order]
+                sockets_sil = [sockets_sil[k_] for k_ in order]
+                sockets_tpu = [sockets_tpu[k_] for k_ in order]
+                peg_info = [peg_info[k_] for k_ in order]
+        else:
+            def eval_peg_site(i, nd, nl, hd, hl, snd, shd, mcw):
+                pos = P_mid[i]
+                if float(np.min(np.linalg.norm(mag_centers - pos[None, :], axis=1))) < cfg["peg_min_mag_dist"]:
+                    return None
+                if peg_info and min(np.linalg.norm(np.array(p["pos"]) - pos) for p in peg_info) < 11.0:
+                    return None
+                if float(split_h[i, j_mid]) < 1.9:
+                    return None
+                wl = ws_grid[i]
+                j0, j1 = max(j_mid - 4, 0), min(j_mid + 4, nw - 1)
+                pa = pt3(st, i, np.array([wl[j0], wl[j1]]), np.array([split_abs[i, j0], split_abs[i, j1]]))
+                pb0, pb1 = P_mid[max(i - 2, 0)], P_mid[min(i + 2, S - 1)]
+                nrm = np.cross(pa[1] - pa[0], pb1 - pb0)
+                nrm /= max(np.linalg.norm(nrm), 1e-6)
+                dir3 = lift(float(st["phi"][i]), st["d"][i][None])[0] - lift(float(st["phi"][i]), np.zeros((1, 2)))[0]
+                if float(nrm @ dir3) < 0:
+                    nrm = -nrm
+                prof = peg_profile(nd / 2.0, nl, hd / 2.0, hl, tip_chamfer=cfg["peg_tip_chamfer"], embed=0.9)
+                sprof = peg_profile(snd / 2.0, nl, shd / 2.0, hl + 0.25, tip_chamfer=cfg["peg_tip_chamfer"], embed=1.0)
+                sprof_tpu = peg_profile(
+                    (nd + eff_tpu_neck_c) / 2.0, nl,
+                    (hd + eff_tpu_head_c) / 2.0, hl + 0.30,
+                    tip_chamfer=cfg["peg_tip_chamfer"], embed=1.0,
+                )
+                sock = orient(revolve_profile(sprof), pos - nrm * 0.02, nrm)
+                sock_tpu = orient(revolve_profile(sprof_tpu), pos - nrm * 0.02, nrm)
+                htop = nl + hl + 0.30
+                rr = (hd + eff_tpu_head_c) / 2.0 + mcw
+                guard = orient(revolve_profile([(0, 1.0), (rr, 1.0), (rr, htop + mcw), (0, htop + mcw)]), pos, nrm)
+                if (guard - cushion_raw).volume() > 0.25:
+                    return None
+                if (cushion_raw - sock).genus() != 0 or (cushion_raw - sock_tpu).genus() != 0:
+                    return None
+                peg = orient(revolve_profile(prof), pos, nrm)
+                return (i, pos, nrm, peg, sock, sock_tpu)
+
+            specs_to_try = [
+                (cfg["peg_preset"], cfg["peg_neck_d"], cfg["peg_neck_len"], cfg["peg_head_d"], cfg["peg_head_len"],
+                 cfg["peg_socket_neck_d"], cfg["peg_socket_head_d"], cfg["peg_min_cush_wall"]),
+                ("std_min", 3.20, 1.60, 4.60, 1.80, 3.00, 4.60, max(cfg["peg_min_cush_wall"] - 0.25, 1.25)),
+            ]
+            for tgt in pair_targets:
+                placed = False
+                for spec_name, nd, nl, hd, hl, snd, shd, mcw in specs_to_try:
+                    if placed:
+                        break
+                    for off in sorted(np.arange(-20.0, 20.1, 0.6), key=abs):
+                        sa = float(np.clip(tgt + off, 4.5, s_center - 8.0))
+                        iL = min(max(int(np.searchsorted(s_arc, sa)), 2), S - 3)
+                        if float(phis_deg[iL]) >= 83.0:
+                            continue
+                        iR = S - 1 - iL
+                        if np.linalg.norm(P_mid[iL] - P_mid[iR]) < 15.0:
+                            continue
+                        resL = eval_peg_site(iL, nd, nl, hd, hl, snd, shd, mcw)
+                        if resL is None:
+                            continue
+                        resR = eval_peg_site(iR, nd, nl, hd, hl, snd, shd, mcw)
+                        if resR is None:
+                            continue
+                        for res in (resL, resR):
+                            idx_s, pos, nrm, peg, sock, sock_tpu = res
+                            pegs.append(peg); sockets_sil.append(sock); sockets_tpu.append(sock_tpu)
+                            peg_info.append(dict(
+                                kind=spec_name, phi_deg=round(float(phis_deg[idx_s]), 2),
+                                pos=np.round(pos, 3).tolist(), normal=np.round(nrm, 4).tolist(),
+                                neck_d=float(nd), neck_len=float(nl), head_d=float(hd), head_len=float(hl),
+                                tip_chamfer=float(cfg["peg_tip_chamfer"]),
+                                socket_neck_d=float(snd), socket_head_d=float(shd),
+                                cushion_thk_mm=round(float(cushion_thk[idx_s, j_mid]), 2),
+                                min_mag_dist_mm=round(float(np.min(np.linalg.norm(mag_centers - pos[None, :], axis=1))), 2),
+                            ))
+                        placed = True
+                        break
+
+            if peg_info:
+                order = np.argsort([p["phi_deg"] for p in peg_info])
+                pegs = [pegs[k_] for k_ in order]
+                sockets_sil = [sockets_sil[k_] for k_ in order]
+                sockets_tpu = [sockets_tpu[k_] for k_ in order]
+                peg_info = [peg_info[k_] for k_ in order]
 
     # Export cushions (silicone & foaming TPU)
     parts_out = {}
@@ -3005,7 +3182,7 @@ def _build_two_piece(cfg: dict, out_dir: Path, sg8: trimesh.Trimesh, sg7: trimes
 
     # Assemble carrier additions & cuts
     adds = [carrier_base] + pegs
-    cuts = [pockets_u]
+    cuts = [pockets_u] + carrier_mag_pockets
     if amvr_cut_2p is not None:
         cuts.append(amvr_cut_2p)
 
@@ -3116,6 +3293,12 @@ def build_fast_cushion_preview_stl(
     """
     t0 = time.perf_counter()
     cfg = normalize_config(config)
+    prof = get_headset_profile(cfg.get("headset"))
+    if prof.get("coming_soon"):
+        raise ValueError(f"{prof['name']} generation is coming soon and not yet enabled.")
+    if is_conformal_headset(cfg.get("headset")):
+        from .conformal_engine import build_fast_conformal_preview_stl
+        return build_fast_conformal_preview_stl(cfg, face_mesh_path, transform_4x4=transform_4x4)
     prev_cfg = copy.deepcopy(cfg)
     prev_cfg["phi_step_body"] = 0.85
     prev_cfg["phi_step_tip"] = 0.35
@@ -3233,8 +3416,20 @@ def generate_interface(config: dict, out_dir: str | Path,
                        progress_cb: Callable[[str, int], None] | None = None) -> dict:
     """Run the unified parametric CAD engine and write all generated STLs + build_manifest.json."""
     cfg = normalize_config(config)
+    prof = get_headset_profile(cfg.get("headset"))
+    if prof.get("coming_soon"):
+        raise ValueError(f"{prof['name']} generation is coming soon and not yet enabled.")
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+
+    if is_conformal_headset(cfg.get("headset")):
+        from .conformal_engine import generate_conformal_interface
+        return generate_conformal_interface(
+            cfg,
+            out,
+            placed_face_mesh=Path(placed_face_mesh) if placed_face_mesh else None,
+            progress_cb=progress_cb,
+        )
 
     if progress_cb:
         progress_cb("Loading Valve Steam Frame reference geometry...", 5)
@@ -3244,7 +3439,21 @@ def generate_interface(config: dict, out_dir: str | Path,
     if cfg["mode"] == "stock_spacer":
         res = _build_stock_spacer(cfg, out, sg8, sg7, mags, progress_cb)
     else:
-        res = _build_two_piece(cfg, out, sg8, sg7, mags, Path(placed_face_mesh) if placed_face_mesh else None, vc["core"], progress_cb)
+        retopo_npz = vc["head_strap"].parent / "sg08_baseplate_retopo.npz"
+        use_v2_shared_rim = (
+            cfg["mode"] in ("custom_1piece_tpu", "custom_face")
+            and placed_face_mesh is not None
+            and retopo_npz.exists()
+            and not cfg.get("enable_nose_flaps", False)
+            and not (cfg.get("brow_text") or "").strip()
+        )
+        if use_v2_shared_rim:
+            from .steam_frame_v2 import build_steam_frame_shared_rim
+            res = build_steam_frame_shared_rim(
+                cfg, out, sg8, sg7, mags, Path(placed_face_mesh), vc["core"], retopo_npz, progress_cb
+            )
+        else:
+            res = _build_two_piece(cfg, out, sg8, sg7, mags, Path(placed_face_mesh) if placed_face_mesh else None, vc["core"], progress_cb)
         if cfg.get("build_extra_spacer", False):
             if progress_cb:
                 progress_cb(f"Building companion {float(cfg['spacer_dz_mm']):.1f} mm magnetic spacer...", 92)

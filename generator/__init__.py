@@ -1,4 +1,4 @@
-"""Steam Frame Interface Studio - Custom & Generic Facial Interface Generator."""
+"""VR FaceFit Suite - Custom 3D-Scanned VR Gaskets, Molds & Mods."""
 from __future__ import annotations
 
 from pathlib import Path

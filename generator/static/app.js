@@ -1,6 +1,6 @@
-import { CADViewer3D } from "./viewer3d.js";
+import { CADViewer3D } from "./viewer3d.js?v=20261224bo";
 import { StudioApiClient } from "./api_client.js";
-import { WebcamFaceScanner } from "./webcam_scanner.js";
+import { WebcamFaceScanner } from "./webcam_scanner.js?v=20261224bs";
 
 const $ = (id) => document.getElementById(id);
 const api = new StudioApiClient();
@@ -25,11 +25,528 @@ const MAX_SCAN_TOTAL_BYTES = MAX_SCAN_TOTAL_MB * 1024 * 1024;
 const ALLOWED_SCAN_EXTS = new Set(["ply", "obj", "stl", "glb", "gltf"]);
 
 const MAGNET_PRESETS = {
+  "3x1": { d: 3.25, depth: 1.20 },
+  "3x2": { d: 3.25, depth: 2.20 },
+  "4x2": { d: 4.25, depth: 2.20 },
   "5x2": { d: 5.30, depth: 2.20 },
   "5x3": { d: 5.30, depth: 3.20 },
   "6x2": { d: 6.30, depth: 2.20 },
   "7x2": { d: 7.30, depth: 2.25 },
 };
+
+// Boot-time headset profile defaults (hydrated directly from generator/headsets.py via /api/defaults once ready)
+const HEADSET_UI = {
+  steam_frame: {
+    id: "steam_frame",
+    name: "Valve Steam Frame",
+    shortName: "Steam Frame",
+    brand: "valve",
+    family: "valve",
+    zipPrefix: "Custom Frame",
+    comingSoon: false,
+    mountType: "magnetic",
+    mountRigidity: "tpu_or_rigid",
+    supportedModes: ["custom_1piece_tpu", "custom_face", "stock_spacer"],
+    defaultMode: "custom_1piece_tpu",
+    defaultEr: 12.5,
+    erMin: 6.0,
+    erMax: 25.0,
+    spacerMin: 6.0,
+    spacerDefault: 8.0,
+    defaultMag: "5x3",
+    defaultSpacerMag: "5x2",
+    defaultOpenNoseCutout: false,
+    nominalIpd: 70.86,
+    previewAsset: "valve/steam_frame_headset_preview.ply?v=3",
+    cadCredit: "Reference headset geometry derived from Valve's official public Steam Frame CAD STEP release.",
+    capabilities: {
+      amvr_clearance: true,
+      nose_flaps: true,
+      nose_blocker: true,
+      open_nose_cutout: false,
+      mjf_hollow: true,
+      custom_spacer: true,
+      bsb1_ipd_plates: false,
+      wide_forehead_carrier: false,
+    },
+    sceneLayers: [
+      { id: "ref_headset", asset: "valve/steam_frame_headset_preview.ply?v=3", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_lens_L", "ref_lens_R", "ref_ets_L", "ref_ets_R"], role: "headset" },
+      { id: "ref_nose_gasket", asset: "valve/head_strap/NG__02.stl", label: "Light Blocker", color: [0.145, 0.165, 0.212], swatch: "#a78bfa", alpha: 1.0, visible: true, role: "nose_blocker" },
+      { id: "ref_nose_gasket_ext", asset: "valve/head_strap/NG__01.stl", label: null, color: [0.145, 0.165, 0.212], alpha: 1.0, visible: false, role: "nose_blocker_ext" },
+      { id: "ref_lens_L", asset: "valve/core/ETS__05_preview.ply?v=2", label: null, color: [1.0, 1.0, 1.0], alpha: 1.0, visible: true, ipd_slide: "L", role: "lens" },
+      { id: "ref_lens_R", asset: "valve/core/ETS__06_preview.ply?v=2", label: null, color: [1.0, 1.0, 1.0], alpha: 1.0, visible: true, ipd_slide: "R", role: "lens" },
+      { id: "ref_ets_L", asset: "valve/core/ETS__01_preview.ply?v=1", label: null, color: [0.22, 0.25, 0.32], alpha: 1.0, visible: true, ipd_slide: "L", role: "lens_housing" },
+      { id: "ref_ets_R", asset: "valve/core/ETS__03_preview.ply?v=1", label: null, color: [0.22, 0.25, 0.32], alpha: 1.0, visible: true, ipd_slide: "R", role: "lens_housing" },
+    ],
+    magnetOptions: [
+      { value: "5x3", label: "Ø5×3 mm (standard)" },
+      { value: "5x2", label: "Ø5×2 mm (slim)" },
+      { value: "6x2", label: "Ø6×2 mm" },
+      { value: "7x2", label: "Ø7×2 mm (Valve OEM)" },
+      { value: "custom", label: "Custom Size..." },
+    ],
+  },
+  valve_index: {
+    id: "valve_index",
+    name: "Valve Index",
+    shortName: "Valve Index",
+    brand: "valve",
+    family: "valve",
+    zipPrefix: "Custom Valve Index",
+    comingSoon: true,
+    mountType: "magnetic",
+    mountRigidity: "rigid_preferred",
+    supportedModes: ["custom_1piece_tpu", "custom_face"],
+    defaultMode: "custom_1piece_tpu",
+    previewAsset: null,
+    cadCredit: "Valve Index support coming soon.",
+    defaultOpenNoseCutout: false,
+    capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
+    sceneLayers: [],
+    defaultEr: 15.0,
+    erMin: 8.0,
+    erMax: 24.0,
+    spacerMin: 6.0,
+    spacerDefault: 8.0,
+    defaultMag: "5x3",
+    defaultSpacerMag: "5x2",
+    nominalIpd: 64.0,
+    magnetOptions: [
+      { value: "5x3", label: "Ø5×3 mm (standard)" },
+      { value: "5x2", label: "Ø5×2 mm (slim)" },
+      { value: "custom", label: "Custom Size..." },
+    ],
+  },
+  bsb1: {
+    id: "bsb1",
+    name: "Bigscreen Beyond 1",
+    shortName: "Beyond 1",
+    brand: "bsb",
+    family: "bsb",
+    zipPrefix: "Custom Beyond 1",
+    comingSoon: false,
+    mountType: "magnetic",
+    mountRigidity: "tpu_or_rigid",
+    supportedModes: ["custom_1piece_tpu", "custom_face", "bsb1_ipd_plates"],
+    defaultMode: "custom_1piece_tpu",
+    defaultEr: 11.5,
+    erMin: 7.0,
+    erMax: 22.0,
+    spacerMin: 4.0,
+    spacerDefault: 6.0,
+    defaultMag: "3x2",
+    defaultSpacerMag: "3x2",
+    nominalIpd: 68.38,
+    previewAsset: "bsb/bsb_headset_preview.ply?v=1",
+    cadCredit: "Reference headset geometry & mating surfaces derived from Bigscreen VR Official CAD Data (CC BY 4.0).",
+    defaultOpenNoseCutout: false,
+    capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: true, wide_forehead_carrier: true },
+    sceneLayers: [
+      { id: "ref_headset", asset: "bsb/bsb_headset_preview.ply?v=1", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_visor", "ref_lens_L", "ref_lens_R"], role: "headset" },
+      { id: "ref_visor", asset: "bsb/bsb_visor_preview.ply?v=1", label: null, color: [0.07, 0.08, 0.10], alpha: 1.0, visible: true, outer_shell: true, role: "visor" },
+      { id: "ref_lens_L", asset: "bsb/bsb1_optic_L_preview.ply?v=1", label: null, color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "L", role: "lens" },
+      { id: "ref_lens_R", asset: "bsb/bsb1_optic_R_preview.ply?v=1", label: null, color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "R", role: "lens" },
+    ],
+    magnetOptions: [
+      { value: "3x2", label: "Ø3×2 mm (Bigscreen OEM)" },
+      { value: "3x1", label: "Ø3×1 mm (slim)" },
+      { value: "4x2", label: "Ø4×2 mm (strong)" },
+      { value: "custom", label: "Custom Size..." },
+    ],
+  },
+  bsb2: {
+    id: "bsb2",
+    name: "Bigscreen Beyond 2",
+    shortName: "Beyond 2",
+    brand: "bsb",
+    family: "bsb",
+    zipPrefix: "Custom Beyond 2",
+    comingSoon: false,
+    mountType: "magnetic",
+    mountRigidity: "tpu_or_rigid",
+    supportedModes: ["custom_1piece_tpu", "custom_face"],
+    defaultMode: "custom_1piece_tpu",
+    defaultEr: 12.0,
+    erMin: 7.5,
+    erMax: 22.0,
+    spacerMin: 4.0,
+    spacerDefault: 6.0,
+    defaultMag: "3x2",
+    defaultSpacerMag: "3x2",
+    nominalIpd: 67.96,
+    previewAsset: "bsb/bsb_headset_preview.ply?v=1",
+    cadCredit: "Reference headset geometry & mating surfaces derived from Bigscreen VR Official CAD Data (CC BY 4.0).",
+    defaultOpenNoseCutout: false,
+    capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
+    sceneLayers: [
+      { id: "ref_headset", asset: "bsb/bsb_headset_preview.ply?v=1", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_visor", "ref_lens_L", "ref_lens_R"], role: "headset" },
+      { id: "ref_visor", asset: "bsb/bsb_visor_preview.ply?v=1", label: null, color: [0.38, 0.40, 0.44], alpha: 0.76, visible: true, outer_shell: true, role: "visor" },
+      { id: "ref_lens_L", asset: "bsb/bsb2_optic_L_preview.ply?v=1", label: null, color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "L", role: "lens" },
+      { id: "ref_lens_R", asset: "bsb/bsb2_optic_R_preview.ply?v=1", label: null, color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "R", role: "lens" },
+    ],
+    magnetOptions: [
+      { value: "3x2", label: "Ø3×2 mm (Bigscreen OEM)" },
+      { value: "3x1", label: "Ø3×1 mm (slim)" },
+      { value: "4x2", label: "Ø4×2 mm (strong)" },
+      { value: "custom", label: "Custom Size..." },
+    ],
+  },
+  bsb2e: {
+    id: "bsb2e",
+    name: "Bigscreen Beyond 2e",
+    shortName: "Beyond 2e",
+    brand: "bsb",
+    family: "bsb",
+    zipPrefix: "Custom Beyond 2e",
+    comingSoon: false,
+    mountType: "magnetic",
+    mountRigidity: "tpu_or_rigid",
+    supportedModes: ["custom_1piece_tpu", "custom_face"],
+    defaultMode: "custom_1piece_tpu",
+    defaultEr: 12.5,
+    erMin: 8.0,
+    erMax: 22.0,
+    spacerMin: 4.0,
+    spacerDefault: 6.0,
+    defaultMag: "3x2",
+    defaultSpacerMag: "3x2",
+    nominalIpd: 67.96,
+    previewAsset: "bsb/bsb_headset_preview.ply?v=1",
+    cadCredit: "Reference headset geometry & mating surfaces derived from Bigscreen VR Official CAD Data (CC BY 4.0).",
+    defaultOpenNoseCutout: false,
+    capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
+    sceneLayers: [
+      { id: "ref_headset", asset: "bsb/bsb_headset_preview.ply?v=1", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_visor", "ref_lens_L", "ref_lens_R"], role: "headset" },
+      { id: "ref_visor", asset: "bsb/bsb_visor_preview.ply?v=1", label: null, color: [0.66, 0.16, 0.48], alpha: 0.78, visible: true, outer_shell: true, role: "visor" },
+      { id: "ref_lens_L", asset: "bsb/bsb2_optic_L_preview.ply?v=1", label: null, color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "L", role: "lens" },
+      { id: "ref_lens_R", asset: "bsb/bsb2_optic_R_preview.ply?v=1", label: null, color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "R", role: "lens" },
+      { id: "ref_et_L", asset: "bsb/bsb2e_et_L_preview.ply?v=1", label: "Eye-Trackers", color: [0.94, 0.27, 0.27], swatch: "#ef4444", alpha: 1.0, visible: true, ipd_slide: "L", linked_ids: ["ref_et_R"], role: "eye_tracker" },
+      { id: "ref_et_R", asset: "bsb/bsb2e_et_R_preview.ply?v=1", label: null, color: [0.94, 0.27, 0.27], alpha: 1.0, visible: true, ipd_slide: "R", role: "eye_tracker" },
+    ],
+    magnetOptions: [
+      { value: "3x2", label: "Ø3×2 mm (Bigscreen OEM)" },
+      { value: "3x1", label: "Ø3×1 mm (slim)" },
+      { value: "4x2", label: "Ø4×2 mm (strong)" },
+      { value: "custom", label: "Custom Size..." },
+    ],
+  },
+  quest1: {
+    id: "quest1",
+    name: "Oculus Quest 1",
+    shortName: "Quest 1",
+    brand: "meta",
+    family: "meta",
+    zipPrefix: "Custom Quest 1",
+    comingSoon: false,
+    experimental: true,
+    mountType: "clip",
+    mountRigidity: "rigid_only",
+    supportedModes: ["custom_face"],
+    defaultMode: "custom_face",
+    previewAsset: "quest1/quest1_clip_flange.stl?v=2",
+    cadCredit: "Oculus Quest 1 parametric clip flange B-Rep preview (dimensional reference: giraycep Faceplate_Curved.stl). Full interface generator coming soon.",
+    defaultOpenNoseCutout: true,
+    capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
+    sceneLayers: [
+      { id: "ref_clip_flange", asset: "quest1/quest1_clip_flange.stl?v=2", label: "Clip Flange", color: [0.0, 0.77, 0.63], swatch: "#00c5a0", alpha: 1.0, visible: true, linked_ids: [], role: "clip_flange" },
+    ],
+    defaultEr: 15.0,
+    erMin: 10.0,
+    erMax: 24.0,
+    spacerMin: 6.0,
+    spacerDefault: 8.0,
+    defaultMag: "5x3",
+    defaultSpacerMag: "5x2",
+    nominalIpd: 64.0,
+    magnetOptions: [],
+  },
+  quest2: {
+    id: "quest2",
+    name: "Meta Quest 2",
+    shortName: "Quest 2",
+    brand: "meta",
+    family: "meta",
+    zipPrefix: "Custom Quest 2",
+    comingSoon: false,
+    experimental: true,
+    mountType: "clip",
+    mountRigidity: "rigid_only",
+    supportedModes: ["custom_face"],
+    defaultMode: "custom_face",
+    previewAsset: "quest2/quest2_clip_flange.stl?v=2",
+    cadCredit: "Meta Quest 2 parametric NURBS B-Rep clip flange preview (dimensional reference: Przemoc Quest2_facial_interface.stl). Full interface generator coming soon.",
+    defaultOpenNoseCutout: true,
+    capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
+    sceneLayers: [
+      { id: "ref_clip_flange", asset: "quest2/quest2_clip_flange.stl?v=2", label: "Clip Flange", color: [0.0, 0.77, 0.63], swatch: "#00c5a0", alpha: 1.0, visible: true, linked_ids: [], role: "clip_flange" },
+    ],
+    defaultEr: 15.0,
+    erMin: 10.0,
+    erMax: 24.0,
+    spacerMin: 6.0,
+    spacerDefault: 8.0,
+    defaultMag: "5x3",
+    defaultSpacerMag: "5x2",
+    nominalIpd: 63.0,
+    magnetOptions: [],
+  },
+  quest3: {
+    id: "quest3",
+    name: "Meta Quest 3",
+    shortName: "Quest 3",
+    brand: "meta",
+    family: "meta",
+    zipPrefix: "Custom Quest 3",
+    comingSoon: false,
+    experimental: true,
+    mountType: "clip",
+    mountRigidity: "rigid_only",
+    supportedModes: ["custom_face"],
+    defaultMode: "custom_face",
+    previewAsset: "quest3/quest3_headset_preview.ply?v=9",
+    cadCredit: "Temporary local Quest 3 reference preview mesh (pending source credit verification). Custom 2-piece rigid clip-in interface generator coming soon.",
+    defaultOpenNoseCutout: true,
+    capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
+    sceneLayers: [
+      { id: "ref_headset", asset: "quest3/quest3_headset_preview.ply?v=9", label: "Headset", color: [0.24, 0.28, 0.36], swatch: "#64748b", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: [], role: "headset" },
+      { id: "ref_clip_flange", asset: "quest3/quest3_clip_flange.stl?v=1", label: "Clip Flange", color: [0.0, 0.77, 0.63], swatch: "#00c5a0", alpha: 0.96, visible: true, linked_ids: [], role: "clip_flange" },
+    ],
+    defaultEr: 15.0,
+    erMin: 10.0,
+    erMax: 24.0,
+    spacerMin: 6.0,
+    spacerDefault: 8.0,
+    defaultMag: "5x3",
+    defaultSpacerMag: "5x2",
+    nominalIpd: 64.0,
+    magnetOptions: [],
+  },
+  quest3s: {
+    id: "quest3s",
+    name: "Meta Quest 3S",
+    shortName: "Quest 3S",
+    brand: "meta",
+    family: "meta",
+    zipPrefix: "Custom Quest 3S",
+    comingSoon: true,
+    mountType: "clip",
+    mountRigidity: "rigid_only",
+    supportedModes: ["custom_face"],
+    defaultMode: "custom_face",
+    previewAsset: null,
+    cadCredit: "Meta Quest 3S reference CAD and custom 2-piece rigid clip-in interface generator coming soon.",
+    defaultOpenNoseCutout: true,
+    capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
+    sceneLayers: [],
+    defaultEr: 15.0,
+    erMin: 10.0,
+    erMax: 24.0,
+    spacerMin: 6.0,
+    spacerDefault: 8.0,
+    defaultMag: "5x3",
+    defaultSpacerMag: "5x2",
+    nominalIpd: 63.0,
+    magnetOptions: [],
+  },
+  pico4: {
+    id: "pico4",
+    name: "Pico 4",
+    shortName: "Pico 4",
+    brand: "pico",
+    family: "pico",
+    zipPrefix: "Custom Pico 4",
+    comingSoon: false,
+    experimental: true,
+    mountType: "magnetic",
+    mountRigidity: "rigid_preferred",
+    supportedModes: ["custom_1piece_tpu", "custom_face"],
+    defaultMode: "custom_face",
+    previewAsset: "pico4/pico4_bezel_preview.ply?v=1",
+    cadCredit: "Clean-room parametric Pico 4 / 4 Pro / 4 Ultra magnetic mount flange and mating grid (4x 5x3 or 6x3 mm magnets + 2x 2.8 mm alignment pins). Experimental: test print fit before final casting.",
+    defaultOpenNoseCutout: false,
+    capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
+    sceneLayers: [
+      { id: "ref_headset", asset: "pico4/pico4_bezel_preview.ply?v=1", label: "Headset Bezel", color: [0.24, 0.28, 0.36], swatch: "#64748b", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: [], role: "headset" },
+      { id: "ref_clip_flange", asset: "pico4/pico4_mount_flange.stl?v=1", label: "Magnetic Mount Flange", color: [0.0, 0.77, 0.63], swatch: "#00c5a0", alpha: 0.94, visible: true, linked_ids: [], role: "clip_flange" },
+    ],
+    defaultEr: 13.0,
+    erMin: 9.0,
+    erMax: 22.0,
+    spacerMin: 6.0,
+    spacerDefault: 8.0,
+    defaultMag: "5x3",
+    defaultSpacerMag: "5x3",
+    nominalIpd: 62.0,
+    magnetOptions: [
+      { value: "5x3", label: "Ø5x3 mm (standard)" },
+      { value: "6x3", label: "Ø6x3 mm (strong)" },
+    ],
+  },
+  pico4_pro: {
+    id: "pico4_pro",
+    name: "Pico 4 Pro / Enterprise",
+    shortName: "Pico 4 Pro",
+    brand: "pico",
+    family: "pico",
+    zipPrefix: "Custom Pico 4 Pro",
+    comingSoon: false,
+    experimental: true,
+    mountType: "magnetic",
+    mountRigidity: "rigid_preferred",
+    supportedModes: ["custom_1piece_tpu", "custom_face"],
+    defaultMode: "custom_face",
+    previewAsset: "pico4/pico4_bezel_preview.ply?v=1",
+    cadCredit: "Clean-room parametric Pico 4 Pro / Enterprise magnetic mount flange and mating grid (shared Pico 4 mount footprint, eye-tracking safe clearance). Experimental: test print fit before final casting.",
+    defaultOpenNoseCutout: false,
+    capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, eye_tracking_keepout: true, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
+    sceneLayers: [
+      { id: "ref_headset", asset: "pico4/pico4_bezel_preview.ply?v=1", label: "Headset Bezel", color: [0.24, 0.28, 0.36], swatch: "#64748b", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: [], role: "headset" },
+      { id: "ref_clip_flange", asset: "pico4/pico4_mount_flange.stl?v=1", label: "Magnetic Mount Flange", color: [0.0, 0.77, 0.63], swatch: "#00c5a0", alpha: 0.94, visible: true, linked_ids: [], role: "clip_flange" },
+    ],
+    defaultEr: 13.5,
+    erMin: 10.0,
+    erMax: 22.0,
+    spacerMin: 6.0,
+    spacerDefault: 8.0,
+    defaultMag: "5x3",
+    defaultSpacerMag: "5x3",
+    nominalIpd: 62.0,
+    magnetOptions: [
+      { value: "5x3", label: "Ø5x3 mm (standard)" },
+      { value: "6x3", label: "Ø6x3 mm (strong)" },
+    ],
+  },
+  pico4_ultra: {
+    id: "pico4_ultra",
+    name: "Pico 4 Ultra",
+    shortName: "Pico 4 Ultra",
+    brand: "pico",
+    family: "pico",
+    zipPrefix: "Custom Pico 4 Ultra",
+    comingSoon: false,
+    experimental: true,
+    mountType: "magnetic",
+    mountRigidity: "rigid_preferred",
+    supportedModes: ["custom_1piece_tpu", "custom_face"],
+    defaultMode: "custom_face",
+    previewAsset: "pico4/pico4_bezel_preview.ply?v=1",
+    cadCredit: "Clean-room parametric Pico 4 Ultra magnetic mount flange and mating grid (shared Pico 4 facial interface footprint). Experimental: test print fit before final casting.",
+    defaultOpenNoseCutout: false,
+    capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
+    sceneLayers: [
+      { id: "ref_headset", asset: "pico4/pico4_bezel_preview.ply?v=1", label: "Headset Bezel", color: [0.24, 0.28, 0.36], swatch: "#64748b", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: [], role: "headset" },
+      { id: "ref_clip_flange", asset: "pico4/pico4_mount_flange.stl?v=1", label: "Magnetic Mount Flange", color: [0.0, 0.77, 0.63], swatch: "#00c5a0", alpha: 0.94, visible: true, linked_ids: [], role: "clip_flange" },
+    ],
+    defaultEr: 13.0,
+    erMin: 9.0,
+    erMax: 22.0,
+    spacerMin: 6.0,
+    spacerDefault: 8.0,
+    defaultMag: "5x3",
+    defaultSpacerMag: "5x3",
+    nominalIpd: 62.0,
+    magnetOptions: [
+      { value: "5x3", label: "Ø5x3 mm (standard)" },
+      { value: "6x3", label: "Ø6x3 mm (strong)" },
+    ],
+  },
+  pico_neo3: {
+    id: "pico_neo3",
+    name: "Pico Neo 3 Link / Pro",
+    shortName: "Pico Neo 3",
+    brand: "pico",
+    family: "pico",
+    zipPrefix: "Custom Pico Neo 3",
+    comingSoon: false,
+    experimental: true,
+    mountType: "magnetic",
+    mountRigidity: "rigid_preferred",
+    supportedModes: ["custom_1piece_tpu", "custom_face"],
+    defaultMode: "custom_face",
+    previewAsset: "pico_neo3/pico_neo3_gasket_preview.ply?v=1",
+    cadCredit: "Clean-room parametric Pico Neo 3 Link / Pro magnetic mount flange and mating grid (4x 4x2 or 5x2 mm magnets), derived from dubi's CC-BY reference (Thingiverse 5453290). Experimental: test print fit before final casting.",
+    defaultOpenNoseCutout: false,
+    capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
+    sceneLayers: [
+      { id: "ref_headset", asset: "pico_neo3/pico_neo3_gasket_preview.ply?v=1", label: "Reference Gasket", color: [0.24, 0.28, 0.36], swatch: "#64748b", alpha: 0.45, visible: false, polygon_offset: true, linked_ids: [], role: "headset" },
+      { id: "ref_clip_flange", asset: "pico_neo3/pico_neo3_mount_flange.stl?v=1", label: "Magnetic Mount Flange", color: [0.0, 0.77, 0.63], swatch: "#00c5a0", alpha: 0.94, visible: true, linked_ids: [], role: "clip_flange" },
+    ],
+    defaultEr: 14.0,
+    erMin: 10.0,
+    erMax: 24.0,
+    spacerMin: 6.0,
+    spacerDefault: 8.0,
+    defaultMag: "4x2",
+    defaultSpacerMag: "4x2",
+    nominalIpd: 63.0,
+    magnetOptions: [
+      { value: "4x2", label: "Ø4x2 mm (standard)" },
+      { value: "5x2", label: "Ø5x2 mm (strong)" },
+    ],
+  },
+};
+
+// Hold Meta & Pico as Coming Soon with preview meshes disabled; mark BSB as experimental until tested
+for (const hs of Object.values(HEADSET_UI)) {
+  if (hs.brand === "bsb") {
+    hs.experimental = true;
+  } else if (hs.brand === "meta" || hs.brand === "pico") {
+    hs.comingSoon = true;
+    hs.experimental = false;
+    hs.previewAsset = null;
+    hs.sceneLayers = [];
+  }
+}
+
+function hydrateHeadsetsFromBackend(profiles) {
+  if (!profiles || typeof profiles !== "object") return;
+  for (const [hid, p] of Object.entries(profiles)) {
+    if (!p || typeof p !== "object") continue;
+    const prev = HEADSET_UI[hid] || {};
+    const magPresets = p.magnet_presets && typeof p.magnet_presets === "object"
+      ? Object.entries(p.magnet_presets).map(([k, v]) => ({ value: k, label: v.label || k })).concat(
+          Object.keys(p.magnet_presets).length ? [{ value: "custom", label: "Custom Size..." }] : [],
+        )
+      : (prev.magnetOptions || []);
+    HEADSET_UI[hid] = {
+      ...prev,
+      id: p.id || hid,
+      name: p.name || prev.name || hid,
+      shortName: p.short_name || prev.shortName || hid,
+      brand: p.brand || prev.brand || (p.family === "steam_frame" ? "valve" : p.family) || "valve",
+      family: p.brand || prev.family || "valve",
+      zipPrefix: p.zip_prefix || prev.zipPrefix || hid,
+      comingSoon: Boolean(p.coming_soon),
+      experimental: Boolean(p.experimental ?? prev.experimental),
+      mountType: p.mount_type || prev.mountType || "magnetic",
+      mountRigidity: p.mount_rigidity || prev.mountRigidity || "tpu_or_rigid",
+      supportedModes: Array.isArray(p.supported_modes) ? p.supported_modes : (prev.supportedModes || ["custom_1piece_tpu", "custom_face"]),
+      defaultMode: p.default_mode || prev.defaultMode || "custom_1piece_tpu",
+      defaultEr: Number(p.default_eye_relief_mm ?? prev.defaultEr ?? 15.0),
+      erMin: Number(p.eye_relief_min_mm ?? prev.erMin ?? 6.0),
+      erMax: Number(p.eye_relief_max_mm ?? prev.erMax ?? 25.0),
+      spacerMin: Number(p.spacer_min_mm ?? prev.spacerMin ?? 2.0),
+      spacerDefault: Number(p.default_spacer_dz_mm ?? prev.spacerDefault ?? 6.0),
+      defaultMag: p.default_magnet_preset || prev.defaultMag || "5x3",
+      defaultSpacerMag: p.default_spacer_magnet_preset || prev.defaultSpacerMag || "5x2",
+      defaultOpenNoseCutout: Boolean(p.default_open_nose_cutout ?? prev.defaultOpenNoseCutout ?? false),
+      nominalIpd: Number(p.nominal_ipd_mm ?? prev.nominalIpd ?? 64.0),
+      previewAsset: p.preview_asset !== undefined ? p.preview_asset : prev.previewAsset,
+      cadCredit: p.cad_credit || prev.cadCredit || "",
+      capabilities: { ...(prev.capabilities || {}), ...(p.capabilities || {}) },
+      sceneLayers: Array.isArray(p.scene_layers) ? p.scene_layers : (prev.sceneLayers || []),
+      magnetOptions: magPresets,
+    };
+  }
+}
+
+function getActiveHeadset() {
+  return HEADSET_UI[state.headset] || HEADSET_UI.steam_frame;
+}
+function hsCap(capName, hs = null) {
+  const h = hs || getActiveHeadset();
+  return Boolean(h && h.capabilities && h.capabilities[capName]);
+}
 const PEG_PRESETS = {
   std:        { neck_d: 3.20, neck_len: 1.60, head_d: 4.60, head_len: 1.80, s_neck: 3.00, s_head: 4.60 },
   fdm_strong: { neck_d: 3.80, neck_len: 1.70, head_d: 5.40, head_len: 2.00, s_neck: 3.60, s_head: 5.40 },
@@ -50,22 +567,40 @@ const MODE_DESCRIPTIONS = {
     "<b>Outputs:</b> Default Steam Frame magnetic spacer with custom depth (no face scan needed) - snaps between the headset and Valve's <b>unmodified stock cushion</b>.",
   stock_2piece:
     "<b>Outputs:</b> Generic left-right symmetric Valve stock-shape Carrier + Silicone/TPU Cushions (+ optional 2-part ASA Mold) - zero face scan required.",
+  bsb1_ipd_plates:
+    "<b>Outputs:</b> Custom Left (OS) &amp; Right (OD) replacement internal optical IPD plates for refurbishing a Bigscreen Beyond 1 (+ SteamVR <code>lighthouse_console</code> calibration guide) - zero face scan required.",
 };
+
+const BSB1_MONO_PD_MIN = 26.5;
+const BSB1_MONO_PD_MAX = 34.5;
+const BSB1_NOMINAL_MONO_PD = 32.0;
 
 const LANDMARK_MARKER_IDS = { pupil_L: "m_pL", pupil_R: "m_pR", nose_tip: "m_nose" };
 
 const state = {
+  headset: "steam_frame",
+  lastValveHeadset: "steam_frame",
+  lastBsbHeadset: "bsb2e",
+  lastMetaHeadset: "quest3",
+  lastPicoHeadset: "pico4",
   mode: "custom_1piece_tpu",
   lastCushionMode: "custom_1piece_tpu",
+  modeForcedByHeadset: false,
   buildExtraSpacer: false,
   extraSpacerDz: 0.0,
+  buildIpdPlates: false,
+  ipdPlateMode: "symmetric",
+  ipdPlateOffset: 0.0,
+  ipdPlateUserEdited: false,
   printTarget: "fdm",
   pegMode: "pegged",
+  cushionMountType: "pegs",
   fitTolerance: "standard",
   meshQuality: "standard",
   view: "result",
   scanFiles: [],
   scanJobId: null,
+  lastScanIsWebcam: false,
   landmarks: null,
   basePitchDeg: 0.0,
   sweetSpot: null,
@@ -85,6 +620,8 @@ const state = {
   livePreviewAbort: null,
   livePreviewTimer: null,
   noseBlockerType: "stock",
+  openNoseCutout: false,
+  snugnessPreset: "thin",
   auditOpSeq: 0,
   activeAuditOp: null,
   savedLiveCollapsed: null,
@@ -121,11 +658,20 @@ function syncDownloadDirtyState() {
   btn.classList.toggle("stale", isDirty);
   btn.classList.toggle("has-conflicts", !isDirty && hasConflicts);
   if (isDirty) {
-    btn.title = "Live preview changes pending - click Apply & Rebuild (or click here to regenerate & download ZIP)";
+    btn.title = "Live preview changes pending - click Rebuild & Re-Check (or click here to regenerate & download ZIP)";
   } else if (hasConflicts) {
     btn.title = "3D audit has unresolved conflicts/warnings - click to review or export anyway";
   } else {
     btn.title = "Download latest generated ZIP bundle";
+  }
+  const auditDrawer = $("auditDrawer");
+  if (auditDrawer) auditDrawer.classList.toggle("is-stale", isDirty);
+  const staleNote = $("auditStaleNote");
+  if (staleNote) staleNote.classList.toggle("hidden", !isDirty);
+  const genBtn = $("btnGenerate");
+  if (genBtn && state.activeJobId) {
+    genBtn.classList.toggle("btn-generate-subdued", !isDirty);
+    genBtn.textContent = isDirty ? "Rebuild & Re-Check" : "Re-Run 3D Audit";
   }
 }
 
@@ -178,26 +724,64 @@ function doRedo() {
   showToast(`↪ Redid: ${entry.label}`);
 }
 
-const viewer = new CADViewer3D($("glCanvas"), {
-  onPick: (hit) => {
-    if (!state.activePick || !state.landmarks) return;
-    const picked = state.activePick;
-    state.landmarks[picked] = hit.local.map((v) => Math.round(v * 100) / 100);
-    setPickMode(null);
-    updateFaceTransformPreview({ solveSweetSpot: true }).then(() => {
-      const mid = LANDMARK_MARKER_IDS[picked];
-      if (mid) viewer.pulseMarker(mid, 1);
-      if ($("optAutoSnugTight")?.checked) runAutoSnugTight(false);
-      commitHistory(`Move ${picked.replace("_", " ")}`);
-    });
-  },
-});
+let viewer = null;
+try {
+  viewer = new CADViewer3D($("glCanvas"), {
+    onPick: (hit) => {
+      if (!state.activePick || !state.landmarks) return;
+      const picked = state.activePick;
+      state.landmarks[picked] = hit.local.map((v) => Math.round(v * 100) / 100);
+      setPickMode(null);
+      updateFaceTransformPreview({ solveSweetSpot: true }).then(() => {
+        const mid = LANDMARK_MARKER_IDS[picked];
+        if (mid) viewer.pulseMarker(mid, 1);
+        if (state.snugnessPreset !== "off") runAutoSnugTight(false);
+        commitHistory(`Move ${picked.replace("_", " ")}`);
+      });
+    },
+  });
+} catch (webglErr) {
+  console.error("[TEVRS] WebGL initialization failed:", webglErr);
+  const st = $("bootStage");
+  const nt = $("bootNote");
+  const retry = $("btnBootRetry");
+  if (st) st.textContent = "3D Graphics (WebGL) Unavailable";
+  if (nt) nt.textContent = "Please enable hardware acceleration in your browser settings or try Chrome, Edge, Firefox, or Safari.";
+  if (retry) retry.classList.remove("hidden");
+  throw webglErr;
+}
 
 // ------------------------------------------------------------ Layer UI helper
+function setLayerGroupVisible(lm, visible) {
+  if (!lm) return;
+  viewer.setLayerVisible(lm.id, !!visible);
+  if (Array.isArray(lm.linkedIds)) {
+    for (const cid of lm.linkedIds) viewer.setLayerVisible(cid, !!visible);
+  }
+}
+
 function renderLayerPanel() {
   const box = $("layerList");
   box.innerHTML = "";
+  const xrayWrap = $("wrapXrayConflicts");
+  const hasConflicts = state.layerMeta.some(
+    (lm) => lm.isConflict || String(lm.id || "").startsWith("conflict_") || /collide|conflict/i.test(lm.label || ""),
+  );
+  if (xrayWrap) xrayWrap.classList.toggle("hidden", !hasConflicts);
+  if (state.layerMeta.length === 0) {
+    const hs = getActiveHeadset();
+    const empty = document.createElement("div");
+    empty.style.cssText = "color:var(--muted); font-size:11px; line-height:1.4;";
+    empty.textContent = hs.comingSoon && !hs.previewAsset
+      ? `${hs.name} 3D reference model coming soon.`
+      : "No 3D layers loaded.";
+    box.appendChild(empty);
+    return;
+  }
+  const hasCushionGenerated = Boolean(state.activeJobId) || state.layerMeta.some((m) => String(m.id || "").startsWith("gen_"));
   for (const lm of state.layerMeta) {
+    // Keep Light Blocker folded into default headset view until a cushion has been generated
+    if (lm.id === "ref_nose_gasket" && !hasCushionGenerated) continue;
     const row = document.createElement("div");
     row.className = "layer-item";
     const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(lm.colorHex || "") ? lm.colorHex : "#94a3b8";
@@ -223,10 +807,8 @@ function renderLayerPanel() {
           return;
         }
       }
-      viewer.setLayerVisible(lm.id, lm.visible);
-      if (lm.id === "ref_lens_L") viewer.setLayerVisible("ref_ets_L", lm.visible);
-      if (lm.id === "ref_lens_R") viewer.setLayerVisible("ref_ets_R", lm.visible);
-      if (lm.id === "ref_nose_gasket") syncNoseBlockerVisibility();
+      setLayerGroupVisible(lm, lm.visible);
+      if (lm.id === "ref_headset" || lm.id === "ref_nose_gasket") syncNoseBlockerVisibility();
       if (lm.id === "gen_extra_spacer") syncExtraSpacerPreviewShift();
     });
     box.appendChild(row);
@@ -237,10 +819,11 @@ async function addSceneLayer(id, url, label, colorRGB, colorHex, opts = {}) {
   await viewer.loadLayer(id, url, { color: colorRGB, ...opts });
   const existing = state.layerMeta.find((x) => x.id === id);
   const vis = opts.visible !== false;
+  const linkedIds = Array.isArray(opts.linkedIds) ? opts.linkedIds : [];
   if (existing) {
-    existing.label = label; existing.colorHex = colorHex; existing.visible = vis; existing.lazyLoad = null;
+    existing.label = label; existing.colorHex = colorHex; existing.visible = vis; existing.lazyLoad = null; existing.linkedIds = linkedIds;
   } else {
-    state.layerMeta.push({ id, label, colorHex, visible: vis, lazyLoad: null });
+    state.layerMeta.push({ id, label, colorHex, visible: vis, lazyLoad: null, linkedIds });
   }
   if (!opts.deferRender) renderLayerPanel();
 }
@@ -260,23 +843,124 @@ function removeLayersByPrefix(prefix) {
   renderLayerPanel();
 }
 
-// Valve CAD lenses (ETS__05 / ETS__06) + nasal eye-tracking pods (ETS__01 / ETS__03)
-// are exported at nominal IPD = 70.86 mm (left center X = +35.43 mm)
+function computeBsb1IpdPlateTargets() {
+  const mode = state.ipdPlateMode === "monocular" ? "monocular" : "symmetric";
+  const offset = Math.max(-3.0, Math.min(2.0, Number(state.ipdPlateOffset) || 0.0));
+  let rawR = 32.0;
+  let rawL = 32.0;
+  if (mode === "monocular") {
+    rawR = Number($("ipdPlateOd")?.value) || 32.0;
+    rawL = Number($("ipdPlateOs")?.value) || 32.0;
+    rawR += 0.5 * offset;
+    rawL += 0.5 * offset;
+  } else {
+    const farIpd = Number($("ipdPlateTargetIpd")?.value) || 64.0;
+    rawR = 0.5 * (farIpd + offset);
+    rawL = rawR;
+  }
+  const pdR = Math.max(BSB1_MONO_PD_MIN, Math.min(BSB1_MONO_PD_MAX, rawR));
+  const pdL = Math.max(BSB1_MONO_PD_MIN, Math.min(BSB1_MONO_PD_MAX, rawL));
+  const clamped = Math.abs(pdR - rawR) > 0.02 || Math.abs(pdL - rawL) > 0.02;
+  return {
+    mode,
+    offset,
+    pdR: Math.round(pdR * 100) / 100,
+    pdL: Math.round(pdL * 100) / 100,
+    total: Math.round((pdR + pdL) * 100) / 100,
+    dxL: pdL - BSB1_NOMINAL_MONO_PD,
+    dxR: -(pdR - BSB1_NOMINAL_MONO_PD),
+    clamped,
+  };
+}
+
+function updateBsb1IpdPlateSummaryUI() {
+  const pill = $("ipdPlateSummaryPill");
+  const t = computeBsb1IpdPlateTargets();
+  if (pill) {
+    pill.classList.toggle("clamped", t.clamped);
+    const clampNote = t.clamped ? " • clamped to 26.5-34.5 mm/eye frame & boss limit" : "";
+    pill.innerHTML = `Prints: <b>R${t.pdR.toFixed(1)}</b> / <b>L${t.pdL.toFixed(1)}</b> mm (Total <b>${t.total.toFixed(1)} mm</b>)${clampNote}`;
+  }
+  const hasScan = Boolean(state.lastTransform && Number.isFinite(Number(state.lastTransform.measured_ipd_mm)));
+  if ($("btnSyncIpdFromScan")) $("btnSyncIpdFromScan").classList.toggle("hidden", !hasScan);
+  if ($("btnSyncMonoFromScan")) $("btnSyncMonoFromScan").classList.toggle("hidden", !hasScan);
+  if (state.headset === "bsb1" && (state.mode === "bsb1_ipd_plates" || state.buildIpdPlates)) {
+    updateLensIpdPreview($("ipdAudit")?.value || t.total);
+  }
+  updateStepSummaryChips();
+}
+
+function syncBsb1IpdInputsFromScan(force = false) {
+  const d = state.lastTransform;
+  if (!d || !Number.isFinite(Number(d.measured_ipd_mm))) return;
+  if (!force && state.ipdPlateUserEdited) return;
+  const farIpd = Math.round(Number(d.measured_ipd_mm) * 2) / 2;
+  if ($("ipdPlateTargetIpd")) $("ipdPlateTargetIpd").value = farIpd.toFixed(1);
+  if (d.pd_right_mm != null && d.pd_left_mm != null) {
+    if ($("ipdPlateOd")) $("ipdPlateOd").value = Number(d.pd_right_mm).toFixed(1);
+    if ($("ipdPlateOs")) $("ipdPlateOs").value = Number(d.pd_left_mm).toFixed(1);
+  } else {
+    const half = (farIpd * 0.5).toFixed(1);
+    if ($("ipdPlateOd")) $("ipdPlateOd").value = half;
+    if ($("ipdPlateOs")) $("ipdPlateOs").value = half;
+  }
+  updateBsb1IpdPlateSummaryUI();
+}
+
+// Generic IPD lens slide driven by `hs.sceneLayers` (`ipd_slide: "L" | "R"`) and `hs.nominalIpd`
 function updateLensIpdPreview(ipdMm) {
-  const ipd = Math.min(72.0, Math.max(58.0, Number(ipdMm) || 64.0));
-  const dx = 0.5 * ipd - 35.43;
-  const tL = [[1,0,0,dx],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
-  const tR = [[1,0,0,-dx],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
-  viewer.setLayerTransform("ref_lens_L", tL);
-  viewer.setLayerTransform("ref_lens_R", tR);
-  viewer.setLayerTransform("ref_ets_L", tL);
-  viewer.setLayerTransform("ref_ets_R", tR);
+  const hs = getActiveHeadset();
+  const layers = Array.isArray(hs.sceneLayers) ? hs.sceneLayers : [];
+  const ipd = Math.min(72.0, Math.max(53.0, Number(ipdMm) || 64.0));
+  let dxL = 0.0;
+  let dxR = 0.0;
+  if (hsCap("bsb1_ipd_plates", hs) && (state.mode === "bsb1_ipd_plates" || state.buildIpdPlates)) {
+    const t = computeBsb1IpdPlateTargets();
+    dxL = t.dxL;
+    dxR = t.dxR;
+  } else {
+    const nomHalf = 0.5 * (hs.nominalIpd || 68.0);
+    const dx = Math.max(-8.0, Math.min(4.5, 0.5 * ipd - nomHalf));
+    dxL = dx;
+    dxR = -dx;
+  }
+  const tL = [[1,0,0,dxL],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
+  const tR = [[1,0,0,dxR],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
+  for (const spec of layers) {
+    if (spec.ipd_slide === "L" && viewer.layers.has(spec.id)) viewer.setLayerTransform(spec.id, tL);
+    else if (spec.ipd_slide === "R" && viewer.layers.has(spec.id)) viewer.setLayerTransform(spec.id, tR);
+  }
 }
 
 function syncNoseBlockerVisibility(forceHide = false) {
+  if (!hsCap("nose_blocker")) {
+    if (viewer.layers.has("ref_nose_gasket")) viewer.setLayerVisible("ref_nose_gasket", false);
+    if (viewer.layers.has("ref_nose_gasket_ext")) viewer.setLayerVisible("ref_nose_gasket_ext", false);
+    return;
+  }
+  const hasCushion = Boolean(state.activeJobId) || state.layerMeta.some((m) => String(m.id || "").startsWith("gen_"));
+  const hsMeta = state.layerMeta.find((x) => x.id === "ref_headset");
   const ngMeta = state.layerMeta.find((x) => x.id === "ref_nose_gasket");
-  const show = !forceHide && (ngMeta ? ngMeta.visible : true);
+  const show = !forceHide && (hasCushion ? (ngMeta ? ngMeta.visible : true) : (hsMeta ? hsMeta.visible : true));
   const isExt = state.noseBlockerType === "extended";
+  if (show && isExt && state.deferredRefSpecs?.ref_nose_gasket_ext && !viewer.layers.has("ref_nose_gasket_ext")) {
+    const spec = state.deferredRefSpecs.ref_nose_gasket_ext;
+    delete state.deferredRefSpecs.ref_nose_gasket_ext;
+    viewer.loadLayer("ref_nose_gasket_ext", spec.url, { color: spec.color, ...spec.opts, visible: true })
+      .then(() => syncNoseBlockerVisibility(false))
+      .catch((err) => console.error("Failed lazy-loading extended nose blocker:", err));
+  }
+  // Darker slate-navy rubber (#252a36, ~66% of headset grey) on stock preview; purple highlight once cushion is generated
+  const nbColor = hasCushion ? [0.46, 0.40, 0.62] : [0.145, 0.165, 0.212];
+  const nbAlpha = hasCushion ? 0.88 : 1.0;
+  // Subtle visual-only -0.85 mm Y nudge to eliminate nose-bridge z-fighting slivers against the headset shell
+  const nbShift = [[1, 0, 0, 0], [0, 1, 0, -0.85], [0, 0, 1, 0], [0, 0, 0, 1]];
+  for (const id of ["ref_nose_gasket", "ref_nose_gasket_ext"]) {
+    if (!viewer.layers.has(id)) continue;
+    viewer.setLayerColor(id, nbColor);
+    viewer.setLayerAlpha(id, nbAlpha);
+    viewer.setLayerTransform(id, nbShift);
+  }
   if (viewer.layers.has("ref_nose_gasket")) viewer.setLayerVisible("ref_nose_gasket", show && !isExt);
   if (viewer.layers.has("ref_nose_gasket_ext")) viewer.setLayerVisible("ref_nose_gasket_ext", show && isExt);
 }
@@ -313,28 +997,302 @@ document.querySelectorAll("[data-nose-val]").forEach((btn) => {
   btn.addEventListener("click", () => setNoseBlockerType(btn.getAttribute("data-nose-val")));
 });
 
-async function loadReferenceAssets() {
-  try {
-    await Promise.all([
-      addSceneLayer("ref_headset", api.valveAssetUrl("steam_frame_headset_preview.stl?v=3"), "Steam Frame Headset", [0.22, 0.25, 0.32], "#475569", { alpha: 1.0, visible: true }),
-      addSceneLayer("ref_nose_gasket", api.valveAssetUrl("head_strap/NG__02.stl"), "Light Blocker", [0.46, 0.40, 0.62], "#a78bfa", { alpha: 0.78, visible: false }),
-      viewer.loadLayer("ref_nose_gasket_ext", api.valveAssetUrl("head_strap/NG__01.stl"), { color: [0.46, 0.40, 0.62], alpha: 0.78, visible: false }),
-      addSceneLayer("ref_lens_L", api.valveAssetUrl("core/ETS__05.stl"), "Valve Lens (L)", [0.22, 0.74, 0.97], "#38bdf8", { alpha: 0.42 }),
-      addSceneLayer("ref_lens_R", api.valveAssetUrl("core/ETS__06.stl"), "Valve Lens (R)", [0.22, 0.74, 0.97], "#38bdf8", { alpha: 0.42 }),
-      viewer.loadLayer("ref_ets_L", api.valveAssetUrl("core/ETS__01.stl"), { color: [0.15, 0.56, 0.78], alpha: 0.62, visible: true }),
-      viewer.loadLayer("ref_ets_R", api.valveAssetUrl("core/ETS__03.stl"), { color: [0.15, 0.56, 0.78], alpha: 0.62, visible: true }),
-    ]);
-    // Ensure consistent layer order in the 3D Scene Layers panel regardless of fetch completion order
-    const order = { ref_headset: 0, ref_nose_gasket: 1, ref_lens_L: 2, ref_lens_R: 3 };
-    state.layerMeta.sort((a, b) => (order[a.id] ?? 99) - (order[b.id] ?? 99));
-    renderLayerPanel();
-    syncNoseBlockerVisibility();
-    updateLensIpdPreview($("ipdAudit").value);
-    viewer.setCameraPreset("iso");
-  } catch (e) {
-    console.error("Failed to load Valve reference assets:", e);
+function setOpenNoseCutout(isOpen, { silent = false } = {}) {
+  const next = Boolean(isOpen);
+  state.openNoseCutout = next;
+  document.querySelectorAll("[data-open-nose-val]").forEach((btn) => {
+    const want = btn.getAttribute("data-open-nose-val") === "open";
+    btn.classList.toggle("active", want === next);
+  });
+  if (!silent) {
+    commitHistory(next ? "Nose Cutout: Open Nose" : "Nose Cutout: Closed Arch");
+    scheduleLiveCushionPreview(true);
   }
 }
+
+document.querySelectorAll("[data-open-nose-val]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    setOpenNoseCutout(btn.getAttribute("data-open-nose-val") === "open");
+  });
+});
+
+const SNUGNESS_LABELS = { off: "Off", standard: "Std", thin: "Thin", ultra: "Ultra" };
+function setSnugnessPreset(val, { silent = false } = {}) {
+  const clean = ["off", "standard", "thin", "ultra"].includes(String(val || "").toLowerCase())
+    ? String(val).toLowerCase()
+    : "thin";
+  state.snugnessPreset = clean;
+  document.querySelectorAll("[data-snug-val]").forEach((btn) => {
+    btn.classList.toggle("active", btn.getAttribute("data-snug-val") === clean);
+  });
+  if (!silent && clean !== "off") {
+    runAutoSnugTight(true).then(() => commitHistory(`Auto-Fit preset: ${SNUGNESS_LABELS[clean]}`));
+  } else if (!silent) {
+    commitHistory("Auto-Fit preset: Off");
+  }
+}
+
+document.querySelectorAll("[data-snug-val]").forEach((btn) => {
+  btn.addEventListener("click", () => setSnugnessPreset(btn.getAttribute("data-snug-val")));
+});
+
+function updateViewportComingSoonOverlay(hs) {
+  const el = $("viewportComingSoon");
+  const expWarn = $("sidebarExpWarn");
+  const active = hs || getActiveHeadset();
+  const isExpOnly = !!(active && !active.comingSoon && active.experimental);
+  if (expWarn) {
+    expWarn.classList.toggle("hidden", !isExpOnly);
+  }
+  if (!el) return;
+  if (!active || !active.comingSoon) {
+    el.classList.add("hidden");
+    el.classList.remove("mode-card", "mode-pill", "is-experimental");
+    return;
+  }
+  const titleEl = $("vcsTitle");
+  const subEl = $("vcsSub");
+  el.classList.remove("hidden");
+  el.classList.remove("is-experimental");
+  if (active.previewAsset) {
+    el.classList.remove("mode-card");
+    el.classList.add("mode-pill");
+    if (titleEl) titleEl.textContent = `${active.name} • Interface Generation Coming Soon`;
+  } else {
+    el.classList.remove("mode-pill");
+    el.classList.add("mode-card");
+    if (titleEl) titleEl.textContent = `${active.name} • Coming Soon`;
+    if (subEl) subEl.textContent = "3D headset reference model and custom facial interface generator are currently in development.";
+  }
+}
+
+function syncHeadsetVisorLayer(visible = null, headsetAlpha = null) {
+  const hs = getActiveHeadset();
+  const visorSpecs = (hs.sceneLayers || []).filter((s) => s.role === "visor");
+  if (!visorSpecs.length) return;
+  const hsMeta = state.layerMeta.find((x) => x.id === "ref_headset");
+  const vis = visible !== null ? !!visible : (hsMeta ? hsMeta.visible : true);
+  for (const spec of visorSpecs) {
+    if (!viewer.layers.has(spec.id)) continue;
+    viewer.setLayerVisible(spec.id, vis);
+    if (headsetAlpha !== null) {
+      const baseAlpha = spec.alpha ?? 1.0;
+      viewer.setLayerAlpha(spec.id, Math.min(baseAlpha, Number(headsetAlpha)));
+    }
+  }
+}
+
+async function loadReferenceAssets(headsetId = null) {
+  const hid = headsetId || state.headset || "steam_frame";
+  const hs = HEADSET_UI[hid] || HEADSET_UI.steam_frame;
+  // Remove previous headset ref_* layers cleanly before loading the active headset
+  viewer.clearLayers("ref_");
+  state.layerMeta = state.layerMeta.filter((m) => !m.id.startsWith("ref_"));
+  state.deferredRefSpecs = {};
+  updateViewportComingSoonOverlay(hs);
+
+  try {
+    const specs = Array.isArray(hs.sceneLayers) ? hs.sceneLayers : [];
+    const order = {};
+    let ordIdx = 0;
+    const jobs = [];
+    for (const spec of specs) {
+      const url = api.headsetAssetUrl(spec.asset);
+      const color = spec.color || [0.5, 0.55, 0.65];
+      const opts = {
+        alpha: spec.alpha ?? 1.0,
+        visible: spec.visible !== false,
+        outerShell: !!spec.outer_shell,
+        polygonOffset: !!spec.polygon_offset,
+        linkedIds: Array.isArray(spec.linked_ids) ? spec.linked_ids : [],
+        deferRender: true,
+      };
+      if (spec.label) {
+        order[spec.id] = ordIdx++;
+        if (spec.visible === false) {
+          // Defer downloading hidden reference layers until the user enables them
+          registerLazySceneLayer(spec.id, spec.label, spec.swatch || "#64748b", async () => {
+            await viewer.loadLayer(spec.id, url, { color, ...opts, visible: true });
+          });
+          const meta = state.layerMeta.find((m) => m.id === spec.id);
+          if (meta) meta.linkedIds = opts.linkedIds;
+        } else {
+          jobs.push(addSceneLayer(spec.id, url, spec.label, color, spec.swatch || "#64748b", opts));
+        }
+      } else if (spec.visible === false) {
+        state.deferredRefSpecs[spec.id] = { url, color, opts };
+      } else {
+        jobs.push(viewer.loadLayer(spec.id, url, { color, ...opts }));
+      }
+    }
+    if (jobs.length) await Promise.all(jobs);
+    state.layerMeta.sort((a, b) => (order[a.id] ?? 99) - (order[b.id] ?? 99));
+    renderLayerPanel();
+    if (hsCap("nose_blocker", hs)) syncNoseBlockerVisibility();
+    updateLensIpdPreview($("ipdAudit").value);
+    viewer.setCameraPreset("iso");
+    viewer.requestRender();
+  } catch (e) {
+    console.error(`Failed to load ${hs.name} reference assets:`, e);
+  }
+}
+
+function populateHeadsetMagnetSelect(selEl, options, defaultVal) {
+  if (!selEl) return;
+  selEl.innerHTML = "";
+  for (const opt of options) {
+    const o = document.createElement("option");
+    o.value = opt.value;
+    o.textContent = opt.label;
+    selEl.appendChild(o);
+  }
+  selEl.value = defaultVal;
+}
+
+async function setHeadset(headsetId, { reloadAssets = true, resyncDefaults = true } = {}) {
+  const hid = HEADSET_UI[headsetId] ? headsetId : "steam_frame";
+  const changed = state.headset !== hid;
+  state.headset = hid;
+  const hs = getActiveHeadset();
+  const activeFamily = hs.brand || hs.family || "valve";
+  if (activeFamily === "bsb") state.lastBsbHeadset = hid;
+  else if (activeFamily === "meta") state.lastMetaHeadset = hid;
+  else if (activeFamily === "pico") state.lastPicoHeadset = hid;
+  else state.lastValveHeadset = hid;
+
+  document.querySelectorAll(".headset-family-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.family === activeFamily);
+  });
+  if ($("valveVariantSelector")) $("valveVariantSelector").classList.toggle("hidden", activeFamily !== "valve");
+  if ($("bsbVariantSelector")) $("bsbVariantSelector").classList.toggle("hidden", activeFamily !== "bsb");
+  if ($("metaVariantSelector")) $("metaVariantSelector").classList.toggle("hidden", activeFamily !== "meta");
+  if ($("picoVariantSelector")) $("picoVariantSelector").classList.toggle("hidden", activeFamily !== "pico");
+  document.querySelectorAll(".headset-variant-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.headset === hid);
+  });
+
+  // Apply declarative capability & supported-mode rules from headset profile (no per-headset hardcoding!)
+  const hasNoseFlaps = !hs.comingSoon && hsCap("nose_flaps", hs);
+  const hasOpenNoseCutout = !hs.comingSoon && hsCap("open_nose_cutout", hs);
+  const hasAmvr = !hs.comingSoon && hsCap("amvr_clearance", hs);
+  const hasCustomSpacer = !hs.comingSoon && hsCap("custom_spacer", hs);
+  const hasIpdPlates = !hs.comingSoon && hsCap("bsb1_ipd_plates", hs);
+  const supportedModes = Array.isArray(hs.supportedModes) && hs.supportedModes.length
+    ? hs.supportedModes
+    : ["custom_1piece_tpu", "custom_face"];
+  const fallbackMode = hs.defaultMode || supportedModes[0] || "custom_face";
+
+  if ($("wrapNoseFlapsRow")) $("wrapNoseFlapsRow").classList.toggle("hidden", !hasNoseFlaps);
+  if ($("wrapOpenNoseRow")) $("wrapOpenNoseRow").classList.toggle("hidden", !hasOpenNoseCutout);
+  if ($("wrapAmvrRow")) $("wrapAmvrRow").classList.toggle("hidden", !hasAmvr);
+  if (!hasNoseFlaps && $("optNoseFlaps")) $("optNoseFlaps").checked = false;
+  if (!hasOpenNoseCutout) {
+    setOpenNoseCutout(false, { silent: true });
+  } else if (resyncDefaults) {
+    setOpenNoseCutout(Boolean(hs.defaultOpenNoseCutout), { silent: true });
+  }
+  if (!hasAmvr && $("optAmvrClearance")) $("optAmvrClearance").checked = false;
+  if (!hasCustomSpacer) state.buildExtraSpacer = false;
+  if (!hasIpdPlates) state.buildIpdPlates = false;
+
+  // Only switch away from the user's chosen cushion mode when a headset strictly REQUIRES it
+  // (e.g. Quest rigid clip-in mounts require 2-piece). Preserve `lastCushionMode` so switching back restores it!
+  let modeChanged = false;
+  if (state.modeForcedByHeadset && supportedModes.includes(state.lastCushionMode)) {
+    state.mode = state.lastCushionMode;
+    state.modeForcedByHeadset = false;
+    modeChanged = true;
+  } else if (!supportedModes.includes(state.mode)) {
+    const wasCushion = state.mode === "custom_1piece_tpu" || state.mode === "custom_face";
+    state.mode = supportedModes.includes(state.lastCushionMode) ? state.lastCushionMode : fallbackMode;
+    state.modeForcedByHeadset = wasCushion && (state.mode !== state.lastCushionMode);
+    modeChanged = true;
+  }
+  if (modeChanged) {
+    document.querySelectorAll(".mode-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
+    if ($("modeSummary")) $("modeSummary").innerHTML = MODE_DESCRIPTIONS[state.mode] || "";
+  }
+
+  // Update magnet preset dropdowns for magnetic headsets
+  const isSpacer = state.mode === "stock_spacer";
+  const defMag = isSpacer ? hs.defaultSpacerMag : hs.defaultMag;
+  if (hs.mountType === "magnetic" && hs.magnetOptions && hs.magnetOptions.length) {
+    populateHeadsetMagnetSelect($("magnetPreset"), hs.magnetOptions, defMag);
+    populateHeadsetMagnetSelect($("rearMagnetPreset"), hs.magnetOptions, hs.defaultSpacerMag);
+    if (MAGNET_PRESETS[defMag]) {
+      $("magnetD").value = MAGNET_PRESETS[defMag].d.toFixed(2);
+      $("magnetDepth").value = MAGNET_PRESETS[defMag].depth.toFixed(2);
+    }
+    if (MAGNET_PRESETS[hs.defaultSpacerMag]) {
+      $("rearMagnetD").value = MAGNET_PRESETS[hs.defaultSpacerMag].d.toFixed(2);
+      $("rearMagnetDepth").value = MAGNET_PRESETS[hs.defaultSpacerMag].depth.toFixed(2);
+    }
+  }
+
+  // Update Eye Relief & Spacer slider ranges / defaults
+  const erEl = $("eyeRelief");
+  if (erEl) {
+    erEl.min = String(hs.erMin);
+    erEl.max = String(hs.erMax);
+    if (resyncDefaults) {
+      erEl.value = String(hs.defaultEr);
+      $("valEyeRelief").textContent = `${hs.defaultEr.toFixed(1)} mm`;
+    }
+  }
+  const spEl = $("spacerDz");
+  if (spEl) {
+    spEl.min = String(hs.spacerMin);
+    if (resyncDefaults && Number(spEl.value) < hs.spacerMin) {
+      spEl.value = String(hs.spacerDefault);
+      $("valSpacerDz").textContent = `${hs.spacerDefault.toFixed(1)} mm`;
+    }
+  }
+  if ($("cadCredit")) {
+    $("cadCredit").textContent = hs.cadCredit || `${hs.name} reference CAD.`;
+  }
+
+  // Clear previously generated meshes from another headset so scenes never mix
+  if (changed && state.activeJobId) {
+    viewer.clearLayers("gen_");
+    viewer.clearLayers("conflict_");
+    state.layerMeta = state.layerMeta.filter((m) => !m.id.startsWith("gen_") && !m.id.startsWith("conflict_"));
+    state.activeJobId = null;
+    state.lastAudit = null;
+    if ($("btnDownloadZip")) $("btnDownloadZip").classList.add("hidden");
+    renderLayerPanel();
+  }
+
+  updateViewportComingSoonOverlay(hs);
+  syncConditionalControls();
+  updateStepSummaryChips();
+  if (reloadAssets) {
+    await loadReferenceAssets(hid);
+  }
+  if (changed && state.landmarks && !hs.comingSoon) {
+    await updateFaceTransformPreview({ solveSweetSpot: true });
+    scheduleLiveCushionPreview(true);
+  }
+  if (changed) {
+    showToast(hs.comingSoon ? `${hs.name} (Coming Soon)` : `Switched target headset to ${hs.name}`);
+  }
+}
+
+document.querySelectorAll(".headset-family-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const fam = btn.dataset.family;
+    const targetId =
+      fam === "bsb" ? (state.lastBsbHeadset || "bsb2e")
+      : fam === "meta" ? (state.lastMetaHeadset || "quest3")
+      : fam === "pico" ? (state.lastPicoHeadset || "pico4")
+      : (state.lastValveHeadset || "steam_frame");
+    setHeadset(targetId, { reloadAssets: true, resyncDefaults: true });
+  });
+});
+document.querySelectorAll(".headset-variant-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    setHeadset(btn.dataset.headset, { reloadAssets: true, resyncDefaults: true });
+  });
+});
 
 // ------------------------------------------------------------ Collapsible Step-by-Step Accordion
 function getVisibleStepCards() {
@@ -351,7 +1309,9 @@ function openStepCard(targetCard) {
     const hsMeta = state.layerMeta.find((x) => x.id === "ref_headset");
     if (hsMeta && hsMeta.visible) {
       hsMeta.visible = false;
-      if (viewer.layers.has("ref_headset")) viewer.setLayerVisible("ref_headset", false);
+      setLayerGroupVisible(hsMeta, false);
+      syncHeadsetVisorLayer(false);
+      syncNoseBlockerVisibility(true);
       renderLayerPanel();
     }
     viewer.setCameraPreset("face");
@@ -362,10 +1322,11 @@ function openStepCard(targetCard) {
     const hsMeta = state.layerMeta.find((x) => x.id === "ref_headset");
     if (hsMeta && !hsMeta.visible) {
       hsMeta.visible = true;
+      setLayerGroupVisible(hsMeta, true);
       if (viewer.layers.has("ref_headset")) {
-        viewer.setLayerVisible("ref_headset", true);
         viewer.setLayerAlpha("ref_headset", 1.0);
       }
+      syncHeadsetVisorLayer(true, 1.0);
       renderLayerPanel();
     }
     syncNoseBlockerVisibility(false);
@@ -406,16 +1367,21 @@ function updateStepSummaryChips() {
     custom_face: "Custom 2-Piece",
     stock_spacer: "Custom Spacer",
     stock_2piece: "Stock 2-Piece",
+    bsb1_ipd_plates: "BSB 1 IPD Plates",
   };
   if ($("chipStepMode")) $("chipStepMode").textContent = modeNames[state.mode] || state.mode;
 
   const isSpacer = state.mode === "stock_spacer";
+  const isIpdOnly = state.headset === "bsb1" && state.mode === "bsb1_ipd_plates";
+  const skipScan = isSpacer || isIpdOnly;
   const isPhoto = !!$("optPhotogrammetryScale")?.checked;
   const scanChip = $("chipStepScan");
   if (scanChip) {
-    scanChip.classList.toggle("muted", isSpacer);
+    scanChip.classList.toggle("muted", skipScan);
     if (isSpacer) {
       scanChip.textContent = "Skipped (Spacer)";
+    } else if (isIpdOnly) {
+      scanChip.textContent = "Skipped (IPD Plates)";
     } else if (state.scanJobId) {
       scanChip.textContent = isPhoto ? "Fused · Photogrammetry" : "Scan fused";
     } else if (state.scanFiles.length) {
@@ -428,9 +1394,12 @@ function updateStepSummaryChips() {
   const lmChip = $("chipStepLandmarks");
   if (lmChip) {
     const isVerified = !!$("optLandmarksVerified")?.checked;
-    lmChip.classList.toggle("muted", isSpacer);
+    lmChip.classList.toggle("muted", skipScan);
     if (isSpacer) {
       lmChip.textContent = "Skipped (Spacer)";
+      lmChip.classList.remove("warn");
+    } else if (isIpdOnly) {
+      lmChip.textContent = "Skipped (IPD Plates)";
       lmChip.classList.remove("warn");
     } else if (!state.scanJobId) {
       lmChip.textContent = "Scan first";
@@ -448,15 +1417,25 @@ function updateStepSummaryChips() {
   }
 
   if ($("chipStepHardware")) {
+    const hs = getActiveHeadset();
+    const isMag = hs.mountType === "magnetic";
     const mp = $("magnetPreset").value;
-    const magLbl = mp === "custom" ? `Ø${Number($("magnetD").value).toFixed(1)}` : `Ø${mp}`;
+    const magLbl = isMag ? (mp === "custom" ? `Ø${Number($("magnetD").value).toFixed(1)}` : `Ø${mp}`) : "Rigid Clip";
     const is1Piece = state.mode === "custom_1piece_tpu";
     const spTag = (!isSpacer && state.buildExtraSpacer) ? ` + ${Number($("spacerDz").value).toFixed(1)} mm Spacer` : "";
-    $("chipStepHardware").textContent = isSpacer
-      ? `Spacer ${Number($("spacerDz").value).toFixed(1)} mm • ${magLbl}`
-      : is1Piece
-        ? `1-Piece TPU${spTag} • ${magLbl}`
-        : `2-Piece${spTag} • ${magLbl}`;
+    const ipdTag = (hsCap("bsb1_ipd_plates", hs) && !isIpdOnly && state.buildIpdPlates) ? " + IPD Plates" : "";
+    if (isIpdOnly) {
+      const t = computeBsb1IpdPlateTargets();
+      $("chipStepHardware").textContent = t.mode === "monocular"
+        ? `IPD Plates • R${t.pdR.toFixed(1)} / L${t.pdL.toFixed(1)}`
+        : `IPD Plates • ${t.total.toFixed(1)} mm`;
+    } else {
+      $("chipStepHardware").textContent = isSpacer
+        ? `Spacer ${Number($("spacerDz").value).toFixed(1)} mm • ${magLbl}`
+        : is1Piece
+          ? `1-Piece TPU${spTag}${ipdTag} • ${magLbl}`
+          : `2-Piece${spTag}${ipdTag} • ${magLbl}`;
+    }
   }
 }
 
@@ -497,31 +1476,84 @@ function renumberVisibleSteps() {
 }
 
 function syncConditionalControls() {
+  const hs = getActiveHeadset();
+  const isComingSoon = !!hs.comingSoon;
+  const hasIpdPlates = !isComingSoon && hsCap("bsb1_ipd_plates", hs);
+  const hasCustomSpacer = !isComingSoon && hsCap("custom_spacer", hs);
+  const hasNoseFlaps = !isComingSoon && hsCap("nose_flaps", hs);
+  const isMagnetic = hs.mountType === "magnetic";
+  const supportedModes = Array.isArray(hs.supportedModes) ? hs.supportedModes : ["custom_1piece_tpu", "custom_face"];
   const is1Piece = state.mode === "custom_1piece_tpu";
   const isCustom = state.mode === "custom_face" || is1Piece;
-  const isSpacer = state.mode === "stock_spacer";
+  const isSpacer = hasCustomSpacer && state.mode === "stock_spacer";
+  const isIpdOnly = hasIpdPlates && state.mode === "bsb1_ipd_plates";
   const is2Piece = state.mode === "custom_face" || state.mode === "stock_2piece";
 
-  // Keep Steps 1 & 2 visible (muted when Custom Spacer is selected) so Step 3 never jumps vertically on mode switch
+  // Show only interface modes physically supported by the active headset:
+  // rigid-clip headsets (Quest 1/2/3) show 2-Piece TPU vs Silicone 2-Piece side by side!
+  const isRigidOnly = !supportedModes.includes("custom_1piece_tpu") && supportedModes.includes("custom_face");
+  const buildMoldOn = !!$("optBuildMold")?.checked;
+  document.querySelectorAll(".mode-btn").forEach((btn) => {
+    const isRigidSil = btn.dataset.rigidOnly === "1";
+    const visible = isRigidSil ? isRigidOnly : supportedModes.includes(btn.dataset.mode);
+    btn.classList.toggle("hidden", !visible);
+    if (btn.dataset.mode === "custom_face" && isRigidOnly) {
+      btn.classList.toggle("active", state.mode === "custom_face" && ((btn.dataset.mold === "1") === buildMoldOn));
+    } else {
+      btn.classList.toggle("active", btn.dataset.mode === state.mode);
+    }
+  });
+  if ($("modeSummary") && state.mode === "custom_face") {
+    $("modeSummary").innerHTML = buildMoldOn
+      ? "<b>Outputs:</b> Rigid face-fitted Carrier + 2-part ASA silicone cast mold + optional Fit-Check STL."
+      : "<b>Outputs:</b> Rigid face-fitted Carrier + direct-print <b>TPU Cushion</b> (no mold - fastest generation!).";
+  }
+
+  // Keep Steps 1 & 2 visible (muted when Spacer or standalone BSB1 IPD Plates is selected)
   $("secFaceScan").classList.toggle("step-optional", !isCustom);
   if ($("secLandmarks")) $("secLandmarks").classList.toggle("step-optional", !isCustom);
   $("wrapCushionDepth").classList.toggle("hidden", !is2Piece);
-  if ($("wrapNoseFlaps")) $("wrapNoseFlaps").classList.toggle("hidden", state.mode !== "custom_1piece_tpu");
-  if ($("btnSkipToSpacer")) $("btnSkipToSpacer").classList.toggle("hidden", !!state.scanJobId);
+  if ($("wrapNoseFlaps")) $("wrapNoseFlaps").classList.toggle("hidden", !hasNoseFlaps || state.mode !== "custom_1piece_tpu");
+  if ($("btnSkipToSpacer")) $("btnSkipToSpacer").classList.toggle("hidden", !hasCustomSpacer || !!state.scanJobId);
+  if ($("btnSkipToIpdPlates")) $("btnSkipToIpdPlates").classList.toggle("hidden", !hasIpdPlates || !!state.scanJobId);
+
+  const ipdPlatesActive = hasIpdPlates && (isIpdOnly || (isCustom && !!state.buildIpdPlates));
+  const ipdAcked = !!$("optIpdPlateRiskAck")?.checked;
+  if ($("wrapIpdPlateRiskAck")) $("wrapIpdPlateRiskAck").classList.toggle("acked", ipdAcked);
 
   const genBtn = $("btnGenerate");
   if (genBtn) {
-    const needsScan = isCustom && !state.scanJobId;
-    const needsVerify = isCustom && !!state.scanJobId && !$("optLandmarksVerified")?.checked;
-    genBtn.classList.toggle("needs-scan", needsScan || needsVerify);
-    genBtn.textContent = needsScan
-      ? "Step 1: Prepare Face Scan →"
-      : needsVerify
-        ? "Step 2: Verify Landmarks & IPD →"
-        : "Generate & Run 3D Audit";
+    if (isComingSoon) {
+      genBtn.disabled = true;
+      genBtn.classList.remove("needs-scan", "is-experimental");
+      genBtn.classList.add("is-coming-soon");
+      genBtn.textContent = `Coming Soon (${hs.shortName})`;
+    } else {
+      genBtn.disabled = !!state.activeAuditOp;
+      genBtn.classList.remove("is-coming-soon");
+      genBtn.classList.toggle("is-experimental", !!hs.experimental);
+      const needsScan = isCustom && !state.scanJobId;
+      const needsVerify = isCustom && !!state.scanJobId && !$("optLandmarksVerified")?.checked;
+      const needsIpdAck = ipdPlatesActive && !ipdAcked;
+      genBtn.classList.toggle("needs-scan", needsScan || needsVerify || needsIpdAck);
+      genBtn.textContent = needsScan
+        ? "Step 1: Prepare Face Scan →"
+        : needsVerify
+          ? "Step 2: Verify Landmarks & IPD →"
+          : needsIpdAck
+            ? "Step 3: Acknowledge IPD Plate Risk →"
+            : isIpdOnly
+              ? "Generate IPD Plates & Audit"
+              : "Generate & Run 3D Audit";
+    }
   }
 
-  const hasSpacer = isSpacer || (isCustom && !!state.buildExtraSpacer);
+  // Hide cushion-only or magnet-only hardware fields based on mode & mountType
+  if ($("wrapFrontMagnet")) $("wrapFrontMagnet").classList.toggle("hidden", isIpdOnly || !isMagnetic);
+  if ($("wrapMeshQualityGroup")) $("wrapMeshQualityGroup").classList.toggle("hidden", isIpdOnly);
+  if ($("wrapSlicerPrintGroup")) $("wrapSlicerPrintGroup").classList.toggle("hidden", isIpdOnly);
+
+  const hasSpacer = hasCustomSpacer && (isSpacer || (isCustom && !!state.buildExtraSpacer));
   $("spacerControls").classList.toggle("hidden", !hasSpacer);
   if ($("lblFrontMagnet")) {
     $("lblFrontMagnet").textContent = isSpacer ? "Front Magnet Size (6× seats, headset side)" : "Magnet Size (6× seats)";
@@ -532,8 +1564,8 @@ function syncConditionalControls() {
       ? "Rear Magnet Size (6× seats, interface side)"
       : "Spacer Magnet Size (12× seats, 6 front + 6 rear)";
   }
-  $("wrapRearMagnet").classList.toggle("hidden", !hasSpacer);
-  $("customRearMagnetWrap").classList.toggle("hidden", !hasSpacer || $("rearMagnetPreset").value !== "custom");
+  $("wrapRearMagnet").classList.toggle("hidden", !hasSpacer || !isMagnetic);
+  $("customRearMagnetWrap").classList.toggle("hidden", !hasSpacer || !isMagnetic || $("rearMagnetPreset").value !== "custom");
   const isPhoto = !!$("optPhotogrammetryScale")?.checked;
   if ($("wrapPhotogrammetryIpd")) {
     $("wrapPhotogrammetryIpd").classList.toggle("hidden", !isPhoto);
@@ -559,12 +1591,20 @@ function syncConditionalControls() {
       : "I verified all 3 landmark dots on my face and confirmed the IPD looks right.";
   }
 
-  $("customMagnetWrap").classList.toggle("hidden", $("magnetPreset").value !== "custom");
-  if ($("wrapPrintTarget")) $("wrapPrintTarget").classList.toggle("hidden", is1Piece);
-  if ($("wrapMjfWall")) $("wrapMjfWall").classList.toggle("hidden", is1Piece || state.printTarget === "fdm");
+  $("customMagnetWrap").classList.toggle("hidden", isIpdOnly || !isMagnetic || $("magnetPreset").value !== "custom");
+  if ($("wrapPrintTarget")) $("wrapPrintTarget").classList.toggle("hidden", is1Piece || !hsCap("mjf_hollow", hs));
+  if ($("wrapMjfWall")) $("wrapMjfWall").classList.toggle("hidden", is1Piece || !hsCap("mjf_hollow", hs) || state.printTarget === "fdm");
+  const isCushMag = state.cushionMountType === "magnets";
   $("pegControls").classList.toggle("hidden", !is2Piece);
-  $("pegOptionsWrap").classList.toggle("hidden", !is2Piece);
-  $("customPegDimsWrap").classList.toggle("hidden", $("pegPreset").value !== "custom");
+  $("pegOptionsWrap").classList.toggle("hidden", !is2Piece || isCushMag);
+  $("customPegDimsWrap").classList.toggle("hidden", isCushMag || $("pegPreset").value !== "custom");
+  if ($("cushionMagnetWrap")) {
+    $("cushionMagnetWrap").classList.toggle("hidden", !is2Piece || !isCushMag);
+  }
+  if ($("customCushionMagnetWrap")) {
+    const cmpVal = $("cushionMagnetPreset") ? $("cushionMagnetPreset").value : "5x2";
+    $("customCushionMagnetWrap").classList.toggle("hidden", !is2Piece || !isCushMag || cmpVal !== "custom");
+  }
 
   const scanNextBtn = $("btnScanContinue");
   if (scanNextBtn) {
@@ -596,24 +1636,67 @@ function syncConditionalControls() {
       : "Tip: Use <b>Fast</b> on older laptops or mobile devices; <b>Ultra-Fine</b> uses ~2–3× more RAM &amp; build time.";
   }
 
-  // Extras group (Custom Spacer works standalone without a scan, OR stacked alongside a custom cushion!)
+  // Extras group (driven declaratively by hs.capabilities!)
   const showMold = state.mode === "stock_2piece";
   const showFitRing = state.mode === "custom_face";
-  const showBrowText = !isSpacer;
-  const spacerOn = isSpacer || (isCustom && !!state.buildExtraSpacer);
+  const showBrowText = !isSpacer && !isIpdOnly;
+  const spacerOn = hasCustomSpacer && (isSpacer || (isCustom && !!state.buildExtraSpacer));
+  const ipdPlatesOn = hasIpdPlates && (isIpdOnly || (isCustom && !!state.buildIpdPlates));
   $("wrapBuildMold").classList.toggle("hidden", !showMold);
   $("wrapFitRing").classList.toggle("hidden", !showFitRing);
   $("wrapBrowText").classList.toggle("hidden", !showBrowText);
+  if ($("wrapCustomSpacer")) {
+    $("wrapCustomSpacer").classList.toggle("hidden", !hasCustomSpacer);
+    $("wrapCustomSpacer").classList.toggle("expanded", spacerOn);
+  }
   if ($("optCustomSpacer")) $("optCustomSpacer").checked = spacerOn;
-  if ($("wrapCustomSpacer")) $("wrapCustomSpacer").classList.toggle("expanded", spacerOn);
-  if ($("wrapInterfaceType")) $("wrapInterfaceType").classList.toggle("is-overridden", isSpacer);
-  if ($("modeSummary")) $("modeSummary").classList.toggle("hidden", isSpacer);
+  if ($("wrapBsbIpdPlates")) {
+    $("wrapBsbIpdPlates").classList.toggle("hidden", !hasIpdPlates);
+    $("wrapBsbIpdPlates").classList.toggle("expanded", ipdPlatesOn);
+  }
+  if ($("optBsbIpdPlates")) $("optBsbIpdPlates").checked = ipdPlatesOn;
+  if ($("bsbIpdPlateControls")) $("bsbIpdPlateControls").classList.toggle("hidden", !ipdPlatesOn);
+  if ($("wrapIpdPlateSym")) $("wrapIpdPlateSym").classList.toggle("hidden", state.ipdPlateMode === "monocular");
+  if ($("wrapIpdPlateMono")) $("wrapIpdPlateMono").classList.toggle("hidden", state.ipdPlateMode !== "monocular");
+  if ($("descBsbIpdPlates")) {
+    $("descBsbIpdPlates").textContent = state.scanJobId
+      ? "Also generate custom Left & Right replacement internal IPD plates for your Bigscreen Beyond 1 - bundled into the same ZIP with SteamVR calibration instructions."
+      : "Build standalone custom Left & Right replacement internal IPD plates for refurbishing a Bigscreen Beyond 1 (no face scan needed), or scan your face in Step 1 to bundle with a custom cushion.";
+  }
+  if ($("wrapInterfaceType")) {
+    $("wrapInterfaceType").classList.toggle("is-overridden", isSpacer || isIpdOnly);
+    $("wrapInterfaceType").classList.toggle("hidden", isSpacer || isIpdOnly);
+  }
+  const hwPrintDetails = $("hwPrintDetails");
+  if (hwPrintDetails) {
+    const shouldCollapse = isSpacer || isIpdOnly;
+    hwPrintDetails.classList.toggle("is-collapsible", shouldCollapse);
+    if (shouldCollapse) {
+      hwPrintDetails.open = false;
+    } else {
+      hwPrintDetails.open = true;
+    }
+  }
+  const silPresetBtn = document.querySelector('.preset-pill[data-mat-preset="silicone"]');
+  if (silPresetBtn) {
+    silPresetBtn.classList.toggle("hidden", state.mode === "custom_1piece_tpu");
+  }
+  if ($("modeSummary")) $("modeSummary").classList.add("hidden");
+  if ($("hwTinkerWrap")) {
+    $("hwTinkerWrap").classList.toggle("hidden", state.hwTinkerMode !== "tinker" && !isSpacer && !isIpdOnly);
+  }
+  document.querySelectorAll("#segHwTinkerMode .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.val === (state.hwTinkerMode || "default"));
+  });
   if ($("descCustomSpacer")) {
     $("descCustomSpacer").textContent = state.scanJobId
       ? "Also generate a snap-in magnetic depth spacer (great for glasses or extra eye room) - stacks cleanly between the headset and your custom cushion."
       : "Build a standalone magnetic depth spacer for Valve's stock cushion (no face scan needed), or scan your face in Step 1 to bundle it with a custom cushion.";
   }
   $("extrasGroup").classList.toggle("hidden", false);
+  if (hasIpdPlates && ipdPlatesOn) {
+    updateBsb1IpdPlateSummaryUI();
+  }
 
   renumberVisibleSteps();
 }
@@ -626,6 +1709,7 @@ function setSegmented(groupId, val) {
 
 function applyModeUI(mode, applyRecommendedToggles = true) {
   state.mode = mode;
+  state.modeForcedByHeadset = false;
   if (mode === "custom_1piece_tpu" || mode === "custom_face") {
     state.lastCushionMode = mode;
   }
@@ -636,7 +1720,8 @@ function applyModeUI(mode, applyRecommendedToggles = true) {
 
   if (applyRecommendedToggles) {
     const is1Piece = mode === "custom_1piece_tpu";
-    const mp = isSpacer ? "5x2" : "5x3";
+    const hs = getActiveHeadset();
+    const mp = isSpacer ? hs.defaultSpacerMag : hs.defaultMag;
     $("magnetPreset").value = mp;
     $("magnetD").value = MAGNET_PRESETS[mp].d.toFixed(2);
     $("magnetDepth").value = MAGNET_PRESETS[mp].depth.toFixed(2);
@@ -661,9 +1746,92 @@ document.querySelectorAll(".mode-btn").forEach((b) => b.addEventListener("click"
   if (!state.scanJobId && state.mode === "stock_spacer") {
     state.buildExtraSpacer = false;
   }
+  if (!state.scanJobId && state.mode === "bsb1_ipd_plates") {
+    state.buildIpdPlates = false;
+  }
+  if (b.dataset.mold !== undefined && $("optBuildMold")) {
+    $("optBuildMold").checked = b.dataset.mold === "1";
+  }
   applyModeUI(b.dataset.mode, true);
   commitHistory(`Switch mode to ${b.textContent.trim().split("\n")[0]}`);
 }));
+if ($("optBsbIpdPlates")) {
+  $("optBsbIpdPlates").addEventListener("change", () => {
+    const on = $("optBsbIpdPlates").checked;
+    if (state.scanJobId) {
+      state.buildIpdPlates = on;
+      if (state.mode === "bsb1_ipd_plates") {
+        applyModeUI(state.lastCushionMode || "custom_1piece_tpu", false);
+      } else {
+        syncConditionalControls();
+      }
+      updateLensIpdPreview($("ipdAudit")?.value || 64.0);
+      commitHistory(on ? "Include BSB 1 IPD Plates with cushion" : "Remove BSB 1 IPD Plates");
+    } else {
+      state.buildIpdPlates = on;
+      applyModeUI(on ? "bsb1_ipd_plates" : (state.lastCushionMode || "custom_1piece_tpu"), false);
+      updateLensIpdPreview($("ipdAudit")?.value || 64.0);
+      commitHistory(on ? "Enable standalone BSB 1 IPD Plates" : "Disable BSB 1 IPD Plates");
+    }
+  });
+}
+document.querySelectorAll("#segIpdPlateMode .seg-btn").forEach((b) => {
+  b.addEventListener("click", () => {
+    const nextMode = b.dataset.val === "monocular" ? "monocular" : "symmetric";
+    if (nextMode === "monocular" && state.ipdPlateMode !== "monocular" && !state.ipdPlateUserEdited) {
+      if (state.lastTransform?.pd_right_mm != null && state.lastTransform?.pd_left_mm != null) {
+        $("ipdPlateOd").value = Number(state.lastTransform.pd_right_mm).toFixed(1);
+        $("ipdPlateOs").value = Number(state.lastTransform.pd_left_mm).toFixed(1);
+      } else {
+        const half = ((Number($("ipdPlateTargetIpd")?.value) || 64.0) * 0.5).toFixed(1);
+        $("ipdPlateOd").value = half;
+        $("ipdPlateOs").value = half;
+      }
+    } else if (nextMode === "symmetric" && state.ipdPlateMode !== "symmetric") {
+      const sum = (Number($("ipdPlateOd")?.value) || 32.0) + (Number($("ipdPlateOs")?.value) || 32.0);
+      if ($("ipdPlateTargetIpd")) $("ipdPlateTargetIpd").value = (Math.round(sum * 2) / 2).toFixed(1);
+    }
+    state.ipdPlateMode = nextMode;
+    setSegmented("segIpdPlateMode", nextMode);
+    syncConditionalControls();
+    updateBsb1IpdPlateSummaryUI();
+    commitHistory(`BSB 1 IPD mode → ${nextMode}`);
+  });
+});
+document.querySelectorAll("#segIpdPlateOffset .seg-btn").forEach((b) => {
+  b.addEventListener("click", () => {
+    state.ipdPlateOffset = Number(b.dataset.val) || 0.0;
+    setSegmented("segIpdPlateOffset", String(b.dataset.val));
+    updateBsb1IpdPlateSummaryUI();
+    commitHistory(`BSB 1 IPD offset → ${state.ipdPlateOffset} mm`);
+  });
+});
+for (const id of ["ipdPlateTargetIpd", "ipdPlateOd", "ipdPlateOs"]) {
+  $(id)?.addEventListener("input", () => {
+    state.ipdPlateUserEdited = true;
+    updateBsb1IpdPlateSummaryUI();
+  });
+  $(id)?.addEventListener("change", () => {
+    state.ipdPlateUserEdited = true;
+    updateBsb1IpdPlateSummaryUI();
+    commitHistory("Adjust BSB 1 IPD plate value");
+  });
+}
+$("btnSyncIpdFromScan")?.addEventListener("click", () => {
+  state.ipdPlateUserEdited = false;
+  syncBsb1IpdInputsFromScan(true);
+  commitHistory("Sync BSB 1 IPD from face scan");
+  showToast("Synced Target IPD from face scan");
+});
+$("btnSyncMonoFromScan")?.addEventListener("click", () => {
+  state.ipdPlateUserEdited = false;
+  syncBsb1IpdInputsFromScan(true);
+  commitHistory("Sync BSB 1 monocular OD/OS from face scan");
+  showToast("Synced Monocular OD / OS from face scan");
+});
+$("ipdPlatePrintPreset")?.addEventListener("change", () => commitHistory("Change IPD plate print preset"));
+$("optIpdPlateEmboss")?.addEventListener("change", () => commitHistory("Toggle IPD plate labels"));
+$("optIpdPlateRiskAck")?.addEventListener("change", () => syncConditionalControls());
 if ($("optCustomSpacer")) {
   $("optCustomSpacer").addEventListener("change", () => {
     const on = $("optCustomSpacer").checked;
@@ -693,8 +1861,9 @@ if ($("optCustomSpacer")) {
   });
 });
 $("pegCount").addEventListener("change", () => commitHistory("Change peg count"));
-["magnetD", "magnetDepth", "rearMagnetD", "rearMagnetDepth", "pegNeckD", "pegHeadD", "pegNeckLen", "pegHeadLen", "browText"].forEach((id) => {
-  $(id).addEventListener("change", () => commitHistory("Edit value"));
+["magnetD", "magnetDepth", "rearMagnetD", "rearMagnetDepth", "cushionMagnetD", "cushionMagnetDepth", "pegNeckD", "pegHeadD", "pegNeckLen", "pegHeadLen", "browText"].forEach((id) => {
+  const el = $(id);
+  if (el) el.addEventListener("change", () => commitHistory("Edit value"));
 });
 
 document.querySelectorAll("#segPrintTarget .seg-btn").forEach((b) => {
@@ -720,12 +1889,26 @@ document.querySelectorAll("#segMeshQuality .seg-btn").forEach((b) => {
     commitHistory(`Mesh quality → ${b.textContent}`);
   });
 });
+document.querySelectorAll("#segHwTinkerMode .seg-btn").forEach((b) => {
+  b.addEventListener("click", () => {
+    state.hwTinkerMode = b.dataset.val === "tinker" ? "tinker" : "default";
+    syncConditionalControls();
+  });
+});
 document.querySelectorAll("#segPegMode .seg-btn").forEach((b) => {
   b.addEventListener("click", () => {
     state.pegMode = b.dataset.val;
     setSegmented("segPegMode", state.pegMode);
     syncConditionalControls();
     commitHistory(`Attachment → ${b.textContent}`);
+  });
+});
+document.querySelectorAll("#segCushionMountType .seg-btn").forEach((b) => {
+  b.addEventListener("click", () => {
+    state.cushionMountType = b.dataset.val === "magnets" ? "magnets" : "pegs";
+    setSegmented("segCushionMountType", state.cushionMountType);
+    syncConditionalControls();
+    commitHistory(`Cushion attachment → ${b.textContent}`);
   });
 });
 
@@ -741,6 +1924,17 @@ $("rearMagnetPreset").addEventListener("change", () => {
   syncConditionalControls();
   commitHistory("Change rear magnet size");
 });
+if ($("cushionMagnetPreset")) {
+  $("cushionMagnetPreset").addEventListener("change", () => {
+    const p = MAGNET_PRESETS[$("cushionMagnetPreset").value];
+    if (p) {
+      $("cushionMagnetD").value = p.d.toFixed(2);
+      $("cushionMagnetDepth").value = p.depth.toFixed(2);
+    }
+    syncConditionalControls();
+    commitHistory("Change cushion magnet size");
+  });
+}
 $("pegPreset").addEventListener("change", () => {
   const p = PEG_PRESETS[$("pegPreset").value];
   if (p) {
@@ -767,66 +1961,98 @@ const bindSlider = (id, valId, fmt, onChange = null) => {
 let solvingTightFit = false;
 async function runAutoSnugTight(showNotification = true) {
   if (!state.scanJobId || !state.landmarks) return;
-  if (!$("optAutoSnugTight") || !$("optAutoSnugTight").checked) return;
+  const preset = state.snugnessPreset || "off";
+  if (preset === "off") return;
   if (solvingTightFit) return;
   solvingTightFit = true;
   const pill = $("liveStatusPill");
   if (pill) {
-    pill.textContent = "Solving Tight Fit...";
-    pill.className = "live-pill busy";
+    pill.textContent = `Solving ${SNUGNESS_LABELS[preset] || "Thin"} Fit...`;
+    pill.className = "live-status-text busy";
   }
   try {
     const res = await api.solveTightFit({
       scan_job_id: state.scanJobId,
       landmarks: state.landmarks,
+      preset,
       config: buildConfigFromUI(),
     });
     if (res && Number.isFinite(Number(res.eye_relief_mm))) {
       const erStr = Number(res.eye_relief_mm).toFixed(1);
       $("eyeRelief").value = erStr;
-      $("valEyeRelief").textContent = `${erStr} mm`;
+      if ($("valEyeRelief")) $("valEyeRelief").textContent = `${erStr} mm`;
+      if (Number.isFinite(Number(res.face_pitch_deg))) {
+        const pStr = Number(res.face_pitch_deg).toFixed(1);
+        $("facePitch").value = pStr;
+        if ($("valFacePitch")) $("valFacePitch").textContent = `${pStr}°`;
+      }
+      if (Array.isArray(res.shift_xyz) && res.shift_xyz.length >= 2) {
+        const sx = Number(res.shift_xyz[0]);
+        const sy = Number(res.shift_xyz[1]);
+        if (Number.isFinite(sx)) {
+          $("shiftX").value = sx.toFixed(1);
+          if ($("valShiftX")) $("valShiftX").textContent = sx.toFixed(1);
+        }
+        if (Number.isFinite(sy)) {
+          $("shiftY").value = sy.toFixed(1);
+          if ($("valShiftY")) $("valShiftY").textContent = sy.toFixed(1);
+        }
+      }
       await updateFaceTransformPreview();
       scheduleLiveCushionPreview(true);
       syncDownloadDirtyState();
       if (showNotification) {
-        const lc = res.lens_clear_mm != null ? ` (+${Number(res.lens_clear_mm).toFixed(1)} mm lens clear)` : "";
-        showToast(`Auto-Snugness: Tight → Eye Relief ${erStr} mm${lc}`);
+        const parts = [`ER ${erStr} mm`];
+        if (Number.isFinite(Number(res.face_pitch_deg)) && Math.abs(Number(res.face_pitch_deg)) >= 0.2) {
+          parts.push(`Pitch ${Number(res.face_pitch_deg) > 0 ? "+" : ""}${Number(res.face_pitch_deg).toFixed(1)}°`);
+        }
+        if (Number.isFinite(Number(res.delta_y_mm)) && Math.abs(Number(res.delta_y_mm)) >= 0.2) {
+          parts.push(`Y ${Number(res.delta_y_mm) > 0 ? "+" : ""}${Number(res.delta_y_mm).toFixed(1)} mm`);
+        }
+        if (Number.isFinite(Number(res.delta_x_mm)) && Math.abs(Number(res.delta_x_mm)) >= 0.2) {
+          parts.push(`X ${Number(res.delta_x_mm) > 0 ? "+" : ""}${Number(res.delta_x_mm).toFixed(1)} mm`);
+        }
+        const lc = res.lens_clear_mm != null ? ` (+${Number(res.lens_clear_mm).toFixed(2)} mm clear)` : "";
+        showToast(`Auto-Fit (${SNUGNESS_LABELS[preset] || preset}) → ${parts.join(", ")}${lc}`);
       }
     }
   } catch (err) {
-    console.error("Auto-Snugness Tight failed:", err);
-    if (showNotification) showToast(`Auto-Snugness error: ${err.message}`);
+    console.error("Auto-Fit solver failed:", err);
+    if (showNotification) showToast(`Auto-Fit error: ${err.message}`);
   } finally {
     solvingTightFit = false;
   }
 }
 
 bindSlider("ipdAudit", "valIpdAudit", (v) => `${v.toFixed(1)} mm`, (v) => { updateLensIpdPreview(v); updateStepSummaryChips(); });
-$("ipdAudit").addEventListener("change", () => { if ($("optAutoSnugTight")?.checked) runAutoSnugTight(false); });
-bindSlider("eyeRelief", "valEyeRelief", (v) => `${v.toFixed(1)} mm`, () => {
-  if (!solvingTightFit && $("optAutoSnugTight")?.checked) $("optAutoSnugTight").checked = false;
+$("ipdAudit").addEventListener("change", () => { if (state.snugnessPreset !== "off") runAutoSnugTight(false); });
+bindSlider("eyeRelief", "valEyeRelief", (v) => {
+  const isAuto = state.snugnessPreset && state.snugnessPreset !== "off";
+  return isAuto ? `Auto: ${v.toFixed(1)} mm` : `${v.toFixed(1)} mm`;
+}, () => {
+  if (!solvingTightFit && state.snugnessPreset !== "off") setSnugnessPreset("off", { silent: true });
   updateFaceTransformPreview();
   scheduleLiveCushionPreview();
 });
-bindSlider("facePitch", "valFacePitch", (v) => `${v.toFixed(1)}°`, () => { updateFaceTransformPreview(); scheduleLiveCushionPreview(); });
-$("facePitch").addEventListener("change", () => { if ($("optAutoSnugTight")?.checked) runAutoSnugTight(false); });
-bindSlider("shiftX", "valShiftX", (v) => v.toFixed(1), () => { updateFaceTransformPreview(); scheduleLiveCushionPreview(); });
-$("shiftX").addEventListener("change", () => { if ($("optAutoSnugTight")?.checked) runAutoSnugTight(false); });
-bindSlider("shiftY", "valShiftY", (v) => v.toFixed(1), () => { updateFaceTransformPreview(); scheduleLiveCushionPreview(); });
-$("shiftY").addEventListener("change", () => { if ($("optAutoSnugTight")?.checked) runAutoSnugTight(false); });
-bindSlider("shiftZ", "valShiftZ", (v) => v.toFixed(1), () => { updateFaceTransformPreview(); scheduleLiveCushionPreview(); });
-if ($("optAutoSnugTight")) {
-  $("optAutoSnugTight").addEventListener("change", () => {
-    if ($("optAutoSnugTight").checked) {
-      runAutoSnugTight(true).then(() => commitHistory("Enable Auto-Snugness: Tight"));
-    } else {
-      commitHistory("Disable Auto-Snugness: Tight");
-    }
-  });
-}
+bindSlider("facePitch", "valFacePitch", (v) => `${v.toFixed(1)}°`, () => {
+  if (!solvingTightFit && state.snugnessPreset !== "off") setSnugnessPreset("off", { silent: true });
+  updateFaceTransformPreview();
+  scheduleLiveCushionPreview();
+});
+bindSlider("shiftX", "valShiftX", (v) => `${v.toFixed(1)} mm`, () => {
+  if (!solvingTightFit && state.snugnessPreset !== "off") setSnugnessPreset("off", { silent: true });
+  updateFaceTransformPreview();
+  scheduleLiveCushionPreview();
+});
+bindSlider("shiftY", "valShiftY", (v) => `${v.toFixed(1)} mm`, () => {
+  if (!solvingTightFit && state.snugnessPreset !== "off") setSnugnessPreset("off", { silent: true });
+  updateFaceTransformPreview();
+  scheduleLiveCushionPreview();
+});
+bindSlider("shiftZ", "valShiftZ", (v) => `${v.toFixed(1)} mm`, () => { updateFaceTransformPreview(); scheduleLiveCushionPreview(); });
 if ($("optAmvrClearance")) {
   $("optAmvrClearance").addEventListener("change", () => {
-    if ($("optAutoSnugTight")?.checked) runAutoSnugTight(true);
+    if (state.snugnessPreset !== "off") runAutoSnugTight(true);
   });
 }
 bindSlider("spacerDz", "valSpacerDz", (v) => `${v.toFixed(1)} mm`, () => updateStepSummaryChips());
@@ -839,9 +2065,9 @@ const LIVE_COMFORT_SLIDERS = [
   { id: "symmetryBlend", valId: "valSymmetry", fmt: (v) => `${Math.round(v)}%` },
   { id: "squeezeMm", valId: "valSqueeze", fmt: (v) => `${v.toFixed(2)} mm` },
   { id: "templeSqueeze", valId: "valTempleSq", fmt: (v) => `${v.toFixed(2)} mm` },
-  { id: "flareIn", valId: "valFlareIn", fmt: (v) => v.toFixed(2) },
-  { id: "flareOut", valId: "valFlareOut", fmt: (v) => v.toFixed(2) },
-  { id: "edgeRound", valId: "valEdgeRound", fmt: (v) => v.toFixed(2) },
+  { id: "flareIn", valId: "valFlareIn", fmt: (v) => `${v.toFixed(2)} mm` },
+  { id: "flareOut", valId: "valFlareOut", fmt: (v) => `${v.toFixed(2)} mm` },
+  { id: "edgeRound", valId: "valEdgeRound", fmt: (v) => `${v.toFixed(2)} mm` },
 ];
 
 function syncLiveControlLabels() {
@@ -887,6 +2113,14 @@ function updateLiveEditorVisibility() {
   const hasRenderedResult = !!(state.activeJobId && state.lastAudit);
   $("liveEditorCard").classList.toggle("hidden", !(isCustom && hasRenderedResult));
   $("auditDrawer").classList.toggle("hidden", !hasRenderedResult);
+  const pvExtras = $("layersPreviewExtras");
+  if (pvExtras) {
+    pvExtras.classList.toggle("hidden", !(isCustom && hasRenderedResult));
+  }
+  const nbWrap = $("wrapNoseBlockerPreview");
+  if (nbWrap) {
+    nbWrap.classList.toggle("hidden", !hsCap("nose_blocker"));
+  }
 }
 
 function scheduleLiveCushionPreview(immediate = false) {
@@ -899,7 +2133,7 @@ function scheduleLiveCushionPreview(immediate = false) {
   clearTimeout(state.livePreviewTimer);
   const pill = $("liveStatusPill");
   pill.textContent = "Updating...";
-  pill.className = "live-pill busy";
+  pill.className = "live-status-text busy";
   state.livePreviewTimer = setTimeout(() => runLiveCushionPreview(), immediate ? 10 : 85);
 }
 
@@ -951,12 +2185,12 @@ async function runLiveCushionPreview() {
     $("btnApplyLive").classList.remove("hidden");
     syncDownloadDirtyState();
     pill.textContent = `Live · ${Math.round(Number(ms) || 0)} ms`;
-    pill.className = "live-pill dirty";
+    pill.className = "live-status-text dirty";
   } catch (err) {
     if (err.name === "AbortError") return;
     console.error("Live preview failed:", err);
     pill.textContent = "Preview err";
-    pill.className = "live-pill";
+    pill.className = "live-status-text";
   }
 }
 
@@ -1002,8 +2236,38 @@ document.querySelectorAll("[data-mat-preset]").forEach((btn) => {
 $("liveEditorHeader").addEventListener("click", (e) => {
   if (e.target.closest("#btnApplyLive")) return;
   const collapsed = $("liveEditorBody").classList.toggle("collapsed");
+  $("liveEditorHeader").setAttribute("aria-expanded", String(!collapsed));
   $("liveToggleLbl").textContent = collapsed ? "▲ Tune" : "▼ Hide";
+  if (!collapsed && isMobileViewport() && $("auditBody") && !$("auditBody").classList.contains("collapsed")) {
+    $("auditBody").classList.add("collapsed");
+    $("auditHeader")?.setAttribute("aria-expanded", "false");
+    if ($("auditToggleLbl")) $("auditToggleLbl").textContent = "▲ Details";
+  }
 });
+$("liveEditorHeader").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    $("liveEditorHeader").click();
+  }
+});
+if ($("btnResetShape")) {
+  $("btnResetShape").addEventListener("click", () => {
+    $("surfaceSmoothness").value = "60";
+    $("symmetryBlend").value = "0";
+    $("squeezeMm").value = "0.0";
+    $("templeSqueeze").value = "0.0";
+    $("flareIn").value = "0.0";
+    $("flareOut").value = "1.5";
+    $("edgeRound").value = "3.0";
+    if ($("cushionTarget")) $("cushionTarget").value = "8.5";
+    if ($("quickSnugSlider")) $("quickSnugSlider").value = "0.0";
+    if ($("valQuickSnug")) $("valQuickSnug").textContent = "Normal";
+    syncLiveControlLabels();
+    commitHistory("Reset shape sliders to defaults");
+    showToast("Reset shape sliders to defaults");
+    scheduleLiveCushionPreview(true);
+  });
+}
 $("btnApplyLive").addEventListener("click", (e) => {
   e.stopPropagation();
   runGenerate();
@@ -1096,19 +2360,30 @@ window.addEventListener("drop", (e) => {
 });
 window.addEventListener("blur", hideGlobalDropOverlay);
 
+function setUploadInlineError(msg) {
+  const el = $("uploadInlineError");
+  if (!el) {
+    if (msg) showToast(msg);
+    return;
+  }
+  el.textContent = msg || "";
+  el.classList.toggle("hidden", !msg);
+}
+
 function setSelectedScans(files) {
+  setUploadInlineError("");
   const valid = [];
   let totalBytes = 0;
   for (const f of files || []) {
     const ext = (f.name.split(".").pop() || "").toLowerCase();
     if (!ALLOWED_SCAN_EXTS.has(ext)) {
-      alert(`Unsupported file "${f.name}". Please upload .ply, .obj, .stl, .glb, or .gltf face scans.`);
+      setUploadInlineError(`Unsupported file "${f.name}". Please upload .ply, .obj, .stl, .glb, or .gltf face scans.`);
       return;
     }
     const sz = f.size || 0;
     const mobileTip = IS_MOBILE_OS ? " Open on desktop to upload larger scans (up to 250 MB/file, 1 GB total)." : "";
     if (sz > MAX_SINGLE_SCAN_BYTES) {
-      alert(`"${f.name}" is ${(sz / (1024 * 1024)).toFixed(0)} MB (max ${MAX_SINGLE_SCAN_MB} MB per individual scan on ${IS_MOBILE_OS ? "mobile" : "desktop"}). Please decimate or export as binary .ply.${mobileTip}`);
+      setUploadInlineError(`"${f.name}" is ${(sz / (1024 * 1024)).toFixed(0)} MB (max ${MAX_SINGLE_SCAN_MB} MB per individual scan on ${IS_MOBILE_OS ? "mobile" : "desktop"}). Please decimate or export as binary .ply.${mobileTip}`);
       return;
     }
     totalBytes += sz;
@@ -1116,11 +2391,11 @@ function setSelectedScans(files) {
   }
   const mobileTip = IS_MOBILE_OS ? " Open on desktop to upload up to 25 scans (1 GB total)." : "";
   if (valid.length > MAX_SCAN_FILES) {
-    alert(`Too many scan files (${valid.length}). Please select up to ${MAX_SCAN_FILES} scans at a time.${mobileTip}`);
+    setUploadInlineError(`Too many scan files (${valid.length}). Please select up to ${MAX_SCAN_FILES} scans at a time.${mobileTip}`);
     return;
   }
   if (totalBytes > MAX_SCAN_TOTAL_BYTES) {
-    alert(`Selected scans total ${(totalBytes / (1024 * 1024)).toFixed(0)} MB (max ${MAX_SCAN_TOTAL_LABEL} total). Please select fewer scans.${mobileTip}`);
+    setUploadInlineError(`Selected scans total ${(totalBytes / (1024 * 1024)).toFixed(0)} MB (max ${MAX_SCAN_TOTAL_LABEL} total). Please select fewer scans.${mobileTip}`);
     return;
   }
   state.scanFiles = valid;
@@ -1138,8 +2413,15 @@ function setProgress(show, stage, pct) {
   $("progressFill").style.width = `${Math.max(0, Math.min(100, pct || 0))}%`;
 }
 
+const _setScannerGpuMode = (active) => {
+  viewer.setPaused(!!active);
+  const glEl = $("glCanvas");
+  if (glEl) glEl.style.visibility = active ? "hidden" : "";
+};
+
 const webcamScanner = new WebcamFaceScanner(api, {
   onComplete: async ({ scan_job_id, report, all_fits }) => {
+    _setScannerGpuMode(false);
     // Forehead card or entered IPD already outputs true millimeters -> keep photogrammetry override off unless uncalibrated
     const photoChk = $("optPhotogrammetryScale");
     if (photoChk && report?.webcam) {
@@ -1156,12 +2438,14 @@ const webcamScanner = new WebcamFaceScanner(api, {
     await applyScanFusionResult(scan_job_id, report);
   },
   onClose: (reason) => {
+    _setScannerGpuMode(false);
     if (reason) showToast(reason);
   },
 });
 
 $("btnOpenWebcamScanner")?.addEventListener("click", () => {
   state.webcamFits = [];
+  _setScannerGpuMode(true);
   webcamScanner.open([]);
 });
 
@@ -1176,8 +2460,21 @@ $("btnSkipToSpacer")?.addEventListener("click", () => {
   showToast("Custom Spacer selected - set your depth and click Generate");
 });
 
+$("btnSkipToIpdPlates")?.addEventListener("click", () => {
+  state.buildIpdPlates = true;
+  applyModeUI("bsb1_ipd_plates", false);
+  if ($("secHardware")) {
+    openStepCard($("secHardware"));
+    ($("wrapBsbIpdPlates") || $("secHardware")).scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  updateBsb1IpdPlateSummaryUI();
+  commitHistory("Switch mode to Custom BSB 1 IPD Plates");
+  showToast("BSB 1 IPD Plates selected - enter Symmetric or Monocular OD/OS and click Generate");
+});
+
 $("btnAddWebcamScan")?.addEventListener("click", () => {
   const prev = Array.isArray(state.webcamFits) ? state.webcamFits : [];
+  _setScannerGpuMode(true);
   webcamScanner.open(prev);
 });
 
@@ -1205,10 +2502,10 @@ function renderWebcamMultiScanChips(rep) {
   let html = fits.map((f, i) => {
     const cls = outliers.has(i) ? "wc-avg-chip outlier" : "wc-avg-chip";
     const tip = outliers.has(i) ? "Excluded outlier" : `${f.quality_grade || "ok"}`;
-    return `<span class="${cls}" title="${escapeHtml(tip)}">Scan #${i + 1}: ${Number(f.solved_ipd_mm).toFixed(1)} mm</span>`;
+    return `<span class="${cls}" title="${escapeHtml(tip)}">Scan #${i + 1}: ${Number(f.solved_ipd_mm).toFixed(3)} mm</span>`;
   }).join("");
   if (ms && ms.count >= 2) {
-    html += `<span class="wc-avg-chip avg">Avg: ${Number(ms.avg_ipd_mm).toFixed(1)} mm (Δ${Number(ms.ipd_spread_mm).toFixed(1)})</span>`;
+    html += `<span class="wc-avg-chip avg">Avg: ${Number(ms.avg_ipd_mm).toFixed(3)} mm (Δ${Number(ms.ipd_spread_mm).toFixed(3)})</span>`;
   }
   chips.innerHTML = html;
   if (addBtn) {
@@ -1221,16 +2518,356 @@ function renderWebcamMultiScanChips(rep) {
   }
 }
 
+function _solve3x3(A, b) {
+  // Gaussian elimination with partial pivoting for tiny 3x3 symmetric SPD Newton step
+  const M = [
+    [A[0], A[1], A[2], b[0]],
+    [A[3], A[4], A[5], b[1]],
+    [A[6], A[7], A[8], b[2]],
+  ];
+  for (let col = 0; col < 3; col++) {
+    let piv = col;
+    let best = Math.abs(M[col][col]);
+    for (let r = col + 1; r < 3; r++) {
+      const a = Math.abs(M[r][col]);
+      if (a > best) { best = a; piv = r; }
+    }
+    if (best < 1e-12) return null;
+    if (piv !== col) { const tmp = M[col]; M[col] = M[piv]; M[piv] = tmp; }
+    const diag = M[col][col];
+    for (let r = col + 1; r < 3; r++) {
+      const f = M[r][col] / diag;
+      for (let c = col; c < 4; c++) M[r][c] -= f * M[col][c];
+    }
+  }
+  const x = [0, 0, 0];
+  for (let r = 2; r >= 0; r--) {
+    let s = M[r][3];
+    for (let c = r + 1; c < 3; c++) s -= M[r][c] * x[c];
+    x[r] = s / M[r][r];
+  }
+  return x;
+}
+
+function _bakeSingleDotWeightsJS(vx, vy, vz, pt, radius, sigma, ownerArr, ownerId) {
+  const n = vx.length;
+  const px = pt[0], py = pt[1], pz = pt[2];
+  const idx = [];
+  const dSub = [];
+  for (let i = 0; i < n; i++) {
+    if (ownerArr[i] !== ownerId) continue;
+    const d = Math.hypot(vx[i] - px, vy[i] - py, vz[i] - pz);
+    if (d <= radius) { idx.push(i); dSub.push(d); }
+  }
+  if (idx.length < 12) {
+    // Fallback to K nearest owned vertices
+    const all = [];
+    for (let i = 0; i < n; i++) {
+      if (ownerArr[i] !== ownerId) continue;
+      all.push([Math.hypot(vx[i] - px, vy[i] - py, vz[i] - pz), i]);
+    }
+    all.sort((a, b) => a[0] - b[0]);
+    const take = Math.min(24, all.length);
+    idx.length = 0;
+    dSub.length = 0;
+    for (let k = 0; k < take; k++) { idx.push(all[k][1]); dSub.push(all[k][0]); }
+  }
+  const m = idx.length;
+  if (m === 0) return { idx: [], q: new Uint8Array(0) };
+
+  const dx = new Float64Array(m), dy = new Float64Array(m), dz = new Float64Array(m);
+  const w0 = new Float64Array(m);
+  const sig = Math.max(sigma, 1e-6);
+  const inv2s2 = 0.5 / (sig * sig);
+  for (let j = 0; j < m; j++) {
+    const vi = idx[j];
+    dx[j] = vx[vi] - px;
+    dy[j] = vy[vi] - py;
+    dz[j] = vz[vi] - pz;
+    w0[j] = Math.exp(-(dSub[j] * dSub[j]) * inv2s2) + 1e-6;
+  }
+
+  let l0 = 0, l1 = 0, l2 = 0;
+  const ridge = 1e-6 * sig * sig;
+  const maxStep = 4.0 / Math.max(sig, 1e-3);
+  const lamCap = 30.0 / Math.max(sig, 1e-3);
+  const w = new Float64Array(m);
+
+  for (let it = 0; it < 20; it++) {
+    let wsum = 0;
+    for (let j = 0; j < m; j++) {
+      const arg = Math.max(-30, Math.min(30, dx[j] * l0 + dy[j] * l1 + dz[j] * l2));
+      w[j] = w0[j] * Math.exp(arg);
+      wsum += w[j];
+    }
+    if (wsum <= 1e-12) break;
+    let ex = 0, ey = 0, ez = 0;
+    for (let j = 0; j < m; j++) {
+      const wn = w[j] / wsum;
+      ex += wn * dx[j]; ey += wn * dy[j]; ez += wn * dz[j];
+    }
+    if (Math.hypot(ex, ey, ez) < 1e-4 * Math.max(sig, 1.0)) break;
+    const H = [ridge, 0, 0, 0, ridge, 0, 0, 0, ridge];
+    for (let j = 0; j < m; j++) {
+      const wn = w[j] / wsum;
+      const cx = dx[j] - ex, cy = dy[j] - ey, cz = dz[j] - ez;
+      H[0] += wn * cx * cx; H[1] += wn * cx * cy; H[2] += wn * cx * cz;
+      H[3] += wn * cy * cx; H[4] += wn * cy * cy; H[5] += wn * cy * cz;
+      H[6] += wn * cz * cx; H[7] += wn * cz * cy; H[8] += wn * cz * cz;
+    }
+    const step = _solve3x3(H, [-ex, -ey, -ez]);
+    if (!step) break;
+    let sn = Math.hypot(step[0], step[1], step[2]);
+    let s0 = step[0], s1 = step[1], s2 = step[2];
+    if (sn > maxStep) { const sc = maxStep / sn; s0 *= sc; s1 *= sc; s2 *= sc; }
+    l0 = Math.max(-lamCap, Math.min(lamCap, l0 + s0));
+    l1 = Math.max(-lamCap, Math.min(lamCap, l1 + s1));
+    l2 = Math.max(-lamCap, Math.min(lamCap, l2 + s2));
+  }
+
+  let wmax = 0;
+  let jMin = 0;
+  for (let j = 0; j < m; j++) {
+    if (dSub[j] < dSub[jMin]) jMin = j;
+    const arg = Math.max(-30, Math.min(30, dx[j] * l0 + dy[j] * l1 + dz[j] * l2));
+    w[j] = w0[j] * Math.exp(arg);
+    if (w[j] > wmax) wmax = w[j];
+  }
+  const q = new Int32Array(m);
+  let qsum = 0;
+  if (wmax <= 1e-12) {
+    q[jMin] = 255;
+    qsum = 255;
+  } else {
+    for (let j = 0; j < m; j++) {
+      q[j] = Math.max(0, Math.min(255, Math.round(255.0 * (w[j] / wmax))));
+      qsum += q[j];
+    }
+    if (qsum === 0) {
+      q[jMin] = 255;
+      qsum = 255;
+    }
+  }
+
+  const tol = 0.002 * Math.max(sig / 1.4, 1e-4);
+  for (let it = 0; it < 36; it++) {
+    let sx = 0, sy = 0, sz = 0;
+    for (let j = 0; j < m; j++) { sx += q[j] * dx[j]; sy += q[j] * dy[j]; sz += q[j] * dz[j]; }
+    const ex = sx / qsum, ey = sy / qsum, ez = sz / qsum;
+    let bestE = Math.hypot(ex, ey, ez);
+    if (bestE < tol) break;
+    let bestJ = -1, bestDelta = 0;
+    for (const delta of [1, -1]) {
+      const nsum = qsum + delta;
+      if (nsum <= 0) continue;
+      for (let j = 0; j < m; j++) {
+        if ((delta === 1 && q[j] >= 255) || (delta === -1 && q[j] <= 0)) continue;
+        const nn = Math.hypot((sx + delta * dx[j]) / nsum, (sy + delta * dy[j]) / nsum, (sz + delta * dz[j]) / nsum);
+        if (nn < bestE - 1e-6) { bestE = nn; bestJ = j; bestDelta = delta; }
+      }
+    }
+    if (bestJ < 0) break;
+    q[bestJ] += bestDelta;
+    qsum += bestDelta;
+  }
+
+  let fsx = 0, fsy = 0, fsz = 0;
+  for (let j = 0; j < m; j++) { fsx += q[j] * dx[j]; fsy += q[j] * dy[j]; fsz += q[j] * dz[j]; }
+  const finalErr = Math.hypot(fsx / Math.max(qsum, 1), fsy / Math.max(qsum, 1), fsz / Math.max(qsum, 1));
+  if (finalErr > dSub[jMin] + tol) {
+    q.fill(0);
+    q[jMin] = 255;
+  }
+
+  const qOut = new Uint8Array(m);
+  for (let j = 0; j < m; j++) qOut[j] = q[j];
+  return { idx, q: qOut };
+}
+
+function bakeLandmarkDotMapJS(vx, vy, vz, lm) {
+  const n = vx.length;
+  const lr = new Uint8Array(n);
+  const lg = new Uint8Array(n);
+  const lb = new Uint8Array(n);
+  if (n === 0 || !lm || !lm.pupil_L || !lm.pupil_R || !lm.nose_tip) return { lr, lg, lb };
+  const pL = lm.pupil_L.map(Number);
+  const pR = lm.pupil_R.map(Number);
+  const nt = lm.nose_tip.map(Number);
+  const ipd = Math.hypot(pL[0] - pR[0], pL[1] - pR[1], pL[2] - pR[2]);
+  if (!Number.isFinite(ipd) || ipd <= 1e-9) return { lr, lg, lb };
+
+  const unitScale = ipd / 64.0;
+  const radius = 5.0 * unitScale;
+  const sigma = 1.4 * unitScale;
+
+  // Voronoi ownership (0 = pupil_L, 1 = pupil_R, 2 = nose_tip)
+  const owner = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = vx[i], y = vy[i], z = vz[i];
+    const dL = (x - pL[0]) ** 2 + (y - pL[1]) ** 2 + (z - pL[2]) ** 2;
+    const dR = (x - pR[0]) ** 2 + (y - pR[1]) ** 2 + (z - pR[2]) ** 2;
+    const dN = (x - nt[0]) ** 2 + (y - nt[1]) ** 2 + (z - nt[2]) ** 2;
+    owner[i] = (dL < dR && dL < dN) ? 0 : (dR < dN ? 1 : 2);
+  }
+
+  // Cyan/Blue dot for pupil_L: (0, round(0.75 * q), q)
+  const dLRes = _bakeSingleDotWeightsJS(vx, vy, vz, pL, radius, sigma, owner, 0);
+  for (let k = 0; k < dLRes.idx.length; k++) {
+    const vi = dLRes.idx[k], q = dLRes.q[k];
+    lr[vi] = 0; lg[vi] = Math.round(0.75 * q); lb[vi] = q;
+  }
+  // Green dot for pupil_R: (0, q, 0)
+  const dRRes = _bakeSingleDotWeightsJS(vx, vy, vz, pR, radius, sigma, owner, 1);
+  for (let k = 0; k < dRRes.idx.length; k++) {
+    const vi = dRRes.idx[k], q = dRRes.q[k];
+    lr[vi] = 0; lg[vi] = q; lb[vi] = 0;
+  }
+  // Yellow dot for nose_tip: (q, q, 0)
+  const dNRes = _bakeSingleDotWeightsJS(vx, vy, vz, nt, radius, sigma, owner, 2);
+  for (let k = 0; k < dNRes.idx.length; k++) {
+    const vi = dNRes.idx[k], q = dNRes.q[k];
+    lr[vi] = q; lg[vi] = q; lb[vi] = 0;
+  }
+  return { lr, lg, lb };
+}
+
+function injectLandmarksIntoPlyBuffer(arrayBuf, lm) {
+  if (!lm || !lm.pupil_L || !lm.pupil_R || !lm.nose_tip) return new Blob([arrayBuf], { type: "application/octet-stream" });
+  const bytes = new Uint8Array(arrayBuf);
+  const marker = "end_header";
+  let headerEnd = -1;
+  let headStr = "";
+  const lim = Math.min(bytes.length, 16384);
+  for (let i = 0; i < lim; i++) {
+    headStr += String.fromCharCode(bytes[i]);
+    if (headStr.endsWith(marker)) {
+      headerEnd = i + 1;
+      if (bytes[headerEnd] === 13) headerEnd++;
+      if (bytes[headerEnd] === 10) headerEnd++;
+      break;
+    }
+  }
+  if (headerEnd < 0) return new Blob([arrayBuf], { type: "application/octet-stream" });
+
+  const pL = lm.pupil_L.map(Number);
+  const pR = lm.pupil_R.map(Number);
+  const nt = lm.nose_tip.map(Number);
+  const ipd = Math.hypot(pL[0] - pR[0], pL[1] - pR[1], pL[2] - pR[2]);
+  const commentLine =
+    `comment sfis_landmarks_v1 ` +
+    `pupil_L=${pL[0].toFixed(3)},${pL[1].toFixed(3)},${pL[2].toFixed(3)} ` +
+    `pupil_R=${pR[0].toFixed(3)},${pR[1].toFixed(3)},${pR[2].toFixed(3)} ` +
+    `nose_tip=${nt[0].toFixed(3)},${nt[1].toFixed(3)},${nt[2].toFixed(3)} ` +
+    `ipd_mm=${ipd.toFixed(2)}`;
+
+  const rawLines = headStr.split(/\r?\n/).filter((ln) => ln.length > 0 && !ln.startsWith("comment sfis_landmarks_v1 "));
+  const fmtIdx = rawLines.findIndex((ln) => ln.startsWith("format "));
+  const isBinLE = fmtIdx >= 0 && rawLines[fmtIdx].includes("binary_little_endian");
+  rawLines.splice(fmtIdx >= 0 ? fmtIdx + 1 : 1, 0, commentLine);
+
+  // Parse vertex element layout to bake/update the hidden auxiliary dot map (`sfis_lm_r/g/b`)
+  const typeSize = (t) => ({ char: 1, uchar: 1, int8: 1, uint8: 1, short: 2, ushort: 2, int16: 2, uint16: 2, int: 4, uint: 4, int32: 4, uint32: 4, float: 4, float32: 4, double: 8, float64: 8 }[t] || 0);
+  let curElem = "";
+  let nVerts = 0;
+  let lastVertPropLine = -1;
+  const vertProps = [];
+  let stride = 0;
+  let layoutOk = isBinLE;
+  for (let i = 0; i < rawLines.length; i++) {
+    const parts = rawLines[i].trim().split(/\s+/);
+    if (parts[0] === "element") {
+      curElem = parts[1];
+      if (curElem === "vertex") nVerts = parseInt(parts[2], 10) || 0;
+    } else if (parts[0] === "property" && curElem === "vertex") {
+      if (parts[1] === "list") { layoutOk = false; break; }
+      const sz = typeSize(parts[1]);
+      if (!sz) { layoutOk = false; break; }
+      vertProps.push({ type: parts[1], name: parts[2], offset: stride, size: sz });
+      stride += sz;
+      lastVertPropLine = i;
+    }
+  }
+
+  const pX = vertProps.find((p) => p.name === "x");
+  const pY = vertProps.find((p) => p.name === "y");
+  const pZ = vertProps.find((p) => p.name === "z");
+  const pLR = vertProps.find((p) => p.name === "sfis_lm_r");
+  const pLG = vertProps.find((p) => p.name === "sfis_lm_g");
+  const pLB = vertProps.find((p) => p.name === "sfis_lm_b");
+  const vertBlockBytes = nVerts * stride;
+
+  if (layoutOk && nVerts > 0 && pX && pY && pZ && headerEnd + vertBlockBytes <= bytes.length) {
+    const dv = new DataView(arrayBuf, headerEnd, vertBlockBytes);
+    const readCoord = (base, prop) => (prop.type === "double" || prop.type === "float64")
+      ? dv.getFloat64(base + prop.offset, true)
+      : dv.getFloat32(base + prop.offset, true);
+    const vx = new Float64Array(nVerts);
+    const vy = new Float64Array(nVerts);
+    const vz = new Float64Array(nVerts);
+    for (let i = 0; i < nVerts; i++) {
+      const base = i * stride;
+      vx[i] = readCoord(base, pX);
+      vy[i] = readCoord(base, pY);
+      vz[i] = readCoord(base, pZ);
+    }
+    const { lr, lg, lb } = bakeLandmarkDotMapJS(vx, vy, vz, lm);
+    const hasExistingChannel = !!(pLR && pLG && pLB && pLR.size === 1 && pLG.size === 1 && pLB.size === 1);
+    const tailBytes = bytes.subarray(headerEnd + vertBlockBytes);
+
+    if (hasExistingChannel) {
+      const newVerts = new Uint8Array(bytes.subarray(headerEnd, headerEnd + vertBlockBytes));
+      for (let i = 0; i < nVerts; i++) {
+        const base = i * stride;
+        newVerts[base + pLR.offset] = lr[i];
+        newVerts[base + pLG.offset] = lg[i];
+        newVerts[base + pLB.offset] = lb[i];
+      }
+      const newHead = new TextEncoder().encode(rawLines.join("\n") + "\n");
+      return new Blob([newHead, newVerts, tailBytes], { type: "application/octet-stream" });
+    } else if (lastVertPropLine >= 0) {
+      rawLines.splice(
+        lastVertPropLine + 1,
+        0,
+        "property uchar sfis_lm_r",
+        "property uchar sfis_lm_g",
+        "property uchar sfis_lm_b",
+      );
+      const newStride = stride + 3;
+      const newVerts = new Uint8Array(nVerts * newStride);
+      const srcVerts = bytes.subarray(headerEnd, headerEnd + vertBlockBytes);
+      for (let i = 0; i < nVerts; i++) {
+        const srcBase = i * stride;
+        const dstBase = i * newStride;
+        newVerts.set(srcVerts.subarray(srcBase, srcBase + stride), dstBase);
+        newVerts[dstBase + stride] = lr[i];
+        newVerts[dstBase + stride + 1] = lg[i];
+        newVerts[dstBase + stride + 2] = lb[i];
+      }
+      const newHead = new TextEncoder().encode(rawLines.join("\n") + "\n");
+      return new Blob([newHead, newVerts, tailBytes], { type: "application/octet-stream" });
+    }
+  }
+
+  const newHead = new TextEncoder().encode(rawLines.join("\n") + "\n");
+  return new Blob([newHead, bytes.subarray(headerEnd)], { type: "application/octet-stream" });
+}
+
 $("btnDownloadFaceScan")?.addEventListener("click", async () => {
   if (!state.scanJobId) return;
   try {
     const url = await api.getScanFileUrl(state.scanJobId, "fused_face_native.ply");
+    const resp = await fetch(url);
+    const buf = await resp.arrayBuffer();
+    const blob = injectLandmarksIntoPlyBuffer(buf, state.landmarks);
+    const dlUrl = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = url;
-    a.download = "steam_frame_webcam_face_scan.ply";
+    a.href = dlUrl;
+    a.download = state.lastScanIsWebcam ? "steam_frame_webcam_face_scan.ply" : "steam_frame_fused_face_scan.ply";
     document.body.appendChild(a);
     a.click();
     a.remove();
+    setTimeout(() => URL.revokeObjectURL(dlUrl), 3000);
+    showToast("Downloaded face scan (.ply) with hidden pupil & nose landmark map embedded");
   } catch (err) {
     alert(`Could not download face scan: ${err.message}`);
   }
@@ -1239,6 +2876,11 @@ $("btnDownloadFaceScan")?.addEventListener("click", async () => {
 $("btnFuseScans").addEventListener("click", async () => {
   state.webcamFits = [];
   if (!state.scanFiles.length) return;
+  const um = $("uploadScanModal");
+  if (um) {
+    um.classList.remove("show");
+    um.classList.add("hidden");
+  }
   $("btnFuseScans").disabled = true;
   setProgress(true, "Loading face scan(s)...", 5);
   try {
@@ -1269,7 +2911,7 @@ async function applyScanFusionResult(scanId, rep) {
   state.basePitchDeg = ss && Number.isFinite(Number(ss.base_pitch_deg)) ? Number(ss.base_pitch_deg) : 0.0;
   $("facePitch").value = "0";
   if ($("valFacePitch")) $("valFacePitch").textContent = "0.0°";
-  if (ss && Number.isFinite(Number(ss.recommended_eye_relief_mm)) && Number(ss.recommended_eye_relief_mm) > Number($("eyeRelief").value)) {
+  if (ss && Number.isFinite(Number(ss.recommended_eye_relief_mm))) {
     $("eyeRelief").value = Number(ss.recommended_eye_relief_mm).toFixed(1);
     if ($("valEyeRelief")) $("valEyeRelief").textContent = `${Number($("eyeRelief").value).toFixed(1)} mm`;
   }
@@ -1277,8 +2919,13 @@ async function applyScanFusionResult(scanId, rep) {
   if ($("scanAlignStatus")) $("scanAlignStatus").classList.remove("hidden");
   if ($("landmarksNeedScan")) $("landmarksNeedScan").classList.add("hidden");
   $("fusionStats").classList.remove("hidden");
-  if ($("optLandmarksVerified")) $("optLandmarksVerified").checked = false;
-  if ($("secLandmarks")) $("secLandmarks").classList.remove("step-done");
+  if ($("secLandmarks")) {
+    // Only show Landmarks & IPD Check for uploaded 3D scan files; webcam scans already verify pupils & IPD!
+    $("secLandmarks").classList.toggle("hidden", !!rep.webcam);
+  }
+  if ($("optLandmarksVerified")) $("optLandmarksVerified").checked = !!rep.webcam;
+  if ($("secLandmarks")) $("secLandmarks").classList.toggle("step-done", !!rep.webcam);
+  renumberVisibleSteps();
   if (rep.webcam) {
     const wc = rep.webcam;
     const ms = wc.multi_scan;
@@ -1304,33 +2951,56 @@ async function applyScanFusionResult(scanId, rep) {
   } else {
     $("statIcp").textContent = `1 scan (${rep.scans[0].detected_unit}, ${rep.fused_tris.toLocaleString()} tris)`;
   }
+  state.lastScanIsWebcam = !!rep.webcam;
   renderWebcamMultiScanChips(rep);
   if ($("btnDownloadFaceScan")) {
-    $("btnDownloadFaceScan").classList.toggle("hidden", !rep.webcam);
+    $("btnDownloadFaceScan").classList.remove("hidden");
+    $("btnDownloadFaceScan").textContent = rep.webcam
+      ? "⬇ Download Webcam Face Scan (.ply)"
+      : "⬇ Download Fused Face Scan (.ply)";
+  }
+  if (!rep.webcam && rep.landmarks_auto && (rep.landmarks_auto.source === "hidden_landmark_dot_map" || rep.landmarks_auto.source === "baked_ply_header")) {
+    const pL = rep.landmarks_auto.pupil_L, pR = rep.landmarks_auto.pupil_R;
+    const ipdEmb = Math.hypot(pL[0] - pR[0], pL[1] - pR[1], pL[2] - pR[2]);
+    showToast(`Recovered embedded pupil & nose landmarks from scan (IPD ${ipdEmb.toFixed(1)} mm)`);
   }
   const faceUrl = await api.getScanFileUrl(scanId, "fused_face_preview.ply");
   await addSceneLayer("face_preview", faceUrl, "Fused Face Scan", [0.85, 0.74, 0.68], "#e2b8a3", { pickable: true, alpha: 1.0, format: "ply" });
-  // If user had standalone Custom Spacer selected before scanning, upgrade to custom cushion + companion spacer!
+  // If user had standalone Custom Spacer or BSB 1 IPD Plates selected before scanning, upgrade cleanly to bundled mode!
   if (state.mode === "stock_spacer") {
     state.buildExtraSpacer = true;
     applyModeUI(state.lastCushionMode || "custom_1piece_tpu", false);
+  } else if (state.mode === "bsb1_ipd_plates") {
+    state.buildIpdPlates = true;
+    applyModeUI(state.lastCushionMode || "custom_1piece_tpu", false);
   }
-  // Auto-hide the Steam Frame headset shell after face fusion so the face scan & landmark dots are unobstructed
+  // Auto-hide the headset & lenses after face fusion so the face scan & landmark dots are unobstructed
   const hsMeta = state.layerMeta.find((x) => x.id === "ref_headset");
-  if (hsMeta) hsMeta.visible = false;
-  if (viewer.layers.has("ref_headset")) viewer.setLayerVisible("ref_headset", false);
+  if (hsMeta) {
+    hsMeta.visible = false;
+    setLayerGroupVisible(hsMeta, false);
+  } else if (viewer.layers.has("ref_headset")) {
+    viewer.setLayerVisible("ref_headset", false);
+  }
+  syncHeadsetVisorLayer(false);
+  syncNoseBlockerVisibility(true);
   renderLayerPanel();
   syncConditionalControls();
   setViewTab("align");
   await updateFaceTransformPreview();
+  if (state.snugnessPreset && state.snugnessPreset !== "off") {
+    await runAutoSnugTight(false);
+  }
   updateLiveEditorVisibility();
   state.lastSnapshot = takeSnapshot();
   viewer.setCameraPreset("face");
-  // Mark Step 2 done & auto-advance directly into focused Step 3: Landmarks & IPD Check
+  // Mark Step 1 done & advance: uploaded scans open Landmarks & IPD Check; webcam scans skip straight to Print Options!
   if ($("secFaceScan")) $("secFaceScan").classList.add("step-done");
   if ($("secLandmarks") && !$("secLandmarks").classList.contains("hidden")) {
     openStepCard($("secLandmarks"));
     $("secLandmarks").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } else if ($("secFaceScan")) {
+    advanceFromStep($("secFaceScan"));
   }
   updateStepSummaryChips();
 }
@@ -1364,10 +3034,8 @@ function setPickMode(which) {
     // Hide EVERY layer except the face scan while editing landmarks so nothing obstructs clicks!
     if (viewer.layers.has("face_preview")) viewer.setLayerAlpha("face_preview", 1.0);
     for (const lm of state.layerMeta) {
-      viewer.setLayerVisible(lm.id, lm.id === "face_preview");
+      setLayerGroupVisible(lm, lm.id === "face_preview");
     }
-    viewer.setLayerVisible("ref_ets_L", false);
-    viewer.setLayerVisible("ref_ets_R", false);
     syncNoseBlockerVisibility(true);
     if (state.lastTransform) {
       viewer.setMarker("m_pL", state.lastTransform.pupil_L_headset, [0.0, 0.9, 1.0], 1.45);
@@ -1386,11 +3054,7 @@ function setPickMode(which) {
     // Restore layers cleanly once landmark editing ends!
     const hasGen = state.layerMeta.some((lm) => lm.id.startsWith("gen_") && lm.visible);
     if (viewer.layers.has("face_preview")) viewer.setLayerAlpha("face_preview", hasGen ? 0.45 : 1.0);
-    for (const lm of state.layerMeta) viewer.setLayerVisible(lm.id, lm.visible);
-    const lL = state.layerMeta.find((x) => x.id === "ref_lens_L");
-    const lR = state.layerMeta.find((x) => x.id === "ref_lens_R");
-    viewer.setLayerVisible("ref_ets_L", lL ? lL.visible : true);
-    viewer.setLayerVisible("ref_ets_R", lR ? lR.visible : true);
+    for (const lm of state.layerMeta) setLayerGroupVisible(lm, lm.visible);
     syncNoseBlockerVisibility(false);
     if (isMobileViewport() && wasPicking && state.mobileViewBeforePick) {
       setMobileView(state.mobileViewBeforePick);
@@ -1413,7 +3077,7 @@ function updateSweetSpotReadout(ss) {
     el.textContent = "Auto-leveled";
     return;
   }
-  el.textContent = `${Number(ss.brow_depth_mm).toFixed(1)} / ${Number(ss.cheek_depth_mm).toFixed(1)} mm`;
+  el.textContent = `${Number(ss.brow_depth_mm).toFixed(3)} / ${Number(ss.cheek_depth_mm).toFixed(3)} mm`;
 }
 
 async function updateFaceTransformPreview(opts = {}) {
@@ -1423,6 +3087,7 @@ async function updateFaceTransformPreview(opts = {}) {
   const solveSweetSpot = !!opts.solveSweetSpot;
   try {
     const d = await api.previewFaceTransform({
+      headset: state.headset,
       scan_job_id: state.scanJobId || null,
       solve_sweet_spot: solveSweetSpot,
       base_pitch_deg: state.basePitchDeg,
@@ -1442,17 +3107,26 @@ async function updateFaceTransformPreview(opts = {}) {
     } else if (d.base_pitch_deg != null) {
       state.basePitchDeg = Number(d.base_pitch_deg);
     }
-    $("statIpd").textContent = `${d.measured_ipd_mm.toFixed(1)} mm`;
-    $("statNose").textContent = `${d.nose_to_lens_plane_mm.toFixed(1)} mm`;
+    $("statIpd").textContent = `${d.measured_ipd_mm.toFixed(3)} mm`;
+    if ($("lblDetectedIpdSub") && d.pd_left_mm != null && d.pd_right_mm != null) {
+      $("lblDetectedIpdSub").textContent = `Monocular: L ${Number(d.pd_left_mm).toFixed(3)} / R ${Number(d.pd_right_mm).toFixed(3)} mm (far IPD)`;
+    }
+    $("statNose").textContent = `${d.nose_to_lens_plane_mm.toFixed(3)} mm`;
     if ($("statIpdScale")) {
       const sf = Number(d.ipd_scale_factor ?? 1.0);
-      $("statIpdScale").textContent = `×${sf.toFixed(3)}`;
+      $("statIpdScale").textContent = `×${sf.toFixed(5)}`;
     }
-    if ($("liveStatIpd")) $("liveStatIpd").textContent = `${d.measured_ipd_mm.toFixed(1)} mm`;
-    if ($("liveStatNose")) $("liveStatNose").textContent = `${d.nose_to_lens_plane_mm.toFixed(1)} mm`;
+    if ($("liveStatIpd")) {
+      $("liveStatIpd").textContent = `${d.measured_ipd_mm.toFixed(3)} mm`;
+      if (d.pd_left_mm != null && d.pd_right_mm != null) {
+        $("liveStatIpd").title = `Monocular PD: Left ${Number(d.pd_left_mm).toFixed(3)} mm / Right ${Number(d.pd_right_mm).toFixed(3)} mm`;
+      }
+    }
+    if ($("liveStatNose")) $("liveStatNose").textContent = `${d.nose_to_lens_plane_mm.toFixed(3)} mm`;
     const clampedIpd = Math.round(Math.min(72, Math.max(58, d.measured_ipd_mm)) * 2) / 2;
     $("ipdAudit").value = clampedIpd.toFixed(1);
     $("valIpdAudit").textContent = `${clampedIpd.toFixed(1)} mm`;
+    syncBsb1IpdInputsFromScan(false);
     updateLensIpdPreview(clampedIpd);
     updateStepSummaryChips();
     viewer.setLayerTransform("face_preview", d.transform_4x4);
@@ -1476,6 +3150,7 @@ function buildConfigFromUI() {
   const is1Piece = state.mode === "custom_1piece_tpu";
   const isSpacer = state.mode === "stock_spacer";
   return {
+    headset: state.headset,
     mode: state.mode,
     enable_amvr_clearance: !!$("optAmvrClearance")?.checked,
     print_target: "fdm",
@@ -1494,6 +3169,10 @@ function buildConfigFromUI() {
     rear_magnet_d: Number($("rearMagnetD").value),
     rear_magnet_depth: Number($("rearMagnetDepth").value),
     spacer_dz_mm: Number($("spacerDz").value),
+    cushion_mount_type: is1Piece ? "pegs" : (state.cushionMountType || "pegs"),
+    cushion_magnet_preset: $("cushionMagnetPreset") ? $("cushionMagnetPreset").value : "5x2",
+    cushion_magnet_d: $("cushionMagnetD") ? Number($("cushionMagnetD").value) : 5.30,
+    cushion_magnet_depth: $("cushionMagnetDepth") ? Number($("cushionMagnetDepth").value) : 2.20,
     peg_mode: is1Piece ? "velcro_pegless" : "pegged",
     peg_preset: pegPreset,
     peg_count: Number($("pegCount").value),
@@ -1518,11 +3197,21 @@ function buildConfigFromUI() {
     hairline_guard: $("optHairlineGuard").checked,
     enable_nose_flaps: state.mode === "custom_1piece_tpu" && !!($("optNoseFlaps") && $("optNoseFlaps").checked),
     nose_blocker_type: state.noseBlockerType || "stock",
-    auto_snug_tight: !!($("optAutoSnugTight") && $("optAutoSnugTight").checked),
+    open_nose_cutout: hsCap("open_nose_cutout") ? !!state.openNoseCutout : false,
+    snugness_preset: state.snugnessPreset || "off",
+    auto_snug_tight: (state.snugnessPreset || "off") !== "off",
     brow_text: $("browText").value.replace(/[^\x20-\x7E]/g, "").trim().slice(0, 18),
-    build_mold: state.mode === "custom_face" ? true : (state.mode === "stock_2piece" && $("optBuildMold").checked),
+    build_mold: (state.mode === "custom_face" || state.mode === "stock_2piece") && !!$("optBuildMold")?.checked,
     build_fit_check_ring: state.mode === "custom_face" && $("optFitRing").checked,
-    build_extra_spacer: (state.mode === "custom_1piece_tpu" || state.mode === "custom_face") && !!state.buildExtraSpacer,
+    build_extra_spacer: hsCap("custom_spacer") && (state.mode === "custom_1piece_tpu" || state.mode === "custom_face") && !!state.buildExtraSpacer,
+    build_ipd_plates: hsCap("bsb1_ipd_plates") && (state.mode === "bsb1_ipd_plates" || !!state.buildIpdPlates),
+    ipd_plate_mode: state.ipdPlateMode || "symmetric",
+    ipd_plate_target_ipd_mm: Number($("ipdPlateTargetIpd")?.value) || 64.0,
+    ipd_plate_od_mm: Number($("ipdPlateOd")?.value) || 32.0,
+    ipd_plate_os_mm: Number($("ipdPlateOs")?.value) || 32.0,
+    ipd_plate_bsb_offset_mm: Number(state.ipdPlateOffset) || 0.0,
+    ipd_plate_print_preset: $("ipdPlatePrintPreset")?.value || "fdm_fine",
+    ipd_plate_emboss_labels: $("optIpdPlateEmboss") ? !!$("optIpdPlateEmboss").checked : true,
   };
 }
 
@@ -1563,7 +3252,7 @@ function setAuditBusy(isBusy) {
       if ($("auditToggleLbl")) $("auditToggleLbl").textContent = state.savedAuditCollapsed ? "▲ Details" : "▼ Hide";
       state.savedAuditCollapsed = null;
     }
-    if ($("btnGenerate")) $("btnGenerate").disabled = false;
+    if ($("btnGenerate")) $("btnGenerate").disabled = !!getActiveHeadset().comingSoon;
     if ($("btnAutoFixAll")) $("btnAutoFixAll").disabled = false;
     if ($("btnApplyLive")) $("btnApplyLive").disabled = false;
     if (btnCancel) btnCancel.classList.add("hidden");
@@ -1598,6 +3287,12 @@ if ($("btnCancelAudit")) {
 }
 
 async function runGenerate(existingOp = null) {
+  const hs = getActiveHeadset();
+  if (hs.comingSoon) {
+    state.downloadAfterGenerate = false;
+    showToast(`${hs.name} interface generation is coming soon.`);
+    return;
+  }
   const isCustomMode = state.mode === "custom_face" || state.mode === "custom_1piece_tpu";
   if (isCustomMode && !state.scanJobId) {
     state.downloadAfterGenerate = false;
@@ -1610,6 +3305,14 @@ async function runGenerate(existingOp = null) {
     openStepCard($("secLandmarks"));
     if ($("secLandmarks")) $("secLandmarks").scrollIntoView({ behavior: "smooth", block: "nearest" });
     showToast("Verify your 3 landmark dots & IPD in Step 2 and check the confirmation box first.");
+    return;
+  }
+  const ipdPlatesSelected = state.headset === "bsb1" && (state.mode === "bsb1_ipd_plates" || !!state.buildIpdPlates);
+  if (ipdPlatesSelected && !$("optIpdPlateRiskAck")?.checked) {
+    state.downloadAfterGenerate = false;
+    openStepCard($("secHardware"));
+    if ($("wrapIpdPlateRiskAck")) $("wrapIpdPlateRiskAck").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    showToast("Please read and acknowledge the experimental / hardware-risk disclaimer in Step 3 first.");
     return;
   }
   const validOp = (existingOp && typeof existingOp.id === "number" && "cancelled" in existingOp) ? existingOp : null;
@@ -1650,7 +3353,7 @@ async function loadJobResultsInto3D(jobId, manifest, audit) {
   if (state.livePreviewAbort) state.livePreviewAbort.abort();
   $("btnApplyLive").classList.add("hidden");
   $("liveStatusPill").textContent = "Synced";
-  $("liveStatusPill").className = "live-pill";
+  $("liveStatusPill").className = "live-status-text";
   api.revokeJobBlobs();
   removeLayersByPrefix("gen_");
   removeLayersByPrefix("conflict_");
@@ -1682,6 +3385,26 @@ async function loadJobResultsInto3D(jobId, manifest, audit) {
     taskFns.push(async () => addSceneLayer("gen_cushion", await jobUrl(parts.cushion_silicone.file),
       "Silicone Cushion", [0.95, 0.65, 0.22], "#f59e0b", { alpha: 0.88, format: "stl", deferRender: true }));
   }
+  if (parts.cushion && !parts.cushion_silicone) {
+    taskFns.push(async () => addSceneLayer("gen_cushion", await jobUrl(parts.cushion.file),
+      "Silicone Cushion", [0.95, 0.65, 0.22], "#f59e0b", { alpha: 0.88, format: "stl", deferRender: true }));
+  }
+  if (parts.ipd_plate_L) {
+    const pL = parts.ipd_plate_L;
+    const lblL = pL.mono_pd_mm != null ? `BSB 1 IPD Plate L (${Number(pL.mono_pd_mm).toFixed(1)} mm)` : "BSB 1 IPD Plate (L)";
+    taskFns.push(async () => {
+      await addSceneLayer("gen_ipd_plate_L", await jobUrl(pL.file), lblL, [0.0, 0.9, 1.0], "#38bdf8", { alpha: 0.96, format: "stl", deferRender: true });
+      if (pL.preview_transform_4x4) viewer.setLayerTransform("gen_ipd_plate_L", pL.preview_transform_4x4);
+    });
+  }
+  if (parts.ipd_plate_R) {
+    const pR = parts.ipd_plate_R;
+    const lblR = pR.mono_pd_mm != null ? `BSB 1 IPD Plate R (${Number(pR.mono_pd_mm).toFixed(1)} mm)` : "BSB 1 IPD Plate (R)";
+    taskFns.push(async () => {
+      await addSceneLayer("gen_ipd_plate_R", await jobUrl(pR.file), lblR, [0.2, 0.95, 0.45], "#34d399", { alpha: 0.96, format: "stl", deferRender: true });
+      if (pR.preview_transform_4x4) viewer.setLayerTransform("gen_ipd_plate_R", pR.preview_transform_4x4);
+    });
+  }
   state.extraSpacerDz = parts.extra_spacer_fdm ? Number(cfg.spacer_dz_mm || 8.0) : 0.0;
   if (parts.extra_spacer_fdm) {
     const dzLbl = Number(cfg.spacer_dz_mm || 8.0).toFixed(1);
@@ -1706,14 +3429,15 @@ async function loadJobResultsInto3D(jobId, manifest, audit) {
   }
 
   for (const c of audit.conflicts || []) {
-    if (!c.stl_file) continue;
+    const cStl = c.stl_file || c.conflict_stl;
+    if (!cStl) continue;
     const isErr = c.severity === "error";
     taskFns.push(async () => addSceneLayer(
       `conflict_${c.id}`,
-      await jobUrl(c.stl_file),
+      await jobUrl(cStl),
       `⚠ ${c.title.slice(0, 26)}`,
-      isErr ? [1.0, 0.12, 0.25] : [1.0, 0.58, 0.08],
-      isErr ? "#ff1e42" : "#f59e0b",
+      isErr ? [1.0, 0.42, 0.06] : [1.0, 0.72, 0.14],
+      isErr ? "#ff6b10" : "#fbbf24",
       { isConflict: true, conflictId: c.id, alpha: 0.95, emissive: 0.75, format: "stl", deferRender: true },
     ));
   }
@@ -1731,12 +3455,24 @@ async function loadJobResultsInto3D(jobId, manifest, audit) {
     await Promise.all(taskFns.map((fn) => fn()));
   }
   if (viewer.layers.has("face_preview")) viewer.setLayerAlpha("face_preview", 0.45);
-  // Restore headset & Light Blocker visibility in 3D Result view once the generated facial cushion pops up
+  // Restore headset & Light Blocker visibility in 3D Result view once the generated parts pop up
   const hsMetaRes = state.layerMeta.find((x) => x.id === "ref_headset");
-  if (hsMetaRes) hsMetaRes.visible = true;
+  if (hsMetaRes) {
+    hsMetaRes.visible = true;
+    setLayerGroupVisible(hsMetaRes, true);
+  }
   if (viewer.layers.has("ref_headset")) {
+    const hsAlpha = cfg.mode === "bsb1_ipd_plates" ? 0.26 : 1.0;
     viewer.setLayerVisible("ref_headset", true);
-    viewer.setLayerAlpha("ref_headset", 1.0);
+    // In standalone IPD Plates mode, render the Beyond 1 shell translucent so both internal plates shine clearly!
+    viewer.setLayerAlpha("ref_headset", hsAlpha);
+    syncHeadsetVisorLayer(true, hsAlpha);
+  }
+  if (manifest.ipd_plates?.optic_shifts_mm) {
+    const dxL = Number(manifest.ipd_plates.optic_shifts_mm.L_dx) || 0.0;
+    const dxR = Number(manifest.ipd_plates.optic_shifts_mm.R_dx) || 0.0;
+    viewer.setLayerTransform("ref_lens_L", [[1,0,0,dxL],[0,1,0,0],[0,0,1,0],[0,0,0,1]]);
+    viewer.setLayerTransform("ref_lens_R", [[1,0,0,dxR],[0,1,0,0],[0,0,1,0],[0,0,0,1]]);
   }
   const ngMetaRes = state.layerMeta.find((x) => x.id === "ref_nose_gasket");
   if (ngMetaRes) ngMetaRes.visible = true;
@@ -1769,8 +3505,12 @@ async function loadJobResultsInto3D(jobId, manifest, audit) {
 
   setViewTab("result");
 
+  // Default custom gasket/cushion builds directly to the eye-side ("back") view behind the head
+  // so the face-to-cushion contact seal & Fit Heatmap are immediately clear!
+  const resultCamPreset = (cfg.mode === "custom_face" || cfg.mode === "custom_1piece_tpu") ? "back" : "iso";
+
   // On mobile phones, collapse floating drawers & switch to full 3D view BEFORE framing camera
-  // so setCameraPreset("iso") reads the full portrait aspect ratio and zooms out cleanly!
+  // so setCameraPreset reads the full portrait aspect ratio and zooms out cleanly!
   if (isMobileViewport()) {
     if ($("liveEditorBody")) {
       $("liveEditorBody").classList.add("collapsed");
@@ -1781,9 +3521,9 @@ async function loadJobResultsInto3D(jobId, manifest, audit) {
       if ($("auditToggleLbl")) $("auditToggleLbl").textContent = "▲ Details";
     }
     setMobileView("viewer");
-    requestAnimationFrame(() => viewer.setCameraPreset("iso"));
+    requestAnimationFrame(() => viewer.setCameraPreset(resultCamPreset));
   } else {
-    viewer.setCameraPreset("iso");
+    viewer.setCameraPreset(resultCamPreset);
   }
 
   if (state.downloadAfterGenerate) {
@@ -1795,21 +3535,37 @@ async function loadJobResultsInto3D(jobId, manifest, audit) {
 function inferAutofix(conflict) {
   if (conflict.autofix && conflict.autofix.patch) return conflict.autofix;
   // Smart fallback for pre-existing audit reports without stored autofix metadata
+  const hs = getActiveHeadset();
+  const erMax = hs.erMax || 25;
   const curEr = Number($("eyeRelief").value);
   const curDz = Number($("spacerDz").value);
   const upHalf = (v) => Math.ceil(v * 2) / 2;
-  const d = conflict.min_clearance_mm ?? 0;
-  if (conflict.id === "face_vs_lenses") {
-    const er = Math.min(25, upHalf(curEr + Math.abs(d) + 2.5));
+  const d = conflict.min_clearance_mm ?? conflict.min_dist_mm ?? 0;
+  if (
+    conflict.id === "face_vs_lenses" ||
+    conflict.id === "face_lens_collision" ||
+    conflict.id === "face_et2e_collision" ||
+    conflict.id === "face_nose_collision"
+  ) {
+    const er = Math.min(erMax, upHalf(curEr + Math.abs(d) + 2.2));
     return { label: `Auto-Fix (Eye Relief → ${er.toFixed(1)} mm)`, patch: { eye_relief_mm: er } };
   }
-  if (conflict.id === "face_vs_lenses_tight") {
-    const er = Math.min(25, upHalf(curEr + Math.max(1.5, 2.5 - d)));
+  if (
+    conflict.id === "face_vs_lenses_tight" ||
+    conflict.id === "face_lens_tight" ||
+    conflict.id === "face_et2e_tight" ||
+    conflict.id === "face_nose_tight"
+  ) {
+    const er = Math.min(erMax, upHalf(curEr + Math.max(1.0, 2.2 - d)));
     return { label: `Auto-Fix (Eye Relief → ${er.toFixed(1)} mm)`, patch: { eye_relief_mm: er } };
   }
   if (conflict.id === "face_vs_amvr") {
-    const er = Math.min(25, upHalf(curEr + Math.abs(d) + 1.5));
+    const er = Math.min(erMax, upHalf(curEr + Math.abs(d) + 1.5));
     return { label: `Auto-Fix (Eye Relief → ${er.toFixed(1)} mm)`, patch: { eye_relief_mm: er } };
+  }
+  if (conflict.id === "thin_forehead" || conflict.id === "brow_cheek_balance") {
+    const er = Math.min(erMax, upHalf(curEr + 1.5));
+    return { label: "Auto-Fix (Balance Pitch & Eye Relief)", patch: { face_pitch_deg: 0.0, eye_relief_mm: er } };
   }
   if (conflict.id === "amvr_rx_inserts") {
     if (state.mode === "stock_spacer") {
@@ -1822,8 +3578,14 @@ function inferAutofix(conflict) {
     const dz = Math.min(16, upHalf(Math.max(curDz + 1.5, 8.5)));
     return { label: `Auto-Fix (ΔZ→${dz}mm, Ø5×2)`, patch: { spacer_dz_mm: dz, magnet_preset: "5x2", magnet_d: 5.3, magnet_depth: 2.2 } };
   }
-  if (conflict.id === "valve_optics" || conflict.id === "prox_window") {
-    const er = Math.min(25, upHalf(curEr + 2.0));
+  if (
+    conflict.id === "valve_optics" ||
+    conflict.id === "prox_window" ||
+    conflict.id === "bsb_optics_collision" ||
+    conflict.id === "bsb2e_et_collision" ||
+    conflict.id === "bsb_proxy_collision"
+  ) {
+    const er = Math.min(erMax, upHalf(curEr + 1.5));
     return { label: `Auto-Fix (Flare→0, Relief→${er}mm)`, patch: { flare_in_mm: 0.0, eye_relief_mm: er } };
   }
   return null;
@@ -1867,11 +3629,11 @@ function renderAuditDrawer(jobId, audit) {
   } else if (st === "warn") {
     badge.innerHTML = `<span class="dot warn"></span><span>${Number(audit.warnings) || 0} Warning(s) Detected • Click to Inspect in 3D</span>`;
   } else {
-    badge.innerHTML = `<span class="dot fail"></span><span>${Number(audit.errors) || 0} COLLISION CONFLICT(S) DETECTED • Shown in Red!</span>`;
+    badge.innerHTML = `<span class="dot fail"></span><span>${Number(audit.errors) || 0} COLLISION CONFLICT(S) DETECTED • Shown in Orange!</span>`;
   }
 
   const fixableAll = (audit.conflicts || []).map((c) => inferAutofix(c)).filter(Boolean);
-  $("btnAutoFixAll").classList.toggle("hidden", fixableAll.length === 0);
+  $("btnAutoFixAll").classList.toggle("hidden", fixableAll.length < 2);
 
   const cBox = $("conflictsList");
   cBox.innerHTML = "";
@@ -1879,17 +3641,21 @@ function renderAuditDrawer(jobId, audit) {
     for (const c of audit.conflicts) {
       const card = document.createElement("div");
       card.className = `conflict-card ${c.severity === "warning" ? "warning" : ""}`;
-      const metric = c.volume_mm3 != null ? `${Number(c.volume_mm3).toFixed(2)} mm³` : `${Number(c.min_clearance_mm).toFixed(2)} mm`;
+      const clrVal = c.min_clearance_mm ?? c.min_dist_mm;
+      const metric = c.volume_mm3 != null
+        ? `${Number(c.volume_mm3).toFixed(1)} mm³`
+        : `${Number(clrVal ?? 0).toFixed(1)} mm`;
       const fix = inferAutofix(c);
+      const fixBtnLabel = fix?.label ? `⚡ ${fix.label.replace(/^Auto-Fix\s*/i, "")}` : "⚡ Auto-Fix";
       card.innerHTML = `
         <div class="conflict-title">
-          <span>${c.severity === "error" ? "🔴" : "🟠"} ${escapeHtml(c.title)}</span>
+          <span>${c.severity === "error" ? "🟠" : "🟡"} ${escapeHtml(c.title)}</span>
           <span>${escapeHtml(metric)}</span>
         </div>
         <div class="conflict-desc">${escapeHtml(c.description)}</div>
         <div class="conflict-foot">
           <div class="conflict-fix">💡 ${escapeHtml(c.fix_hint)}</div>
-          ${fix ? `<button type="button" class="btn-autofix" title="${escapeHtml(fix.label)}">⚡ Auto-Fix</button>` : ""}
+          ${fix ? `<button type="button" class="btn-autofix" title="${escapeHtml(fix.label)}">${escapeHtml(fixBtnLabel)}</button>` : ""}
         </div>
       `;
       card.addEventListener("click", () => {
@@ -1897,7 +3663,8 @@ function renderAuditDrawer(jobId, audit) {
         card.classList.add("selected");
         viewer.focusedConflictId = c.id;
         viewer.requestRender();
-        if (c.center) viewer.focusOnPoint(c.center, 85);
+        const focusPt = c.center || c.centroid;
+        if (focusPt) viewer.focusOnPoint(focusPt, 85);
       });
       const fixBtn = card.querySelector(".btn-autofix");
       if (fixBtn) {
@@ -1910,20 +3677,55 @@ function renderAuditDrawer(jobId, audit) {
     }
   }
 
+  const humanCheckLabel = (lbl) => {
+    const s = String(lbl || "");
+    if (/^Manifold:/i.test(s)) return "Printable, watertight mesh";
+    if (/Bare Optics/i.test(s)) return "Clears the lenses";
+    if (/AMVR/i.test(s)) return "Clears AMVR Rx inserts";
+    if (/PROX_WINDOW|Proximity Sensor/i.test(s)) return "Doesn't block the wear sensor";
+    if (/Brow vs\. Cheek/i.test(s)) return "Even pressure, brow vs. cheeks";
+    if (/Hair/i.test(s)) return "No hair caught in the scan";
+    if (/Straight-Pull/i.test(s)) return "Clean magnetic snap-in fit";
+    if (/Magnet Pocket Separation/i.test(s)) return "Magnet pocket clearance";
+    return s;
+  };
   const chBox = $("checksList");
   chBox.innerHTML = "";
+  const passedChecks = [];
+  const otherChecks = [];
   for (const ch of audit.checks || []) {
+    const safeStatus = ["pass", "warn", "fail"].includes(ch.status) ? ch.status : "warn";
+    if (safeStatus === "pass") passedChecks.push(ch);
+    else otherChecks.push({ ch, safeStatus });
+  }
+  const renderCheckRow = (ch, safeStatus) => {
     const row = document.createElement("div");
     row.className = "check-row";
-    const safeStatus = ["pass", "warn", "fail"].includes(ch.status) ? ch.status : "warn";
     row.innerHTML = `
-      <span>${escapeHtml(ch.label)}</span>
+      <span>${escapeHtml(humanCheckLabel(ch.label))}</span>
       <span style="display:flex; align-items:center; gap:7px;">
-        <span style="color:var(--muted);">${escapeHtml(ch.value)}</span>
+        <span style="color:var(--muted);">${escapeHtml(ch.value ?? ch.metric ?? "")}</span>
         <span class="chk-tag ${safeStatus}">${escapeHtml(safeStatus.toUpperCase())}</span>
       </span>
     `;
-    chBox.appendChild(row);
+    return row;
+  };
+  for (const { ch, safeStatus } of otherChecks) {
+    chBox.appendChild(renderCheckRow(ch, safeStatus));
+  }
+  if (passedChecks.length > 0) {
+    const det = document.createElement("details");
+    det.className = "audit-passed-details";
+    const sum = document.createElement("summary");
+    sum.textContent = `✓ ${passedChecks.length} check${passedChecks.length === 1 ? "" : "s"} passed`;
+    det.appendChild(sum);
+    const listWrap = document.createElement("div");
+    listWrap.className = "audit-passed-list";
+    for (const ch of passedChecks) {
+      listWrap.appendChild(renderCheckRow(ch, "pass"));
+    }
+    det.appendChild(listWrap);
+    chBox.appendChild(det);
   }
 
   if (st === "pass") {
@@ -1948,6 +3750,7 @@ function setViewTab(view) {
       const showHs = hsMeta ? hsMeta.visible : false;
       viewer.setLayerVisible("ref_headset", showHs);
       viewer.setLayerAlpha("ref_headset", 0.20);
+      syncHeadsetVisorLayer(showHs, 0.20);
     }
     syncNoseBlockerVisibility(true);
     if (state.lastTransform) {
@@ -1959,12 +3762,10 @@ function setViewTab(view) {
     setPickMode(null);
     viewer.clearMarkers();
     if (viewer.layers.has("face_preview")) viewer.setLayerAlpha("face_preview", 0.45);
-    if (viewer.layers.has("ref_headset")) viewer.setLayerAlpha("ref_headset", 1.0);
-    for (const lm of state.layerMeta) viewer.setLayerVisible(lm.id, lm.visible);
-    const lL = state.layerMeta.find((x) => x.id === "ref_lens_L");
-    const lR = state.layerMeta.find((x) => x.id === "ref_lens_R");
-    viewer.setLayerVisible("ref_ets_L", lL ? lL.visible : true);
-    viewer.setLayerVisible("ref_ets_R", lR ? lR.visible : true);
+    const hsAlpha = state.mode === "bsb1_ipd_plates" && state.activeJobId ? 0.26 : 1.0;
+    if (viewer.layers.has("ref_headset")) viewer.setLayerAlpha("ref_headset", hsAlpha);
+    for (const lm of state.layerMeta) setLayerGroupVisible(lm, lm.visible);
+    syncHeadsetVisorLayer(null, hsAlpha);
     syncNoseBlockerVisibility(false);
     syncExtraSpacerPreviewShift();
   }
@@ -1997,7 +3798,12 @@ if ($("btnCamViews")) {
     }
   });
 }
-document.querySelectorAll("[data-cam]").forEach((b) => b.addEventListener("click", () => {
+document.querySelectorAll("[data-cam]").forEach((b) => b.addEventListener("click", (e) => {
+  if (b.dataset.ripcordSuppress === "1") {
+    b.dataset.ripcordSuppress = "0";
+    e.preventDefault();
+    return;
+  }
   viewer.setCameraPreset(b.dataset.cam);
   closeCamViewsDropdown();
 }));
@@ -2006,7 +3812,19 @@ $("chkXrayConflicts").addEventListener("change", (e) => { viewer.xrayConflicts =
 $("auditHeader").addEventListener("click", (e) => {
   if (e.target.closest("#btnAutoFixAll")) return;
   const collapsed = $("auditBody").classList.toggle("collapsed");
+  $("auditHeader").setAttribute("aria-expanded", String(!collapsed));
   $("auditToggleLbl").textContent = collapsed ? "▲ Details" : "▼ Hide";
+  if (!collapsed && isMobileViewport() && $("liveEditorBody") && !$("liveEditorBody").classList.contains("collapsed")) {
+    $("liveEditorBody").classList.add("collapsed");
+    $("liveEditorHeader")?.setAttribute("aria-expanded", "false");
+    if ($("liveToggleLbl")) $("liveToggleLbl").textContent = "▲ Tune";
+  }
+});
+$("auditHeader").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    $("auditHeader").click();
+  }
 });
 
 $("btnAutoFixAll").addEventListener("click", (e) => {
@@ -2019,7 +3837,7 @@ $("btnUndo").addEventListener("click", doUndo);
 $("btnRedo").addEventListener("click", doRedo);
 document.addEventListener("keydown", (e) => {
   const tag = (e.target && e.target.tagName) || "";
-  if (tag === "INPUT" && e.target.type === "text") return;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
   if ((e.ctrlKey || e.metaKey) && !e.altKey) {
     const k = e.key.toLowerCase();
     if (k === "z" && !e.shiftKey) { e.preventDefault(); doUndo(); }
@@ -2040,8 +3858,8 @@ for (const container of [document.querySelector(".sidebar"), $("liveEditorCard")
       $("btnApplyLive").classList.remove("hidden");
       const pill = $("liveStatusPill");
       if (pill && !pill.classList.contains("busy")) {
-        pill.textContent = "Rebuild needed";
-        pill.className = "live-pill dirty";
+        pill.textContent = "Unsaved changes";
+        pill.className = "live-status-text dirty";
       }
     }
     syncDownloadDirtyState();
@@ -2054,8 +3872,12 @@ function formatZipDownloadName() {
   const yyyy = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, "0");
   const dd = String(d.getDate()).padStart(2, "0");
-  const base = state.mode === "stock_spacer" ? "Custom Frame Spacer" : "Custom Frame Cushion";
-  return `${base} (${yyyy}-${mm}-${dd}).zip`;
+  const hs = getActiveHeadset();
+  let kind = "Cushion";
+  if (state.mode === "stock_spacer") kind = "Spacer";
+  else if (state.mode === "bsb1_ipd_plates") kind = "IPD Plates";
+  else if (hs.id === "bsb1" && state.buildIpdPlates) kind = "Cushion + IPD Plates";
+  return `${hs.zipPrefix} ${kind} (${yyyy}-${mm}-${dd}).zip`;
 }
 
 function triggerZipFileDownload() {
@@ -2153,6 +3975,13 @@ function applyConfigToUI(cfg) {
   if (cfg.rear_magnet_preset) $("rearMagnetPreset").value = cfg.rear_magnet_preset;
   if (cfg.rear_magnet_d != null) $("rearMagnetD").value = cfg.rear_magnet_d;
   if (cfg.rear_magnet_depth != null) $("rearMagnetDepth").value = cfg.rear_magnet_depth;
+  if (cfg.cushion_mount_type) {
+    state.cushionMountType = cfg.cushion_mount_type === "magnets" ? "magnets" : "pegs";
+    setSegmented("segCushionMountType", state.cushionMountType);
+  }
+  if (cfg.cushion_magnet_preset && $("cushionMagnetPreset")) $("cushionMagnetPreset").value = cfg.cushion_magnet_preset;
+  if (cfg.cushion_magnet_d != null && $("cushionMagnetD")) $("cushionMagnetD").value = cfg.cushion_magnet_d;
+  if (cfg.cushion_magnet_depth != null && $("cushionMagnetDepth")) $("cushionMagnetDepth").value = cfg.cushion_magnet_depth;
   if (cfg.peg_mode) { state.pegMode = "pegged"; }
   if (cfg.peg_preset) $("pegPreset").value = cfg.peg_preset;
   if (cfg.peg_count != null) $("pegCount").value = cfg.peg_count;
@@ -2186,11 +4015,40 @@ function applyConfigToUI(cfg) {
   if (cfg.hairline_guard != null) $("optHairlineGuard").checked = !!cfg.hairline_guard;
   if (cfg.enable_nose_flaps != null && $("optNoseFlaps")) $("optNoseFlaps").checked = !!cfg.enable_nose_flaps;
   if (cfg.nose_blocker_type != null) setNoseBlockerType(cfg.nose_blocker_type);
-  if (cfg.auto_snug_tight != null && $("optAutoSnugTight")) $("optAutoSnugTight").checked = !!cfg.auto_snug_tight;
+  if (cfg.open_nose_cutout != null) setOpenNoseCutout(!!cfg.open_nose_cutout, { silent: true });
+  if (cfg.snugness_preset != null) {
+    setSnugnessPreset(cfg.snugness_preset, { silent: true });
+  } else if (cfg.auto_snug_tight != null) {
+    setSnugnessPreset(cfg.auto_snug_tight ? "standard" : "off", { silent: true });
+  }
   syncLiveControlLabels();
   if (cfg.build_mold != null) $("optBuildMold").checked = cfg.build_mold;
   if (cfg.build_fit_check_ring != null) $("optFitRing").checked = cfg.build_fit_check_ring;
   if (cfg.build_extra_spacer != null) state.buildExtraSpacer = !!cfg.build_extra_spacer;
+  if (cfg.build_ipd_plates != null) state.buildIpdPlates = !!cfg.build_ipd_plates;
+  if (cfg.ipd_plate_mode) {
+    state.ipdPlateMode = cfg.ipd_plate_mode === "monocular" ? "monocular" : "symmetric";
+    setSegmented("segIpdPlateMode", state.ipdPlateMode);
+  }
+  if (cfg.ipd_plate_target_ipd_mm != null && $("ipdPlateTargetIpd")) {
+    $("ipdPlateTargetIpd").value = Number(cfg.ipd_plate_target_ipd_mm).toFixed(1);
+  }
+  if (cfg.ipd_plate_od_mm != null && $("ipdPlateOd")) {
+    $("ipdPlateOd").value = Number(cfg.ipd_plate_od_mm).toFixed(1);
+  }
+  if (cfg.ipd_plate_os_mm != null && $("ipdPlateOs")) {
+    $("ipdPlateOs").value = Number(cfg.ipd_plate_os_mm).toFixed(1);
+  }
+  if (cfg.ipd_plate_bsb_offset_mm != null) {
+    state.ipdPlateOffset = Number(cfg.ipd_plate_bsb_offset_mm) || 0.0;
+    setSegmented("segIpdPlateOffset", String(state.ipdPlateOffset));
+  }
+  if (cfg.ipd_plate_print_preset && $("ipdPlatePrintPreset")) {
+    $("ipdPlatePrintPreset").value = cfg.ipd_plate_print_preset;
+  }
+  if (cfg.ipd_plate_emboss_labels != null && $("optIpdPlateEmboss")) {
+    $("optIpdPlateEmboss").checked = !!cfg.ipd_plate_emboss_labels;
+  }
   if (cfg.brow_text != null) $("browText").value = cfg.brow_text;
   syncConditionalControls();
   updateLiveEditorVisibility();
@@ -2220,19 +4078,23 @@ $("cfgFileInput").addEventListener("change", async (e) => {
 });
 
 if ($("btnResetPose")) {
-  $("btnResetPose").addEventListener("click", () => {
+  $("btnResetPose").addEventListener("click", async () => {
     const recEr = state.sweetSpot && Number.isFinite(Number(state.sweetSpot.recommended_eye_relief_mm))
-      ? Number(state.sweetSpot.recommended_eye_relief_mm) : 16.5;
+      ? Number(state.sweetSpot.recommended_eye_relief_mm) : 12.5;
     $("eyeRelief").value = recEr.toFixed(1);
     $("facePitch").value = "0";
     $("shiftX").value = "0";
     $("shiftY").value = "0";
     $("shiftZ").value = "0";
     syncLiveControlLabels();
-    updateFaceTransformPreview({ solveSweetSpot: true });
-    scheduleLiveCushionPreview(true);
+    await updateFaceTransformPreview({ solveSweetSpot: true });
+    if (state.snugnessPreset && state.snugnessPreset !== "off") {
+      await runAutoSnugTight(true);
+    } else {
+      scheduleLiveCushionPreview(true);
+      showToast(`Reset to optical sweet spot (${recEr.toFixed(1)} mm relief, 0.0° pitch)`);
+    }
     commitHistory("Reset face position to sweet spot");
-    showToast(`Reset to optical sweet spot (${recEr.toFixed(1)} mm relief, 0.0° pitch)`);
   });
 }
 
@@ -2355,9 +4217,24 @@ if ($("welcomeModal")) {
     if (e.target === $("welcomeModal")) closeWelcomeModal();
   });
 }
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && $("welcomeModal")?.classList.contains("show")) {
+if ($("btnWelcomeStartWebcam")) {
+  $("btnWelcomeStartWebcam").addEventListener("click", () => {
     closeWelcomeModal();
+    $("btnOpenWebcamScanner")?.click();
+  });
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if ($("webcamScannerModal")?.classList.contains("show")) {
+    $("btnWcClose")?.click();
+    return;
+  }
+  for (const id of ["slicingTipsModal", "conflictZipModal", "staleZipModal", "slicesModal", "welcomeModal"]) {
+    const m = $(id);
+    if (m?.classList.contains("show")) {
+      m.classList.remove("show");
+      return;
+    }
   }
 });
 
@@ -2437,13 +4314,1118 @@ document.querySelectorAll("[data-mobile-mode]").forEach((btn) => {
 if ($("btnMobileGuide")) {
   $("btnMobileGuide").addEventListener("click", () => openWelcomeModal());
 }
+if ($("btnFitHeatmap")) {
+  $("btnFitHeatmap").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const btn = $("btnFitHeatmap");
+    const next = !btn.classList.contains("active");
+    btn.classList.toggle("active", next);
+    viewer.setFitHeatmap(next);
+  });
+}
+// Upload 3D Scan modal launch/close wiring
+if ($("btnOpenUploadModal") && $("uploadScanModal")) {
+  const upModal = $("uploadScanModal");
+  const openUploadModal = () => {
+    upModal.classList.remove("hidden");
+    upModal.classList.add("show");
+  };
+  const closeUploadModal = () => {
+    upModal.classList.remove("show");
+    upModal.classList.add("hidden");
+    setUploadInlineError("");
+  };
+  $("btnOpenUploadModal").addEventListener("click", openUploadModal);
+  $("btnCloseUploadModal")?.addEventListener("click", closeUploadModal);
+  upModal.addEventListener("click", (e) => {
+    if (e.target === upModal) closeUploadModal();
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && upModal.classList.contains("show")) closeUploadModal();
+  });
+}
+
+// Brand logo interaction hook
+// Visuals stay synced to the audio clip length (~6.0s); clicking the eye once more stops both immediately.
+// Quick Snugness surface slider (offsets Overall & Temple snugness smoothly around the active material preset)
+const quickSnugEl = $("quickSnugSlider");
+if (quickSnugEl) {
+  let baseSq = 0.0;
+  let baseTempleSq = 0.0;
+  const syncQuickSnugLabel = (v) => {
+    const lbl = $("valQuickSnug");
+    if (!lbl) return;
+    if (Math.abs(v) < 0.05) lbl.textContent = "Normal";
+    else lbl.textContent = v > 0 ? `Snugger (+${v.toFixed(2)} mm)` : `Looser (${v.toFixed(2)} mm)`;
+  };
+  quickSnugEl.addEventListener("pointerdown", () => {
+    const curOff = Number(quickSnugEl.value) || 0;
+    baseSq = (Number($("squeezeMm")?.value) || 0) - curOff;
+    baseTempleSq = (Number($("templeSqueeze")?.value) || 0) - curOff;
+  });
+  quickSnugEl.addEventListener("input", () => {
+    const off = Number(quickSnugEl.value) || 0;
+    syncQuickSnugLabel(off);
+    const sqEl = $("squeezeMm");
+    const tsEl = $("templeSqueeze");
+    if (sqEl) {
+      const nextSq = Math.max(-1.0, Math.min(2.5, baseSq + off));
+      sqEl.value = String(nextSq);
+      if ($("valSqueeze")) $("valSqueeze").textContent = `${nextSq.toFixed(2)} mm`;
+    }
+    if (tsEl) {
+      const nextTs = Math.max(0.0, Math.min(3.0, baseTempleSq + off));
+      tsEl.value = String(nextTs);
+      if ($("valTempleSq")) $("valTempleSq").textContent = `${nextTs.toFixed(2)} mm`;
+    }
+    scheduleLiveCushionPreview();
+  });
+  quickSnugEl.addEventListener("change", () => commitHistory("Adjust Snugness"));
+  document.querySelectorAll(".preset-pill[data-mat-preset]").forEach((pBtn) => {
+    pBtn.addEventListener("click", () => {
+      quickSnugEl.value = "0";
+      syncQuickSnugLabel(0);
+    });
+  });
+}
+
+// Advanced Gear Toggle for Shape Sliders + Face Position
+$("btnTunerAdvancedGear")?.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  const panel = $("tunerAdvancedPanel");
+  const btn = $("btnTunerAdvancedGear");
+  if (!panel || !btn) return;
+  const willShow = panel.classList.contains("hidden");
+  panel.classList.toggle("hidden", !willShow);
+  btn.classList.toggle("active", willShow);
+  btn.setAttribute("aria-expanded", String(willShow));
+});
+
+// "Let me break it" toggle: unlocks wide experimental ranges on cushion & face position sliders
+{
+  const SLIDER_LIMITS = [
+    ["squeezeMm", -1.0, 2.5, -6.0, 8.0],
+    ["templeSqueeze", 0.0, 3.0, -4.0, 8.0],
+    ["flareIn", 0.0, 2.5, -1.5, 6.0],
+    ["flareOut", 0.0, 4.0, -2.0, 10.0],
+    ["edgeRound", 1.5, 4.0, 0.5, 7.0],
+    ["cushionTarget", 5.0, 14.0, 2.0, 28.0],
+    ["eyeRelief", 6.0, 25.0, 2.0, 40.0],
+    ["facePitch", -12.0, 12.0, -30.0, 30.0],
+    ["shiftX", -10.0, 10.0, -25.0, 25.0],
+    ["shiftY", -10.0, 10.0, -25.0, 25.0],
+    ["shiftZ", -8.0, 8.0, -20.0, 20.0],
+  ];
+  let limitsUnlocked = false;
+  $("btnLetMeBreakIt")?.addEventListener("click", () => {
+    limitsUnlocked = !limitsUnlocked;
+    const btn = $("btnLetMeBreakIt");
+    if (btn) {
+      btn.classList.toggle("is-unlocked", limitsUnlocked);
+      btn.setAttribute("aria-pressed", String(limitsUnlocked));
+      btn.textContent = limitsUnlocked ? "Restore limits" : "Let me break it";
+      btn.title = limitsUnlocked
+        ? "Wide experimental slider ranges unlocked! Click to restore safe defaults."
+        : "Unlock wide experimental ranges on all cushion and face position sliders";
+    }
+    for (const [id, safeMin, safeMax, wildMin, wildMax] of SLIDER_LIMITS) {
+      const inp = $(id);
+      if (!inp) continue;
+      const nextMin = limitsUnlocked ? wildMin : safeMin;
+      const nextMax = limitsUnlocked ? wildMax : safeMax;
+      inp.min = String(nextMin);
+      inp.max = String(nextMax);
+      const cur = Number(inp.value);
+      if (Number.isFinite(cur) && (cur < nextMin || cur > nextMax)) {
+        inp.value = String(Math.max(nextMin, Math.min(nextMax, cur)));
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
+  });
+}
+
+// Egg Hunter Registry (unlocks bottom-right 🥚 menu on first discovery, zero hints for unfound eggs!)
+const EGG_CATALOG = [
+  { id: "rainbow", label: "Rainbow Party", kind: "action" },
+  { id: "third_eye_glow", label: "Third Eye Glow", kind: "toggle" },
+  { id: "helicopter", label: "Iso-Fast Helicopter", kind: "action" },
+  { id: "midas", label: "Midas Touch", kind: "toggle" },
+  { id: "lock_guides", label: "Halloween Costumes", kind: "toggle" },
+  { id: "christmas", label: "Christmas Lights", kind: "action" },
+];
+const EGG_STORAGE_KEY = "tevrs_found_eggs_v1";
+const eggActions = new Map();
+const eggStateGetters = new Map();
+const foundEggs = new Set();
+try {
+  const saved = JSON.parse(localStorage.getItem(EGG_STORAGE_KEY) || "[]");
+  if (Array.isArray(saved)) saved.forEach((id) => {
+    if (EGG_CATALOG.some((e) => e.id === id)) foundEggs.add(id);
+  });
+} catch (_) {}
+
+function renderEggHunterUI() {
+  const btn = $("btnEggHunter");
+  const countEl = $("eggHunterCount");
+  const listEl = $("eggHunterList");
+  if (btn) {
+    btn.classList.toggle("hidden", foundEggs.size === 0);
+    btn.classList.toggle("is-all-found", foundEggs.size >= EGG_CATALOG.length);
+  }
+  $("btnEggHunterReset")?.classList.toggle("hidden", foundEggs.size < EGG_CATALOG.length);
+  if (countEl) countEl.textContent = `${foundEggs.size} / ${EGG_CATALOG.length}`;
+  if (!listEl) return;
+  listEl.innerHTML = "";
+  for (const egg of EGG_CATALOG) {
+    const unlocked = foundEggs.has(egg.id);
+    const row = document.createElement("div");
+    row.className = `egg-hunter-row${unlocked ? "" : " is-locked"}`;
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "egg-hunter-name";
+    nameSpan.textContent = unlocked ? egg.label : "???";
+    row.appendChild(nameSpan);
+    if (unlocked) {
+      const playBtn = document.createElement("button");
+      playBtn.type = "button";
+      const isOn = eggStateGetters.has(egg.id) ? !!eggStateGetters.get(egg.id)() : false;
+      playBtn.className = `egg-hunter-play${isOn ? " is-on" : ""}`;
+      playBtn.textContent = egg.kind === "toggle" ? (isOn ? "On" : "Off") : (isOn ? "Stop" : "Play");
+      playBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const fn = eggActions.get(egg.id);
+        if (fn) fn();
+        renderEggHunterUI();
+      });
+      row.appendChild(playBtn);
+    }
+    listEl.appendChild(row);
+  }
+}
+
+function recordEggFound(id) {
+  if (!EGG_CATALOG.some((e) => e.id === id)) return;
+  const isNew = !foundEggs.has(id);
+  foundEggs.add(id);
+  if (isNew) {
+    try { localStorage.setItem(EGG_STORAGE_KEY, JSON.stringify([...foundEggs])); } catch (_) {}
+  }
+  renderEggHunterUI();
+  if (isNew) {
+    const btn = $("btnEggHunter");
+    if (btn) {
+      btn.classList.remove("is-egg-blink");
+      void btn.offsetWidth;
+      btn.classList.add("is-egg-blink");
+      setTimeout(() => btn.classList.remove("is-egg-blink"), 760);
+    }
+  }
+}
+
+// Seasonal theme controller
+{
+  let xmasActive = false;
+  let xmasTimer = null;
+  let xmasAudioCtx = null;
+  const stopChristmasLights = () => {
+    if (xmasTimer) { clearTimeout(xmasTimer); xmasTimer = null; }
+    if (xmasAudioCtx) {
+      try { xmasAudioCtx.close(); } catch (_) {}
+      xmasAudioCtx = null;
+    }
+    xmasActive = false;
+    document.body.classList.remove("is-christmas-lights");
+    const floatingTree = $("xmasCornerTree");
+    if (floatingTree) floatingTree.remove();
+    const snowLayer = $("xmasSnowLayer");
+    if (snowLayer) snowLayer.remove();
+    renderEggHunterUI();
+  };
+  const playJingleBells10s = () => {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (xmasAudioCtx) { try { xmasAudioCtx.close(); } catch (_) {} }
+      xmasAudioCtx = new Ctx();
+      const ctx = xmasAudioCtx;
+      const scheduleMelody = () => {
+        if (xmasAudioCtx !== ctx || !xmasActive) return;
+        const master = ctx.createGain();
+        master.gain.value = 0.24;
+        master.connect(ctx.destination);
+        const F = { C5: 523.25, D5: 587.33, E5: 659.25, F5: 698.46, G5: 783.99, A5: 880.0 };
+        const beat = 0.24;
+        const seq = [
+          ["E5", 1], ["E5", 1], ["E5", 2],
+          ["E5", 1], ["E5", 1], ["E5", 2],
+          ["E5", 1], ["G5", 1], ["C5", 1.5], ["D5", 0.5], ["E5", 4],
+          ["F5", 1], ["F5", 1], ["F5", 1.5], ["F5", 0.5],
+          ["F5", 1], ["E5", 1], ["E5", 1], ["E5", 0.5], ["E5", 0.5],
+          ["E5", 1], ["D5", 1], ["D5", 1], ["E5", 1], ["D5", 2], ["G5", 2],
+          ["E5", 1], ["E5", 1], ["E5", 2],
+          ["E5", 1], ["G5", 1], ["C5", 1.5], ["D5", 0.5], ["E5", 4],
+        ];
+        let t = ctx.currentTime + 0.04;
+        for (const [note, beats] of seq) {
+          const dur = beats * beat;
+          const osc = ctx.createOscillator();
+          const overtone = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = "triangle";
+          overtone.type = "sine";
+          osc.frequency.setValueAtTime(F[note], t);
+          overtone.frequency.setValueAtTime(F[note] * 2, t);
+          g.gain.setValueAtTime(0.001, t);
+          g.gain.linearRampToValueAtTime(0.55, t + 0.015);
+          g.gain.exponentialRampToValueAtTime(0.001, t + Math.min(dur * 0.95, 0.85));
+          const g2 = ctx.createGain();
+          g2.gain.value = 0.22;
+          osc.connect(g).connect(master);
+          overtone.connect(g2).connect(g);
+          osc.start(t);
+          overtone.start(t);
+          osc.stop(t + dur);
+          overtone.stop(t + dur);
+          t += dur;
+        }
+      };
+      if (ctx.state === "suspended") {
+        ctx.resume().then(scheduleMelody).catch(scheduleMelody);
+      } else {
+        scheduleMelody();
+      }
+    } catch (_) {}
+  };
+  const triggerChristmasLights = (forceStart = false) => {
+    if (xmasActive && !forceStart) {
+      stopChristmasLights();
+      return;
+    }
+    if (xmasActive && forceStart) {
+      stopChristmasLights();
+    }
+    recordEggFound("christmas");
+    xmasActive = true;
+    document.body.classList.add("is-christmas-lights");
+    // Keep sparkling 🎄 visible in bottom-left for the full 10s even after modal closes
+    if (!$("xmasCornerTree")) {
+      const sp = document.createElement("span");
+      sp.id = "xmasCornerTree";
+      sp.className = "wc-ring-xmas-tree";
+      sp.textContent = "🎄";
+      document.body.appendChild(sp);
+    }
+    // Lightweight GPU-composited CSS snowfall (zero JS loop, auto-removed after 10.5s)
+    if (!$("xmasSnowLayer")) {
+      const snow = document.createElement("div");
+      snow.id = "xmasSnowLayer";
+      snow.className = "xmas-snow-layer";
+      snow.setAttribute("aria-hidden", "true");
+      const count = 38;
+      for (let i = 0; i < count; i++) {
+        const flake = document.createElement("span");
+        flake.className = "xmas-snowflake";
+        const size = (4 + Math.random() * 6).toFixed(1);
+        const drift = ((Math.random() - 0.5) * 90).toFixed(1);
+        flake.style.left = `${(Math.random() * 100).toFixed(2)}%`;
+        flake.style.width = `${size}px`;
+        flake.style.height = `${size}px`;
+        flake.style.opacity = (0.45 + Math.random() * 0.48).toFixed(2);
+        flake.style.setProperty("--snow-drift", `${drift}px`);
+        flake.style.animationDuration = `${(3.2 + Math.random() * 3.4).toFixed(2)}s`;
+        flake.style.animationDelay = `${(-Math.random() * 3.0).toFixed(2)}s`;
+        snow.appendChild(flake);
+      }
+      document.body.appendChild(snow);
+    }
+    playJingleBells10s();
+    if (xmasTimer) clearTimeout(xmasTimer);
+    xmasTimer = setTimeout(stopChristmasLights, 10500);
+    renderEggHunterUI();
+  };
+  eggActions.set("christmas", () => triggerChristmasLights(false));
+  eggStateGetters.set("christmas", () => xmasActive);
+  window.__tevrsTriggerChristmas = () => triggerChristmasLights(true);
+}
+
+window.__tevrsEggHunter = {
+  recordFound: recordEggFound,
+  register: (id, actionFn, isOnFn) => {
+    if (actionFn) eggActions.set(id, actionFn);
+    if (isOnFn) eggStateGetters.set(id, isOnFn);
+    renderEggHunterUI();
+  },
+  refresh: renderEggHunterUI,
+};
+
+$("btnEggHunter")?.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  const panel = $("eggHunterPanel");
+  if (!panel) return;
+  const willShow = panel.classList.contains("hidden");
+  panel.classList.toggle("hidden", !willShow);
+  if (willShow) renderEggHunterUI();
+});
+$("btnEggHunterReset")?.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  foundEggs.clear();
+  try { localStorage.removeItem(EGG_STORAGE_KEY); } catch (_) {}
+  $("eggHunterPanel")?.classList.add("hidden");
+  renderEggHunterUI();
+});
+document.addEventListener("click", (ev) => {
+  const panel = $("eggHunterPanel");
+  const btn = $("btnEggHunter");
+  if (panel && !panel.classList.contains("hidden") && !panel.contains(ev.target) && ev.target !== btn) {
+    panel.classList.add("hidden");
+  }
+});
+renderEggHunterUI();
+
+if ($("brandEyeLogo")) {
+  const eyeLogo = $("brandEyeLogo");
+  const vpWrap = document.querySelector(".viewport-wrap");
+  let eyeClickTimes = [];
+  let rainbowActive = false;
+  let rainbowTimer = null;
+  let rainbowAudioCtx = null;
+  const stopRainbow = () => {
+    if (rainbowTimer) {
+      clearTimeout(rainbowTimer);
+      rainbowTimer = null;
+    }
+    if (rainbowAudioCtx) {
+      try { rainbowAudioCtx.close(); } catch (_) {}
+      rainbowAudioCtx = null;
+    }
+    rainbowActive = false;
+    eyeClickTimes = [];
+    viewer.setRainbowNormal(false);
+    viewer.setShadingMode(0);
+    eyeLogo.classList.remove("is-rainbow");
+    vpWrap?.classList.remove("is-rainbow");
+    document.body.classList.remove("is-rainbow-party");
+    renderEggHunterUI();
+  };
+  const playOriginalRainbowSynth = () => {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (rainbowAudioCtx) { try { rainbowAudioCtx.close(); } catch (_) {} }
+      rainbowAudioCtx = new Ctx();
+      const ctx = rainbowAudioCtx;
+      const startSynth = () => {
+        if (rainbowAudioCtx !== ctx || !rainbowActive) return;
+        const master = ctx.createGain();
+        master.gain.value = 0.18;
+        master.connect(ctx.destination);
+        // Original sparkling Lydian synth arpeggio (100% procedural Web Audio, zero copyrighted samples)
+        const arp = [
+          261.63, 329.63, 392.0, 493.88, 587.33, 739.99, 783.99, 987.77,
+          587.33, 739.99, 880.0, 1046.5, 880.0, 739.99, 659.25, 523.25,
+          293.66, 369.99, 440.0, 554.37, 659.25, 880.0, 987.77, 1174.66,
+          783.99, 987.77, 1174.66, 1318.51, 1174.66, 987.77, 880.0, 783.99,
+          523.25, 659.25, 783.99, 1046.5, 1318.51, 1567.98, 1318.51, 1046.5,
+        ];
+        const step = 0.145;
+        let t = ctx.currentTime + 0.03;
+        for (let i = 0; i < arp.length; i++) {
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = i % 2 === 0 ? "triangle" : "square";
+          osc.frequency.setValueAtTime(arp[i], t);
+          g.gain.setValueAtTime(0.001, t);
+          g.gain.linearRampToValueAtTime(osc.type === "square" ? 0.22 : 0.45, t + 0.012);
+          g.gain.exponentialRampToValueAtTime(0.001, t + step * 0.92);
+          osc.connect(g).connect(master);
+          osc.start(t);
+          osc.stop(t + step);
+          t += step;
+        }
+      };
+      if (ctx.state === "suspended") {
+        ctx.resume().then(startSynth).catch(startSynth);
+      } else {
+        startSynth();
+      }
+    } catch (_) {}
+  };
+  const triggerRainbow = () => {
+    if (rainbowActive) {
+      stopRainbow();
+      return;
+    }
+    recordEggFound("rainbow");
+    eyeClickTimes = [];
+    rainbowActive = true;
+    eyeLogo.classList.add("is-rainbow");
+    vpWrap?.classList.add("is-rainbow");
+    document.body.classList.add("is-rainbow-party");
+    viewer.setRainbowNormal(true);
+    if (rainbowTimer) clearTimeout(rainbowTimer);
+    playOriginalRainbowSynth();
+    rainbowTimer = setTimeout(stopRainbow, 6000);
+    renderEggHunterUI();
+  };
+  eggActions.set("rainbow", triggerRainbow);
+  eggStateGetters.set("rainbow", () => rainbowActive);
+  eyeLogo.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (rainbowActive) return;
+    const now = performance.now();
+    eyeClickTimes = eyeClickTimes.filter((t) => now - t < 1800);
+    eyeClickTimes.push(now);
+    if (eyeClickTimes.length >= 3) {
+      triggerRainbow();
+    }
+  });
+}
+
+// Info modal brand highlight hook
+const infoBrandMarkEl = $("infoBrandMark");
+if (infoBrandMarkEl) {
+  let infoClickTimes = [];
+  let thirdEyeGlowActive = false;
+  let glowObserver = null;
+  const wrapThirdEyeTextNodes = (root) => {
+    if (!root) return;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const toWrap = [];
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (!parent) continue;
+      const tag = parent.tagName;
+      if (tag === "SCRIPT" || tag === "STYLE" || tag === "TEXTAREA" || tag === "INPUT" || tag === "TITLE") continue;
+      if (parent.classList.contains("third-eye-glow-span") || parent.id === "infoBrandMark") continue;
+      if (/third eye/i.test(node.nodeValue || "")) toWrap.push(node);
+    }
+    for (const tn of toWrap) {
+      const text = tn.nodeValue;
+      const frag = document.createDocumentFragment();
+      let lastIdx = 0;
+      const re = /third eye/gi;
+      let m;
+      while ((m = re.exec(text)) !== null) {
+        if (m.index > lastIdx) frag.appendChild(document.createTextNode(text.slice(lastIdx, m.index)));
+        const sp = document.createElement("span");
+        sp.className = "third-eye-glow-span";
+        sp.textContent = m[0];
+        frag.appendChild(sp);
+        lastIdx = m.index + m[0].length;
+      }
+      if (lastIdx < text.length) frag.appendChild(document.createTextNode(text.slice(lastIdx)));
+      tn.parentNode?.replaceChild(frag, tn);
+    }
+  };
+  const toggleThirdEyeGlow = () => {
+    thirdEyeGlowActive = !thirdEyeGlowActive;
+    document.body.classList.toggle("is-third-eye-glow", thirdEyeGlowActive);
+    infoBrandMarkEl.classList.toggle("is-mark-active", thirdEyeGlowActive);
+    if (thirdEyeGlowActive) {
+      recordEggFound("third_eye_glow");
+      wrapThirdEyeTextNodes(document.body);
+      if (!glowObserver) {
+        glowObserver = new MutationObserver((muts) => {
+          if (!thirdEyeGlowActive) return;
+          for (const mu of muts) {
+            if (mu.type === "characterData" && mu.target?.parentElement) {
+              wrapThirdEyeTextNodes(mu.target.parentElement);
+            }
+            for (const added of mu.addedNodes) {
+              if (added.nodeType === 1) wrapThirdEyeTextNodes(added);
+              else if (added.nodeType === 3 && added.parentElement) wrapThirdEyeTextNodes(added.parentElement);
+            }
+          }
+        });
+        glowObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+      }
+    }
+    renderEggHunterUI();
+  };
+  eggActions.set("third_eye_glow", toggleThirdEyeGlow);
+  eggStateGetters.set("third_eye_glow", () => thirdEyeGlowActive);
+  infoBrandMarkEl.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (thirdEyeGlowActive) return;
+    const now = performance.now();
+    infoClickTimes = infoClickTimes.filter((t) => now - t < 1800);
+    infoClickTimes.push(now);
+    if (infoClickTimes.length >= 3) {
+      infoClickTimes = [];
+      toggleThirdEyeGlow();
+    }
+  });
+}
+
+// Camera view hold interaction
+const isoRipcordBtn = document.querySelector('.cam-pad-center[data-cam="iso"]');
+if (isoRipcordBtn) {
+  let holdTimer = null;
+  let isGrabbed = false;
+  let originX = 0, originY = 0;
+  let curDx = 0, curDy = 0;
+  let lastTickDist = 0;
+  let pullCount = 0;
+  let pullResetTimer = null;
+  let ripcordStartYaw = null;
+  let ripcordStartTargetY = null;
+  let engineRunning = false;
+  let engineStopTimer = null;
+  let engineRumbleTimer = null;
+  let cordSvg = null, cordLine = null, cordSocket = null, cordHandleG = null;
+  let audioCtx = null;
+  let engineNodes = null;
+
+  const ensureAudio = () => {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    if (!audioCtx) audioCtx = new Ctx();
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    return audioCtx;
+  };
+
+  const playRatchetTick = () => {
+    const ctx = ensureAudio();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(520 + Math.random() * 140, now);
+    osc.frequency.exponentialRampToValueAtTime(160, now + 0.022);
+    gain.gain.setValueAtTime(0.04, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.025);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.028);
+  };
+
+  const makeOverdriveCurve = (drive = 22) => {
+    const n = 256;
+    const curve = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const x = (i * 2) / n - 1;
+      curve[i] = Math.tanh(x * drive);
+    }
+    return curve;
+  };
+
+  const playRipcordSputter = (attempt) => {
+    const ctx = ensureAudio();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Snappy nylon recoil zip burst
+    const zipDur = attempt === 1 ? 0.22 : 0.27;
+    const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * zipDur), ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) {
+      data[i] = (Math.random() * 2 - 1) * (1 - i / data.length);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.setValueAtTime(attempt === 1 ? 1500 : 1950, now);
+    bp.frequency.exponentialRampToValueAtTime(380, now + zipDur);
+    bp.Q.value = 3.0;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(attempt === 1 ? 0.10 : 0.13, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + zipDur);
+    noise.connect(bp).connect(ng).connect(ctx.destination);
+    noise.start(now);
+
+    // Aggressive 2-stroke cylinder chugs with overdrive + exhaust pop (bigger ramp on pull 2!)
+    const chugs = attempt === 1 ? 3 : 6;
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = makeOverdriveCurve(attempt === 1 ? 14 : 26);
+    const flt = ctx.createBiquadFilter();
+    flt.type = "lowpass";
+    flt.frequency.value = attempt === 1 ? 480 : 820;
+    flt.Q.value = 2.6;
+    const outGain = ctx.createGain();
+    outGain.gain.value = 0.55;
+    shaper.connect(flt).connect(outGain).connect(ctx.destination);
+
+    let t = now + 0.06;
+    for (let c = 0; c < chugs; c++) {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = "sawtooth";
+      const baseHz = attempt === 1
+        ? (50 + c * 4)
+        : (56 + c * 9.5);
+      const dur = attempt === 1 ? 0.095 : Math.max(0.055, 0.092 - c * 0.006);
+      osc.frequency.setValueAtTime(baseHz, t);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(24, baseHz * (attempt === 1 ? 0.48 : 0.62)), t + dur);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(attempt === 1 ? 0.22 : 0.28, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      osc.connect(g).connect(shaper);
+      osc.start(t);
+      osc.stop(t + dur + 0.01);
+      t += attempt === 1 ? (0.115 + c * 0.02) : (0.092 - c * 0.004 + (c >= 4 ? 0.04 : 0));
+    }
+  };
+
+  const stopLawnmowerEngine = (withShutdownSound = true) => {
+    if (engineStopTimer) { clearTimeout(engineStopTimer); engineStopTimer = null; }
+    if (engineRumbleTimer) { clearTimeout(engineRumbleTimer); engineRumbleTimer = null; }
+    engineRunning = false;
+    isoRipcordBtn.classList.remove("is-engine-running");
+    isoRipcordBtn.textContent = "Iso";
+    viewer.endHelicopterFlight();
+    viewer.setSpinTarget(0, withShutdownSound ? ripcordStartYaw : null);
+    if (withShutdownSound) {
+      ripcordStartYaw = null;
+      ripcordStartTargetY = null;
+    }
+    if (engineNodes) {
+      const { ctx, osc1, osc2, subOsc, lfo, noiseSrc, master } = engineNodes;
+      const now = ctx.currentTime;
+      try {
+        if (withShutdownSound) {
+          osc1.frequency.cancelScheduledValues(now);
+          osc2.frequency.cancelScheduledValues(now);
+          subOsc.frequency.cancelScheduledValues(now);
+          osc1.frequency.setValueAtTime(osc1.frequency.value, now);
+          osc1.frequency.exponentialRampToValueAtTime(19, now + 0.72);
+          osc2.frequency.setValueAtTime(osc2.frequency.value, now);
+          osc2.frequency.exponentialRampToValueAtTime(38, now + 0.72);
+          subOsc.frequency.setValueAtTime(subOsc.frequency.value, now);
+          subOsc.frequency.exponentialRampToValueAtTime(15, now + 0.72);
+          lfo.frequency.cancelScheduledValues(now);
+          lfo.frequency.setValueAtTime(lfo.frequency.value, now);
+          lfo.frequency.exponentialRampToValueAtTime(7, now + 0.72);
+          master.gain.cancelScheduledValues(now);
+          master.gain.setValueAtTime(master.gain.value, now);
+          master.gain.exponentialRampToValueAtTime(0.0008, now + 0.76);
+          osc1.stop(now + 0.78);
+          osc2.stop(now + 0.78);
+          subOsc.stop(now + 0.78);
+          lfo.stop(now + 0.78);
+          noiseSrc.stop(now + 0.78);
+        } else {
+          osc1.stop(now);
+          osc2.stop(now);
+          subOsc.stop(now);
+          lfo.stop(now);
+          noiseSrc.stop(now);
+        }
+      } catch (_) {}
+      engineNodes = null;
+    }
+  };
+
+  const startLawnmowerEngine = () => {
+    stopLawnmowerEngine(false);
+    engineRunning = true;
+    isoRipcordBtn.classList.add("is-engine-running");
+    isoRipcordBtn.textContent = "Fast";
+    viewer.kickSpin(4.5);
+    viewer.setSpinTarget(11.5);
+    viewer.startHelicopterFlight(ripcordStartTargetY, ripcordStartYaw);
+
+    const ctx = ensureAudio();
+    if (ctx) {
+      const now = ctx.currentTime;
+      // Gritty 2-stroke lawnmower roar: sawtooth + square + sub-thump + exhaust crackle through overdrive!
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const subOsc = ctx.createOscillator();
+      const lfo = ctx.createOscillator();
+      const lfoGain = ctx.createGain();
+      const shaper = ctx.createWaveShaper();
+      const filt = ctx.createBiquadFilter();
+      const master = ctx.createGain();
+
+      // Looped exhaust crackle noise
+      const nBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+      const nData = nBuf.getChannelData(0);
+      for (let i = 0; i < nData.length; i++) nData[i] = Math.random() * 2 - 1;
+      const noiseSrc = ctx.createBufferSource();
+      noiseSrc.buffer = nBuf;
+      noiseSrc.loop = true;
+      const noiseBp = ctx.createBiquadFilter();
+      noiseBp.type = "bandpass";
+      noiseBp.frequency.setValueAtTime(650, now);
+      noiseBp.frequency.linearRampToValueAtTime(1450, now + 0.9);
+      noiseBp.Q.value = 1.6;
+      const noiseGain = ctx.createGain();
+      noiseGain.gain.value = 0.22;
+
+      shaper.curve = makeOverdriveCurve(28);
+      osc1.type = "sawtooth";
+      osc2.type = "square";
+      subOsc.type = "triangle";
+
+      // Hard ignition ramp -> full-throttle high-RPM scream -> slight mid-spin rev!
+      osc1.frequency.setValueAtTime(42, now);
+      osc1.frequency.exponentialRampToValueAtTime(118, now + 0.85);
+      osc1.frequency.linearRampToValueAtTime(104, now + 1.6);
+      osc1.frequency.linearRampToValueAtTime(126, now + 3.4);
+      osc1.frequency.linearRampToValueAtTime(108, now + 5.2);
+
+      osc2.frequency.setValueAtTime(84, now);
+      osc2.frequency.exponentialRampToValueAtTime(236, now + 0.85);
+      osc2.frequency.linearRampToValueAtTime(208, now + 1.6);
+      osc2.frequency.linearRampToValueAtTime(252, now + 3.4);
+      osc2.frequency.linearRampToValueAtTime(216, now + 5.2);
+
+      subOsc.frequency.setValueAtTime(28, now);
+      subOsc.frequency.exponentialRampToValueAtTime(59, now + 0.85);
+      subOsc.frequency.linearRampToValueAtTime(54, now + 1.6);
+
+      lfo.type = "sawtooth";
+      lfo.frequency.setValueAtTime(18, now);
+      lfo.frequency.exponentialRampToValueAtTime(42, now + 0.85);
+      lfo.frequency.linearRampToValueAtTime(36, now + 1.6);
+      lfoGain.gain.value = 0.046;
+
+      filt.type = "lowpass";
+      filt.frequency.setValueAtTime(520, now);
+      filt.frequency.exponentialRampToValueAtTime(1650, now + 0.85);
+      filt.frequency.linearRampToValueAtTime(1350, now + 1.6);
+      filt.Q.value = 2.8;
+
+      master.gain.setValueAtTime(0.001, now);
+      master.gain.linearRampToValueAtTime(0.10, now + 0.08);
+      master.gain.linearRampToValueAtTime(0.12, now + 2.0);
+      master.gain.linearRampToValueAtTime(0.11, now + 3.4);
+
+      const fadeOut = ctx.createGain();
+      fadeOut.gain.setValueAtTime(1.0, now);
+      fadeOut.gain.setValueAtTime(1.0, now + 3.6);
+      fadeOut.gain.linearRampToValueAtTime(0.28, now + 5.4);
+      fadeOut.gain.exponentialRampToValueAtTime(0.0008, now + 6.75);
+
+      const osc2Gain = ctx.createGain();
+      osc2Gain.gain.value = 0.45;
+      const subGain = ctx.createGain();
+      subGain.gain.value = 0.55;
+
+      osc1.connect(shaper);
+      osc2.connect(osc2Gain).connect(shaper);
+      subOsc.connect(subGain).connect(shaper);
+      noiseSrc.connect(noiseBp).connect(noiseGain).connect(shaper);
+      shaper.connect(filt).connect(master).connect(fadeOut).connect(ctx.destination);
+      lfo.connect(lfoGain).connect(master.gain);
+
+      osc1.start(now);
+      osc2.start(now);
+      subOsc.start(now);
+      lfo.start(now);
+      noiseSrc.start(now);
+
+      osc1.stop(now + 6.85);
+      osc2.stop(now + 6.85);
+      subOsc.stop(now + 6.85);
+      lfo.stop(now + 6.85);
+      noiseSrc.stop(now + 6.85);
+      engineNodes = { ctx, osc1, osc2, subOsc, lfo, noiseSrc, master: fadeOut };
+    }
+    // Stop rumble once offscreen; release engineRunning lock after the quiet pause + pop-in return
+    engineRumbleTimer = setTimeout(() => {
+      engineRumbleTimer = null;
+      isoRipcordBtn.classList.remove("is-engine-running");
+      isoRipcordBtn.textContent = "Iso";
+    }, 5600);
+    engineStopTimer = setTimeout(() => {
+      engineRunning = false;
+      engineNodes = null;
+      ripcordStartYaw = null;
+      ripcordStartTargetY = null;
+      engineStopTimer = null;
+    }, 9050);
+  };
+
+  const ensureCordOverlay = () => {
+    if (cordSvg) return;
+    const ns = "http://www.w3.org/2000/svg";
+    cordSvg = document.createElementNS(ns, "svg");
+    cordSvg.setAttribute("class", "ripcord-overlay-svg");
+
+    const defs = document.createElementNS(ns, "defs");
+    const filt = document.createElementNS(ns, "filter");
+    filt.setAttribute("id", "ripcordGlow");
+    filt.setAttribute("x", "-40%");
+    filt.setAttribute("y", "-40%");
+    filt.setAttribute("width", "180%");
+    filt.setAttribute("height", "180%");
+    const feDrop = document.createElementNS(ns, "feDropShadow");
+    feDrop.setAttribute("dx", "0");
+    feDrop.setAttribute("dy", "0");
+    feDrop.setAttribute("stdDeviation", "4");
+    feDrop.setAttribute("flood-color", "#f59e0b");
+    feDrop.setAttribute("flood-opacity", "0.7");
+    filt.appendChild(feDrop);
+    defs.appendChild(filt);
+    cordSvg.appendChild(defs);
+
+    cordSocket = document.createElementNS(ns, "circle");
+    cordSocket.setAttribute("r", "5");
+    cordSocket.setAttribute("fill", "#0b1520");
+    cordSocket.setAttribute("stroke", "#f59e0b");
+    cordSocket.setAttribute("stroke-width", "2");
+
+    cordLine = document.createElementNS(ns, "line");
+    cordLine.setAttribute("stroke", "#f59e0b");
+    cordLine.setAttribute("stroke-width", "3");
+    cordLine.setAttribute("stroke-dasharray", "6 3");
+    cordLine.setAttribute("stroke-linecap", "round");
+
+    // Top-layer floating Iso circle handle (never clipped by #layersPanel!)
+    cordHandleG = document.createElementNS(ns, "g");
+    cordHandleG.setAttribute("filter", "url(#ripcordGlow)");
+    const handleCircle = document.createElementNS(ns, "circle");
+    handleCircle.setAttribute("r", "20");
+    handleCircle.setAttribute("fill", "#342010");
+    handleCircle.setAttribute("stroke", "#f59e0b");
+    handleCircle.setAttribute("stroke-width", "2");
+    const handleText = document.createElementNS(ns, "text");
+    handleText.setAttribute("text-anchor", "middle");
+    handleText.setAttribute("dominant-baseline", "central");
+    handleText.setAttribute("fill", "#fde68a");
+    handleText.setAttribute("font-size", "11.5");
+    handleText.setAttribute("font-weight", "700");
+    handleText.setAttribute("font-family", "inherit");
+    handleText.textContent = "Fast";
+    cordHandleG.appendChild(handleCircle);
+    cordHandleG.appendChild(handleText);
+
+    cordSvg.appendChild(cordLine);
+    cordSvg.appendChild(cordSocket);
+    cordSvg.appendChild(cordHandleG);
+    document.body.appendChild(cordSvg);
+  };
+
+  const removeCordOverlay = () => {
+    if (cordSvg) {
+      cordSvg.remove();
+      cordSvg = null;
+      cordLine = null;
+      cordSocket = null;
+      cordHandleG = null;
+    }
+  };
+
+  const updateCordVisual = (dx, dy) => {
+    curDx = dx;
+    curDy = dy;
+    const hx = originX + dx;
+    const hy = originY + dy;
+    if (cordLine && cordSocket && cordHandleG) {
+      cordSocket.setAttribute("cx", String(originX));
+      cordSocket.setAttribute("cy", String(originY));
+      cordLine.setAttribute("x1", String(originX));
+      cordLine.setAttribute("y1", String(originY));
+      cordLine.setAttribute("x2", String(hx));
+      cordLine.setAttribute("y2", String(hy));
+      cordHandleG.setAttribute("transform", `translate(${hx.toFixed(1)}, ${hy.toFixed(1)})`);
+    }
+  };
+
+  const cancelHold = () => {
+    if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+    isoRipcordBtn.classList.remove("is-cord-charging");
+  };
+
+  let pullCooldownUntil = 0;
+  let lastPtrX = 0;
+  let lastPtrY = 0;
+
+  const onCordWindowMove = (e) => {
+    lastPtrX = e.clientX;
+    lastPtrY = e.clientY;
+    if (!isGrabbed) {
+      // Cancel hold charge if user drags off the button before hold completes
+      if (holdTimer && Math.hypot(e.clientX - originX, e.clientY - originY) > 28) {
+        cancelHold();
+        window.removeEventListener("pointermove", onCordWindowMove);
+        window.removeEventListener("pointerup", finishPull);
+        window.removeEventListener("pointercancel", finishPull);
+      }
+      return;
+    }
+    const dx = Math.max(-320, Math.min(320, e.clientX - originX));
+    const dy = Math.max(-320, Math.min(320, e.clientY - originY));
+    updateCordVisual(dx, dy);
+    const dist = Math.hypot(dx, dy);
+    if (Math.abs(dist - lastTickDist) >= 26) {
+      lastTickDist = dist;
+      playRatchetTick();
+    }
+  };
+
+  isoRipcordBtn.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    if (engineRunning) {
+      stopLawnmowerEngine(true);
+      isoRipcordBtn.dataset.ripcordSuppress = "1";
+      return;
+    }
+    if (performance.now() < pullCooldownUntil) {
+      isoRipcordBtn.dataset.ripcordSuppress = "1";
+      return;
+    }
+    cancelHold();
+    const rect = isoRipcordBtn.getBoundingClientRect();
+    originX = rect.left + rect.width / 2;
+    originY = rect.top + rect.height / 2;
+    lastPtrX = e.clientX;
+    lastPtrY = e.clientY;
+    curDx = 0;
+    curDy = 0;
+    lastTickDist = 0;
+    isoRipcordBtn.classList.add("is-cord-charging");
+    window.addEventListener("pointermove", onCordWindowMove);
+    window.addEventListener("pointerup", finishPull);
+    window.addEventListener("pointercancel", finishPull);
+    holdTimer = setTimeout(() => {
+      holdTimer = null;
+      isGrabbed = true;
+      isoRipcordBtn.dataset.ripcordSuppress = "1";
+      isoRipcordBtn.classList.remove("is-cord-charging", "is-cord-recoil");
+      isoRipcordBtn.classList.add("is-cord-grabbed");
+      ensureCordOverlay();
+      updateCordVisual(lastPtrX - originX, lastPtrY - originY);
+      playRatchetTick();
+    }, 950);
+  });
+
+  const finishPull = () => {
+    window.removeEventListener("pointermove", onCordWindowMove);
+    window.removeEventListener("pointerup", finishPull);
+    window.removeEventListener("pointercancel", finishPull);
+    cancelHold();
+    if (!isGrabbed) return;
+    isGrabbed = false;
+    const pullDist = Math.hypot(curDx, curDy);
+    removeCordOverlay();
+    isoRipcordBtn.classList.remove("is-cord-grabbed");
+    isoRipcordBtn.classList.add("is-cord-recoil");
+    isoRipcordBtn.style.transform = "";
+    setTimeout(() => isoRipcordBtn.classList.remove("is-cord-recoil"), 300);
+
+    if (pullDist >= 60) {
+      pullCooldownUntil = performance.now() + 480;
+      if (pullCount === 0) {
+        ripcordStartYaw = viewer.yaw;
+        ripcordStartTargetY = viewer.target[1];
+      }
+      pullCount += 1;
+      if (pullResetTimer) clearTimeout(pullResetTimer);
+      pullResetTimer = setTimeout(() => { pullCount = 0; ripcordStartYaw = null; ripcordStartTargetY = null; }, 12000);
+      if (pullCount < 3) {
+        playRipcordSputter(pullCount);
+        viewer.kickSpin(pullCount === 1 ? 3.0 : 6.2);
+      } else {
+        pullCount = 0;
+        if (pullResetTimer) { clearTimeout(pullResetTimer); pullResetTimer = null; }
+        recordEggFound("helicopter");
+        playRipcordSputter(2);
+        setTimeout(startLawnmowerEngine, 130);
+      }
+    }
+  };
+
+  eggActions.set("helicopter", () => {
+    recordEggFound("helicopter");
+    ripcordStartYaw = viewer.yaw;
+    ripcordStartTargetY = viewer.target[1];
+    startLawnmowerEngine();
+  });
+  eggStateGetters.set("helicopter", () => false);
+}
+
+// Setup note accent interaction
+const midasSecretEl = $("setupNoteAccent");
+if (midasSecretEl) {
+  let midasActive = false;
+  let midasAudioCtx = null;
+  let lastChimeAt = 0;
+  const playGoldChime = (freq = 1180) => {
+    const nowMs = performance.now();
+    if (nowMs - lastChimeAt < 90) return;
+    lastChimeAt = nowMs;
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!midasAudioCtx) midasAudioCtx = new Ctx();
+      if (midasAudioCtx.state === "suspended") midasAudioCtx.resume().catch(() => {});
+      const now = midasAudioCtx.currentTime;
+      const osc = midasAudioCtx.createOscillator();
+      const g = midasAudioCtx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.48, now + 0.14);
+      g.gain.setValueAtTime(0.035, now);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.18);
+      osc.connect(g).connect(midasAudioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.19);
+    } catch (_) {}
+  };
+  const toggleMidas = () => {
+    midasActive = !midasActive;
+    midasSecretEl.classList.toggle("is-midas-on", midasActive);
+    if (midasActive) {
+      recordEggFound("midas");
+      playGoldChime(980);
+    } else {
+      document.querySelectorAll(".is-midas-gold").forEach((el) => el.classList.remove("is-midas-gold"));
+      document.querySelectorAll(".is-midas-tint").forEach((el) => el.classList.remove("is-midas-tint"));
+    }
+    renderEggHunterUI();
+  };
+  eggActions.set("midas", toggleMidas);
+  eggStateGetters.set("midas", () => midasActive);
+  midasSecretEl.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (midasActive) return;
+    toggleMidas();
+  });
+  document.addEventListener("click", (e) => {
+    if (!midasActive) return;
+    if (e.target === midasSecretEl || midasSecretEl.contains(e.target)) return;
+    // Clicking the banner or eye hotspot tints the logo PNG gold instead of drawing a gold square!
+    if (e.target.closest("#brandEyeLogo, .brand-banner-wrap") && !e.target.closest(".brand-info-btn")) {
+      const bannerImg = document.querySelector(".brand-banner-img");
+      if (bannerImg && !bannerImg.classList.contains("is-midas-tint")) {
+        bannerImg.classList.add("is-midas-tint");
+        playGoldChime(1320);
+      }
+      return;
+    }
+    // Avoid synthetic <label> -> <input> double-click firing a second chime on checkbox rows
+    if (e.target.matches && e.target.matches('input[type="checkbox"]')) {
+      const parentRow = e.target.closest(".toggle-row, .landmark-verify-check, .layer-item");
+      if (parentRow && parentRow.classList.contains("is-midas-gold")) return;
+    }
+    const hit = e.target.closest(
+      "button, a.btn, .toggle-row, .landmark-verify-check, .wc-setup-card, .wc-setup-stage, .section-head, .mode-btn, .headset-btn, .headset-sub-btn, .layer-item, .cam-pad-btn, .preset-pill, .seg-btn, .brand-info-btn, .step-num, .step-chip, .wc-tier-badge, .viewer-fps-corner, .viewport-soon-pill, .info-card, .scan-option-card, .mode-summary, .layers-panel, .live-editor, .audit-drawer, .section, .brand, .modal-card, input, select, summary",
+    );
+    if (hit && !hit.classList.contains("is-midas-gold")) {
+      hit.classList.add("is-midas-gold");
+      playGoldChime(1120 + Math.random() * 260);
+    }
+  }, true);
+}
+
 if ($("layersHeader") && $("layersPanel")) {
-  $("layersHeader").addEventListener("click", () => {
-    if (!isMobileViewport()) return;
-    $("layersPanel").classList.toggle("mobile-collapsed");
+  const toggleLayers = () => {
+    const collapsed = $("layersPanel").classList.toggle("mobile-collapsed");
+    $("layersHeader").setAttribute("aria-expanded", String(!collapsed));
+  };
+  $("layersHeader").addEventListener("click", toggleLayers);
+  $("layersHeader").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      toggleLayers();
+    }
   });
   if (isMobileViewport()) {
     $("layersPanel").classList.add("mobile-collapsed");
+    $("layersHeader").setAttribute("aria-expanded", "false");
   }
 }
 function syncExportActionsPlacement() {
@@ -2486,11 +5468,22 @@ if (IS_MOBILE_OS || (isMobileViewport() && navigator.maxTouchPoints > 0)) {
 applyModeUI("custom_1piece_tpu", true);
 state.lastSnapshot = takeSnapshot();
 updateUndoButtons();
-api.detectAndInit().then(async ({ mode }) => {
+if ("serviceWorker" in navigator && location.protocol === "https:" && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
+  navigator.serviceWorker.register("./sw.js").catch(() => {});
+}
+api.detectAndInit().then(async ({ mode, defaults, readyPromise }) => {
+  if (defaults && defaults.headsets) {
+    hydrateHeadsetsFromBackend(defaults.headsets);
+  }
   if (mode === "browser") {
     if ($("scanFusionMethod")) $("scanFusionMethod").value = "spherical";
     if ($("wrapFusionMethod")) $("wrapFusionMethod").classList.add("hidden");
     if ($("browserFusionNote")) $("browserFusionNote").classList.remove("hidden");
+    if (readyPromise) {
+      readyPromise.then(() => api.getDefaults().then((d) => {
+        if (d && d.headsets) hydrateHeadsetsFromBackend(d.headsets);
+      }).catch(() => {})).catch(() => {});
+    }
   }
   await loadReferenceAssets();
   const params = new URLSearchParams(window.location.search);
