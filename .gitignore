@@ -8,3 +8,7 @@ generator/engine.py.orig
 generator/assets/quest*_cad/
 generator/assets/pico*_cad/
 generator/assets/index_cad/
+AGENTS.md
+.gemini/
+.impeccable/
+PRODUCT.md
