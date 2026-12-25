@@ -288,10 +288,14 @@ def _make_xy_flare_warp(
     brow_flare_mm: float = 0.0,
     cheek_flare_floor: float = 0.35,
     cheek_flare_y0: float = -18.0,
+    strap_arm_keepout: dict[str, Any] | None = None,
 ) -> Callable[[np.ndarray, float], np.ndarray] | None:
     """Build a strictly monotonic, Jacobian >= 1 outward XY flare warp `(xy, s) -> xy_warped`.
 
     Guarantees mathematically zero triangle inversion or self-intersection for any `s in [0, 1]`.
+    When `strap_arm_keepout` is declared, attenuates outward temple flare strictly as a smooth
+    function of `(y, s)` (independent of `x`) so `dx'/dx >= 1` holds everywhere while curving
+    cleanly inside rigid strap arms and preserving full wide-brow and cheek flare.
     """
     tf = float(max(0.0, temple_flare_mm))
     bf = float(max(0.0, brow_flare_mm))
@@ -302,6 +306,34 @@ def _make_xy_flare_warp(
     y_top = float(np.max(outer_xy[:, 1]))
     x_start = 0.45 * x_outer
     y_start = 0.25 * y_top
+
+    # Precompute smooth max |x| profile of the un-warped outer loop as a function of y
+    arm_cfg = strap_arm_keepout if (strap_arm_keepout and strap_arm_keepout.get("y_samples_mm")) else None
+    y_grid_ring = None
+    x_ring_prof = None
+    if arm_cfg is not None:
+        ys_arm = np.asarray(arm_cfg["y_samples_mm"], dtype=np.float64)
+        xf_arm = np.asarray(arm_cfg["x_front_mm"], dtype=np.float64)
+        xr_arm = np.asarray(arm_cfg["x_rear_mm"], dtype=np.float64)
+        arm_margin = float(arm_cfg.get("margin_mm", 1.5))
+        arm_y_lo, arm_y_hi = float(ys_arm[0]), float(ys_arm[-1])
+        arm_fade = float(arm_cfg.get("fade_mm", 5.0))
+        y_min_o, y_max_o = float(np.min(outer_xy[:, 1])), float(np.max(outer_xy[:, 1]))
+        y_grid_ring = np.linspace(y_min_o, y_max_o, 121, dtype=np.float64)
+        ox_abs = np.abs(outer_xy[:, 0])
+        oy = outer_xy[:, 1]
+        x_ring_raw = np.zeros_like(y_grid_ring)
+        for i, yg in enumerate(y_grid_ring):
+            m = np.abs(oy - yg) <= 1.25
+            x_ring_raw[i] = float(np.max(ox_abs[m])) if np.any(m) else 0.0
+        # Fill any sparse row linearly before light smoothing
+        good = x_ring_raw > 1e-3
+        if np.any(good):
+            x_ring_prof = np.interp(y_grid_ring, y_grid_ring[good], x_ring_raw[good])
+            x_ring_prof = ndimage.gaussian_filter1d(x_ring_prof, sigma=1.4, mode="nearest")
+            x_ring_prof = np.maximum(x_ring_prof, x_ring_raw)
+        else:
+            arm_cfg = None
 
     def _warp(xy: np.ndarray, s: float) -> np.ndarray:
         sf = float(np.clip(s, 0.0, 1.0))
@@ -316,7 +348,22 @@ def _make_xy_flare_warp(
             cf = float(np.clip(cheek_flare_floor, 0.0, 1.0))
             y0_cf = float(cheek_flare_y0)
             wy = cf + (1.0 - cf) * _smootherstep((out[:, 1] - y0_cf) / max(y_top - y0_cf, 10.0))
-            out[:, 0] += np.sign(out[:, 0]) * (sf * tf) * wx * wy
+            w_arm = 1.0
+            if arm_cfg is not None and y_grid_ring is not None and x_ring_prof is not None:
+                yy = out[:, 1]
+                # Smoothly interpolate real strap-arm inner wall X(y, s) minus running margin
+                x_safe = ((1.0 - sf) * np.interp(yy, ys_arm, xf_arm) + sf * np.interp(yy, ys_arm, xr_arm)) - arm_margin
+                x_base = np.interp(yy, y_grid_ring, x_ring_prof)
+                # Compute smooth per-y attenuation factor independent of x (preserves dx'/dx >= 1!)
+                req_dx = np.maximum(sf * tf * wy, 1e-6)
+                avail_dx = np.maximum(0.0, x_safe - x_base)
+                ratio = np.clip(avail_dx / req_dx, 0.0, 1.0)
+                # Band weight = 1 inside [arm_y_lo, arm_y_hi], tapering smoothly to 0 outside fade
+                in_lo = _smootherstep((yy - (arm_y_lo - arm_fade)) / max(arm_fade, 1.0))
+                in_hi = _smootherstep(((arm_y_hi + arm_fade) - yy) / max(arm_fade, 1.0))
+                band_w = in_lo * in_hi
+                w_arm = (1.0 - band_w) + band_w * ratio
+            out[:, 0] += np.sign(out[:, 0]) * (sf * tf) * wx * wy * w_arm
         if bf > 1e-3:
             wy_b = _smootherstep((out[:, 1] - y_start) / max(y_top - y_start, 5.0))
             out[:, 1] += (sf * bf) * wy_b
@@ -527,6 +574,17 @@ def _extract_closed_ring_v2(
     if is_bsb:
         # Stay 1.4 mm clear of BSB strap hinges at |X| = 66.0 mm
         outer_field = np.maximum(outer_field, np.abs(gx) - 64.05)
+
+    # Declarative strap-arm keepout clamp on the front/socket ring so extreme flare_out_mm stays inside strap arms
+    arm_cfg = ((prof.get("conformal_spec") or {}).get("carrier_flare_spec") or {}).get("strap_arm_keepout")
+    if arm_cfg and arm_cfg.get("y_samples_mm"):
+        ys_arm = np.asarray(arm_cfg["y_samples_mm"], dtype=np.float64)
+        xf_arm = np.asarray(arm_cfg["x_front_mm"], dtype=np.float64)
+        arm_margin = float(arm_cfg.get("margin_mm", 1.5))
+        arm_y_lo, arm_y_hi = float(ys_arm[0]), float(ys_arm[-1])
+        x_lim_y = np.interp(gy, ys_arm, xf_arm) - arm_margin
+        in_arm = (gy >= arm_y_lo) & (gy <= arm_y_hi)
+        outer_field = np.where(in_arm, np.maximum(outer_field, np.abs(gx) - x_lim_y), outer_field)
 
     outer_field = ndimage.gaussian_filter(outer_field, sigma=1.6)
     outer_field = 0.5 * (outer_field + outer_field[:, ::-1])
@@ -1574,6 +1632,7 @@ def build_fast_conformal_preview_stl(
         outer_xy, temple_fl, brow_fl,
         cheek_flare_floor=float(fspec.get("cheek_flare_floor", 0.35)),
         cheek_flare_y0=float(fspec.get("cheek_flare_y0", -18.0)),
+        strap_arm_keepout=fspec.get("strap_arm_keepout"),
     )
     flare_start_t = float(fspec.get("flare_start_t", 0.16))
     interp_face = _clamped_grid_interp(xs, ys, z_face_grid, fill_value=float(np.median(z_face_grid)))
@@ -1790,6 +1849,7 @@ def generate_conformal_interface(
             outer_xy, temple_fl, brow_fl,
             cheek_flare_floor=float(fspec.get("cheek_flare_floor", 0.35)),
             cheek_flare_y0=float(fspec.get("cheek_flare_y0", -18.0)),
+            strap_arm_keepout=fspec.get("strap_arm_keepout"),
         )
         flare_start_t = float(fspec.get("flare_start_t", 0.16))
         if temple_fl > 0.25 or brow_fl > 0.25:

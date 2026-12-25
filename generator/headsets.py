@@ -1153,6 +1153,15 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
                 "max_cheek_flare_mm": 6.0,
                 "flare_start_t": 0.16,
                 "rigid_split_follows_flare": True,
+                # Measured inner Quest 3 strap-arm X bounds (Z ~ -8 mm front, Z ~ -40 mm rear)
+                # Keeps temple flare inside rigid strap arms while allowing full cheek/brow flare.
+                "strap_arm_keepout": {
+                    "y_samples_mm": [2.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 42.0],
+                    "x_front_mm": [86.0, 81.6, 80.6, 80.2, 78.9, 78.4, 79.7, 84.9],
+                    "x_rear_mm": [92.0, 84.3, 83.5, 83.1, 82.5, 81.8, 81.6, 83.5],
+                    "margin_mm": 1.5,
+                    "fade_mm": 5.0,
+                },
             },
         },
         "obstacles": [
