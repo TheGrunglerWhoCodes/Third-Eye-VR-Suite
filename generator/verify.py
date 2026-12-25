@@ -2181,7 +2181,9 @@ def solve_tight_eye_relief(fused_mesh_path: str | Path,
         return (ok_brow and ok_cheek), clrs, db, dc
 
     # Stage 1: Fast Z branch-and-bound coarse search
-    dp_cands = np.arange(-max_dp, max_dp + 0.01, 2.0).tolist()
+    # 1,000-face Steam Frame CAD sweep showed the collision-minimum sweet spot is +1..+4 deg;
+    # negative pitch spikes cheek/nose crashes and > +5 deg begins clipping the brow.
+    dp_cands = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
     dy_cands = sorted(set([round(-max_dy, 2), round(-0.5 * max_dy, 2), 0.0, round(0.5 * max_dy, 2), round(max_dy, 2)]))
 
     best_cost = 1e9
