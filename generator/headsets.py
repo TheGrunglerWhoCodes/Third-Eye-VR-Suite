@@ -95,6 +95,65 @@ _STEAM_FRAME_CHEEK_REF = np.array([
     [51.5, -31.54, -3.48], [-51.5, -31.54, -3.48],
 ], dtype=np.float64)
 
+def derive_brow_cheek_refs_from_grid(
+    grid_path: Path,
+    brow_xs: tuple[float, ...] = (5.0, 15.0, 25.0, 35.0, 45.0),
+    cheek_xs: tuple[float, ...] = (22.0, 30.0, 38.0, 46.0, 54.0),
+    brow_y_band: tuple[float, float] = (25.0, 55.0),
+    cheek_y_band: tuple[float, float] = (-47.0, -17.0),
+) -> tuple[np.ndarray, np.ndarray] | tuple[None, None]:
+    """Derive symmetric L/R brow & cheek reference points directly from a mating grid `.npz`."""
+    if not grid_path.is_file():
+        return None, None
+    data = np.load(grid_path)
+    xs = np.asarray(data["xs"], dtype=np.float64)
+    ys = np.asarray(data["ys"], dtype=np.float64)
+    zf = np.asarray(data["z_front"], dtype=np.float64)
+    ring = (np.asarray(data["outer_sdf"]) <= 0.0) & (np.asarray(data["eye_sdf"]) >= 0.0)
+    brow_pts: list[list[float]] = []
+    for ax in brow_xs:
+        col = int(np.argmin(np.abs(xs - ax)))
+        m = ring[:, col] & (ys >= brow_y_band[0]) & (ys <= brow_y_band[1])
+        if np.any(m):
+            ym = float(np.median(ys[m]))
+            zm = float(np.median(zf[m, col]))
+            brow_pts.append([ax, ym, zm])
+            brow_pts.append([-ax, ym, zm])
+    cheek_pts: list[list[float]] = []
+    for ax in cheek_xs:
+        col = int(np.argmin(np.abs(xs - ax)))
+        m = ring[:, col] & (ys >= cheek_y_band[0]) & (ys <= cheek_y_band[1])
+        if np.any(m):
+            ym = float(np.median(ys[m]))
+            zm = float(np.median(zf[m, col]))
+            cheek_pts.append([ax, ym, zm])
+            cheek_pts.append([-ax, ym, zm])
+    if not brow_pts or not cheek_pts:
+        return None, None
+    return np.array(brow_pts, dtype=np.float64), np.array(cheek_pts, dtype=np.float64)
+
+
+# Quest 3 mating references derived from quest3_mating_grid.npz (fallback if pack absent)
+_Q3_BROW_REF, _Q3_CHEEK_REF = derive_brow_cheek_refs_from_grid(
+    GEN_ROOT / "assets" / "quest3_cad" / "quest3_mating_grid.npz"
+)
+if _Q3_BROW_REF is None or _Q3_CHEEK_REF is None:
+    _Q3_BROW_REF = np.array([
+        [5.0, 39.50, 9.87], [-5.0, 39.50, 9.87],
+        [15.0, 39.25, 9.13], [-15.0, 39.25, 9.13],
+        [25.0, 39.25, 7.75], [-25.0, 39.25, 7.75],
+        [35.0, 38.75, 5.96], [-35.0, 38.75, 5.96],
+        [45.0, 37.50, 4.01], [-45.0, 37.50, 4.01],
+    ], dtype=np.float64)
+    _Q3_CHEEK_REF = np.array([
+        [22.0, -38.75, 6.21], [-22.0, -38.75, 6.21],
+        [30.0, -39.25, 5.21], [-30.0, -39.25, 5.21],
+        [38.0, -38.75, 4.06], [-38.0, -38.75, 4.06],
+        [46.0, -37.75, 2.89], [-46.0, -37.75, 2.89],
+        [54.0, -35.25, 1.80], [-54.0, -35.25, 1.80],
+    ], dtype=np.float64)
+
+
 # Bigscreen Beyond official Cushion Slim / Support Plate mating contact points (Studio Canonical Frame)
 _BSB_BROW_REF = np.array([
     [5.0, 20.5, 25.4], [-5.0, 20.5, 25.4],
@@ -1096,7 +1155,44 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
                 "rigid_split_follows_flare": True,
             },
         },
-        "obstacles": [],
+        "obstacles": [
+            {
+                "id": "optics",
+                "kind": "optics",
+                "label": "Quest 3 Pancake Lenses",
+                "asset_L": "quest3_optic_L.stl",
+                "mirror_R": True,
+                "ipd_slide": True,
+                "check_face": True,
+                "check_cushion": True,
+                "face_min_mm": 0.0,
+                "cushion_min_mm": 0.0,
+                "severity": "error",
+            },
+            {
+                "id": "nose_chassis",
+                "kind": "nose_shell",
+                "label": "Quest 3 Hard Visor & Nose Bridge",
+                "asset": "quest3_chassis_collider.stl",
+                "ipd_slide": False,
+                "check_face": True,
+                "check_cushion": False,
+                "face_min_mm": 0.0,
+                "severity": "error",
+            },
+            {
+                "id": "proximity_sensor",
+                "kind": "proximity_sensor",
+                "label": "Quest 3 Center Proximity Sensor",
+                "asset": "quest3_prox_sensor.stl",
+                "ipd_slide": False,
+                "check_face": False,
+                "check_cushion": True,
+                "face_min_mm": 0.0,
+                "cushion_min_mm": 0.0,
+                "severity": "error",
+            },
+        ],
         "lens_plane_z": 10.0,
         "barrel_front_z": 10.0,
         "opt_y": 0.0,
@@ -1128,15 +1224,15 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
             "wide_forehead_carrier": True,
         },
         "sweet_spot": {
-            "brow_ref": _STEAM_FRAME_BROW_REF,
-            "cheek_ref": _STEAM_FRAME_CHEEK_REF,
+            "brow_ref": _Q3_BROW_REF,
+            "cheek_ref": _Q3_CHEEK_REF,
             "brow_y_band": (25.0, 55.0),
             "cheek_y_band": (-47.0, -17.0),
             "target_diff_mm": -2.0,
             "min_depth_guard_mm": 10.0,
             "min_depth_rec_mm": 11.5,
-            "lens_radius_mm": 23.0,
-            "lens_rim_z0": 10.0,
+            "lens_radius_mm": 25.0,
+            "lens_rim_z0": 6.46,
             "lens_rim_ky": 0.0,
             "lens_rim_y0": 0.0,
             "lens_rim_kx": 0.0,

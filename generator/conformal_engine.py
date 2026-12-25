@@ -172,12 +172,52 @@ def make_z_front_evaluator(
         shape = np.broadcast_shapes(xa.shape, ya.shape)
         xb = np.broadcast_to(xa, shape)
         yb = np.broadcast_to(ya, shape)
-        z = interp(np.column_stack([yb.ravel(), xb.ravel()])).reshape(shape)
+        # Nearest-edge clamping prevents discontinuous jump to fill_value on wide flares
+        xc = np.clip(xb, float(grid["xs"][0]), float(grid["xs"][-1]))
+        yc = np.clip(yb, float(grid["ys"][0]), float(grid["ys"][-1]))
+        z = interp(np.column_stack([yc.ravel(), xc.ravel()])).reshape(shape)
         if channels:
             z = z - _eval_relief_channels(xb, yb, channels)
         return z
 
     return _eval_grid
+
+
+def _clamped_grid_interp(
+    xs: np.ndarray,
+    ys: np.ndarray,
+    values: np.ndarray,
+    fill_value: float = 0.0,
+) -> Callable[[np.ndarray], np.ndarray]:
+    """Build a 2D interpolator that clamps out-of-bounds XY to the nearest grid edge."""
+    x_lo, x_hi = float(xs[0]), float(xs[-1])
+    y_lo, y_hi = float(ys[0]), float(ys[-1])
+    rgi = RegularGridInterpolator((ys, xs), values, bounds_error=False, fill_value=fill_value)
+
+    def _eval(yx: np.ndarray) -> np.ndarray:
+        arr = np.asarray(yx, dtype=np.float64)
+        yc = np.clip(arr[:, 0], y_lo, y_hi)
+        xc = np.clip(arr[:, 1], x_lo, x_hi)
+        return rgi(np.column_stack([yc, xc]))
+
+    return _eval
+
+
+def _sampling_grid_bounds(grid: dict, prof: dict[str, Any], cfg: dict) -> tuple[float, float, float]:
+    """Expand sampling bounds beyond mating grid by max flare + margin to kill Z-cliffs."""
+    fspec = (prof.get("conformal_spec") or {}).get("carrier_flare_spec") or {}
+    pad_x = 0.0
+    pad_y = 0.0
+    if fspec.get("enabled", False):
+        max_tf = max(float(fspec.get("max_temple_flare_mm", 0.0)), float(cfg.get("carrier_temple_flare_mm") or 0.0))
+        max_bf = max(float(fspec.get("max_brow_flare_mm", 0.0)), float(cfg.get("carrier_brow_flare_mm") or 0.0))
+        fl_out = max(0.0, float(cfg.get("flare_out_mm", 1.5)))
+        pad_x = max_tf + fl_out + 4.0
+        pad_y = max_bf + fl_out + 4.0
+    x_lim = float(max(abs(grid["xs"][0]), abs(grid["xs"][-1]))) + pad_x
+    y_lo = float(grid["ys"][0]) - pad_y
+    y_hi = float(grid["ys"][-1]) + pad_y
+    return x_lim, y_lo, y_hi
 
 
 # --------------------------------------------------------------------------- Wide-Forehead Diffeomorphic Flare Field
@@ -1106,9 +1146,17 @@ def _apply_mount_adapter(
                 tri_verts=np.asarray(tm.faces, dtype=np.uint32),
             )
         )
+        # Guard against multi-shell or debris-contaminated clip STLs before boolean union
+        comps = clip_m.decompose()
+        if len(comps) > 1:
+            clip_m = max(comps, key=lambda c: c.volume())
         if abs(z_shift) > 1e-6:
             clip_m = clip_m.translate([0.0, 0.0, float(z_shift)])
-        return solid + clip_m
+        merged = solid + clip_m
+        m_comps = merged.decompose()
+        if len(m_comps) > 1:
+            merged = max(m_comps, key=lambda c: c.volume())
+        return merged
 
     # Magnetic socket mount (BSB 6x, Valve Index 4x stepped posts, etc.)
     sockets = list(mspec.get("sockets") or BSB_FACTORY_MAGNETS)
@@ -1348,9 +1396,10 @@ def _auto_place_pegs(
             (-36.0, -25.0), ( 36.0, -25.0),
         ]
     # Generic parametric peg/magnet placement along eroded ring centerline (works for ANY headset & flared wide carrier!)
+    # Require >= 120 mm^2 eroded area so thin-walled grids never stop early on tiny debris slivers.
     eroded = ring_poly.buffer(-float(min_edge_margin), join_style=1)
     for fb_margin in (3.0, 1.8, 0.8, 0.35):
-        if not eroded.is_empty:
+        if (not eroded.is_empty) and (float(eroded.area) >= 120.0):
             break
         if fb_margin < float(min_edge_margin):
             eroded = ring_poly.buffer(-fb_margin, join_style=1)
@@ -1505,8 +1554,7 @@ def build_fast_conformal_preview_stl(
     grid = load_conformal_grid(headset_id)
     z_front_fn = make_z_front_evaluator(prof, grid)
 
-    x_lim = float(max(abs(grid["xs"][0]), abs(grid["xs"][-1])))
-    y_lo, y_hi = float(grid["ys"][0]), float(grid["ys"][-1])
+    x_lim, y_lo, y_hi = _sampling_grid_bounds(grid, prof, cfg)
     xs = np.linspace(-x_lim, x_lim, 105, dtype=np.float64)
     ys = np.linspace(y_lo, y_hi, 51, dtype=np.float64)
 
@@ -1528,7 +1576,7 @@ def build_fast_conformal_preview_stl(
         cheek_flare_y0=float(fspec.get("cheek_flare_y0", -18.0)),
     )
     flare_start_t = float(fspec.get("flare_start_t", 0.16))
-    interp_face = RegularGridInterpolator((ys, xs), z_face_grid, bounds_error=False, fill_value=-18.0)
+    interp_face = _clamped_grid_interp(xs, ys, z_face_grid, fill_value=float(np.median(z_face_grid)))
 
     body = _build_conformal_solid(
         ring_poly, outer_xy, hole_xys,
@@ -1548,7 +1596,7 @@ def build_fast_conformal_preview_stl(
         mspec = (prof.get("conformal_spec") or {}).get("mount_spec") or {}
         is_clip_shell = (mspec.get("type") == "clip_shell") or (mspec.get("kind") == "clip_shell")
         z_front_nose = float(np.asarray(z_front_fn(0.0, -24.0)).reshape(-1)[0])
-        z_cut_hi = (z_front_nose + 1.0) if is_clip_shell else (z_front_nose - 2.6)
+        z_cut_hi = (z_front_nose - 0.50) if is_clip_shell else (z_front_nose - 2.6)
         if z_cut_hi > float(bb[2]) + 1.0:
             body = body - _build_open_nose_cutter(nhw, ny_top, float(bb[2]) - 8.0, z_cut_hi)
 
@@ -1691,8 +1739,7 @@ def generate_conformal_interface(
             "ultra":    (209, 101, 0.65, 1.25),
         }
         nx, ny, loop_sp, int_sp = q_map.get(quality, q_map["standard"])
-        x_lim = float(max(abs(grid["xs"][0]), abs(grid["xs"][-1])))
-        y_lo, y_hi = float(grid["ys"][0]), float(grid["ys"][-1])
+        x_lim, y_lo, y_hi = _sampling_grid_bounds(grid, prof, cfg)
         xs = np.linspace(-x_lim, x_lim, nx, dtype=np.float64)
         ys = np.linspace(y_lo, y_hi, ny, dtype=np.float64)
         gx, gy = np.meshgrid(xs, ys)
@@ -1727,7 +1774,7 @@ def generate_conformal_interface(
         prog("Sampling face scan & applying hairline guard / comfort smoothing...", 24)
         z_face_grid, face_meta = _sample_face_surface(placed_face_mesh, xs, ys, prof, cfg)
         z_face_grid = _enforce_mount_backing(z_face_grid, xs, ys, prof, cfg, min_backing_mm=1.4)
-        interp_face = RegularGridInterpolator((ys, xs), z_face_grid, bounds_error=False, fill_value=-18.0)
+        interp_face = _clamped_grid_interp(xs, ys, z_face_grid, fill_value=float(np.median(z_face_grid)))
 
         prog(f"Building smooth closed-loop {prof['short_name']} contour & face-aware nose arch...", 36)
         ring_poly, outer_xy, hole_xys = _extract_closed_ring_v2(
@@ -1779,7 +1826,7 @@ def generate_conformal_interface(
             )
             if open_nose:
                 b_bb = body.bounding_box()
-                z_cut_hi = (z_front_nose + 1.0) if is_clip_shell else (z_front_nose - 2.6)
+                z_cut_hi = (z_front_nose - 0.50) if is_clip_shell else (z_front_nose - 2.6)
                 if z_cut_hi > float(b_bb[2]) + 1.0:
                     body = body - _build_open_nose_cutter(nose_cut_hw, nose_cut_ytop, float(b_bb[2]) - 10.0, z_cut_hi)
             body = _apply_mount_adapter(body, prof, z_front_fn, cfg, side="front", z_shift=0.0)
@@ -1815,15 +1862,19 @@ def generate_conformal_interface(
             z_split_grid = np.maximum(z_split_grid, z_face_grid + 3.5)
             z_split_grid = ndimage.gaussian_filter(z_split_grid, sigma=1.8)
             z_split_grid = np.minimum(z_split_grid, z_front_grid - 2.4)
-            interp_split = RegularGridInterpolator((ys, xs), z_split_grid, bounds_error=False, fill_value=0.0)
+            interp_split = _clamped_grid_interp(xs, ys, z_split_grid, fill_value=float(np.median(z_split_grid)))
 
             # In 2-piece mode, flare smoothly from headset mount (s=0) -> rigid carrier rear (s=0.65) -> soft cushion face (s=1.0)
             s_split = 0.65 if xy_warp is not None else 0.0
             s_face = 1.0 if xy_warp is not None else 0.0
 
+            # Embed a 0.60 mm positive overlap skirt into rigid clip_shell shoulders so booleans never kiss coplanarly
+            z_carrier_front_fn = (
+                (lambda x, y: z_front_fn(x, y) + 0.60) if is_clip_shell else z_front_fn
+            )
             carrier_man = _build_conformal_solid(
                 ring_poly, outer_xy, hole_xys,
-                z_front_fn=z_front_fn,
+                z_front_fn=z_carrier_front_fn,
                 z_back_fn=lambda x, y: interp_split(np.column_stack([y, x])),
                 edge_round_mm=0.5,
                 min_wall_mm=2.4,
@@ -1836,17 +1887,10 @@ def generate_conformal_interface(
             )
             carrier_man = _apply_mount_adapter(carrier_man, prof, z_front_fn, cfg, side="front", z_shift=0.0)
             if open_nose:
-                # Cut open nose bay AFTER unioning clip_shell, stopping 7.0 mm behind the front clip nose rim
-                # so the front snap-in nose arch stays 100% closed & rigid while clearing the user's nose & nostrils.
+                # Cut open nose bay AFTER unioning clip_shell, stopping strictly behind the clip-flange rear
+                # mating shoulder (z_front_nose - 0.50 mm) so 100% of the rigid clip barrel stays intact.
                 c_bb = carrier_man.bounding_box()
-                if is_clip_shell:
-                    cm_mesh = carrier_man.to_mesh()
-                    cv = np.asarray(cm_mesh.vert_properties[:, :3], dtype=np.float64)
-                    nm = (np.abs(cv[:, 0]) <= 14.0) & (cv[:, 1] <= -15.0)
-                    z_clip_front_nose = float(np.percentile(cv[nm, 2], 98)) if np.any(nm) else float(c_bb[5])
-                    z_cut_hi = z_clip_front_nose - 7.0
-                else:
-                    z_cut_hi = z_front_nose - 2.6
+                z_cut_hi = (z_front_nose - 0.50) if is_clip_shell else (z_front_nose - 2.6)
                 if z_cut_hi > float(c_bb[2]) + 1.0:
                     carrier_man = carrier_man - _build_open_nose_cutter(nose_cut_hw, nose_cut_ytop, float(c_bb[2]) - 10.0, z_cut_hi)
 
@@ -1938,13 +1982,29 @@ def generate_conformal_interface(
                         ring_poly, prof, xy_warp_fn=xy_warp, flare_s_split=s_split,
                         nose_cutout_xy=nose_cutout_xy,
                     )
-                    peg_solids, sock_solids = [], []
+                    peg_solids, sock_solids, peg_car_bosses, peg_cush_bosses = [], [], [], []
+                    bdy_ring = ring_poly.boundary
                     for px, py in peg_sites:
                         zs = float(interp_split([[py, px]])[0])
+                        zf = float(np.asarray(z_front_fn(np.array([px]), np.array([py]))).ravel()[0])
+                        zface = float(interp_face([[py, px]])[0])
+                        # Add smooth coaxial bosses if local rim wall distance < 2.8 mm
+                        w_local = float(bdy_ring.distance(shg.Point(px, py)))
+                        if w_local < 2.80:
+                            car_h = max(0.0, min(zf - zs - 0.15, 2.2))
+                            cush_h = max(0.0, min(zs - zface - 0.25, 3.6))
+                            if car_h > 0.6:
+                                peg_car_bosses.append(mf.Manifold.cylinder(car_h, 2.65, 2.65, 24, center=False).translate([px, py, zs]))
+                            if cush_h > 1.8:
+                                peg_cush_bosses.append(mf.Manifold.cylinder(cush_h, 2.65, 2.65, 24, center=False).translate([px, py, zs - cush_h]))
                         peg_solids.append(mf.Manifold.cylinder(2.65, 1.45, 1.45, 24, center=False).translate([px, py, zs - 1.85]))
                         peg_solids.append(mf.Manifold.cylinder(1.50, 2.05, 1.45, 24, center=False).translate([px, py, zs - 3.00]))
                         sock_solids.append(mf.Manifold.cylinder(2.65, 1.60, 1.60, 24, center=False).translate([px, py, zs - 1.85]))
                         sock_solids.append(mf.Manifold.cylinder(1.70, 2.25, 1.60, 24, center=False).translate([px, py, zs - 3.20]))
+                    if peg_car_bosses:
+                        carrier_man = carrier_man + mf.Manifold.batch_boolean(peg_car_bosses, mf.OpType.Add)
+                    if peg_cush_bosses:
+                        cushion_man = cushion_man + mf.Manifold.batch_boolean(peg_cush_bosses, mf.OpType.Add)
                     if peg_solids:
                         carrier_man = carrier_man + mf.Manifold.batch_boolean(peg_solids, mf.OpType.Add)
                         cushion_man = cushion_man - mf.Manifold.batch_boolean(sock_solids, mf.OpType.Add)

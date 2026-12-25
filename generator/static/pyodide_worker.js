@@ -160,6 +160,28 @@ function createManifoldHelper(wasm) {
       if (typeof m.getProperties === "function") return m.getProperties().volume;
       return 0.0;
     },
+    boundingBox(m) {
+      if (typeof m.boundingBox === "function") {
+        const bb = m.boundingBox();
+        return [
+          bb.min[0], bb.min[1], bb.min[2],
+          bb.max[0], bb.max[1], bb.max[2],
+        ];
+      }
+      const mesh = m.getMesh();
+      const np = mesh.numProp || 3;
+      const vp = mesh.vertProperties;
+      if (!vp || vp.length < np) return [0, 0, 0, 0, 0, 0];
+      let x0 = Infinity, y0 = Infinity, z0 = Infinity;
+      let x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+      for (let i = 0; i < vp.length; i += np) {
+        const x = vp[i], y = vp[i + 1], z = vp[i + 2];
+        if (x < x0) x0 = x; if (x > x1) x1 = x;
+        if (y < y0) y0 = y; if (y > y1) y1 = y;
+        if (z < z0) z0 = z; if (z > z1) z1 = z;
+      }
+      return [x0, y0, z0, x1, y1, z1];
+    },
     status(m) {
       if (typeof m.status !== "function") return 0;
       const st = m.status();

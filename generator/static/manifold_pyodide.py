@@ -204,6 +204,14 @@ class Manifold:
     def volume(self) -> float:
         return float(_helper().volume(self._m))
 
+    def bounding_box(self) -> tuple[float, float, float, float, float, float]:
+        bb = _helper().boundingBox(self._m)
+        vals = bb.to_py() if hasattr(bb, "to_py") else list(bb)
+        return (
+            float(vals[0]), float(vals[1]), float(vals[2]),
+            float(vals[3]), float(vals[4]), float(vals[5]),
+        )
+
     def genus(self) -> int:
         return int(self._m.genus())
 

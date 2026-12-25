@@ -394,9 +394,13 @@ def _load_bsb_optics(
     et_e = obs.get("eye_trackers")
     et_L = et_e["L"] if et_e else None
     et_R = et_e["R"] if et_e else None
-    pack_dir = resolve_headset_pack(headset_id)
-    proxy_p = pack_dir / "bsb_proxy.stl"
-    proxy = trimesh.load(str(proxy_p), force="mesh", process=False) if proxy_p.is_file() else None
+    prox_e = obs.get("proximity_sensor")
+    if prox_e is not None and prox_e.get("mesh") is not None:
+        proxy = prox_e["mesh"]
+    else:
+        pack_dir = resolve_headset_pack(headset_id)
+        proxy_p = pack_dir / "bsb_proxy.stl"
+        proxy = trimesh.load(str(proxy_p), force="mesh", process=False) if proxy_p.is_file() else None
     return opt_L, opt_R, et_L, et_R, proxy
 
 
@@ -967,9 +971,9 @@ def _audit_and_package_conformal(out: Path, manifest: dict,
         import io
         tm_o = trimesh.load(str(stl_path), process=False)
         v = np.asarray(tm_o.vertices, dtype=np.float64).copy()
-        if part_key not in ("mold_halfA", "mold_halfB"):
-            # Place headset-mating side (+Z) facing UP or flat face-down depending on print stability
-            # Rx(-90 deg) puts top brow flat on bed
+        if part_key not in ("mold_halfA", "mold_halfB") and prof.get("mount_type") != "clip":
+            # Place non-clip interfaces on brow flat datum; keep clip carriers flat on rear shoulder
+            # so delicate snap hooks always point straight up off the build plate.
             v = np.column_stack([v[:, 0], v[:, 2], -v[:, 1]])
         v[:, 0] -= 0.5 * (v[:, 0].min() + v[:, 0].max())
         v[:, 1] -= 0.5 * (v[:, 1].min() + v[:, 1].max())
