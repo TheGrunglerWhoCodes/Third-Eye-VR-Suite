@@ -36,11 +36,101 @@ from .mesh_ops import IS_PYODIDE, SimpleMesh, decimate_preview_mesh, read_mesh, 
 CARD_WIDTH_MM = 85.60
 CARD_HEIGHT_MM = 53.98
 CARD_THICKNESS_MM = 0.76
-# Gullstrand schematic eye:
-# - Optical entrance pupil sits 3.05 mm behind corneal apex (GNM's pL_neu/pR_neu sits 0.85 mm behind cornea -> +2.20 mm deeper).
-# - Eyeball center of rotation sits 13.50 mm behind corneal apex -> 10.45 mm behind entrance pupil.
-ENTRANCE_PUPIL_DEPTH_OFFSET_MM = 2.20
-EYE_ROTATION_CENTER_OFFSET_MM = 10.45
+# Gullstrand #1 exact schematic eye:
+# - Optical entrance pupil sits (1.336/3.60 - 0.336/7.70)^(-1) = 3.0537 mm behind corneal apex
+#   (GNM's pL_neu/pR_neu sits at the corneal limbus dome -> +3.0537 mm deeper).
+# - Eyeball center of rotation sits 13.5000 mm behind corneal apex -> 10.4463 mm behind entrance pupil.
+ENTRANCE_PUPIL_DEPTH_OFFSET_MM = 3.0537
+EYE_ROTATION_CENTER_OFFSET_MM = 10.4463
+
+
+def _undistort_caustic_bound(k1: float, k2: float = 0.0) -> tuple[float, float]:
+    """Return (ru_max, rd_max) at the Brown-Conrady derivative fold 1 + 3*k1*u + 5*k2*u^2 = 0."""
+    u_crit = math.inf
+    if abs(k2) <= 1e-14:
+        if k1 < -1e-14:
+            u_crit = -1.0 / (3.0 * k1)
+    else:
+        a = 5.0 * k2
+        b = 3.0 * k1
+        disc = b * b - 4.0 * a
+        if disc >= 0.0:
+            sq = math.sqrt(disc)
+            for root in ((-b - sq) / (2.0 * a), (-b + sq) / (2.0 * a)):
+                if 1e-9 < root < u_crit:
+                    u_crit = root
+    if not math.isfinite(u_crit):
+        return math.inf, math.inf
+    ru_max = math.sqrt(u_crit)
+    rd_max = ru_max * (1.0 + k1 * u_crit + k2 * u_crit * u_crit)
+    return ru_max, rd_max
+
+
+def _undistort_norm_pt(
+    u_px: float,
+    v_px: float,
+    f: float,
+    cx: float,
+    cy: float,
+    k1: float = 0.0,
+    k2: float = 0.0,
+) -> tuple[float, float]:
+    """Caustic-safe 6-iteration Newton Brown-Conrady (k1, k2) radial undistortion for a single pixel."""
+    f_safe = max(float(f), 1e-6)
+    xd = (float(u_px) - float(cx)) / f_safe
+    yd = (float(v_px) - float(cy)) / f_safe
+    if abs(k1) <= 1e-12 and abs(k2) <= 1e-12:
+        return xd, yd
+    rd = math.hypot(xd, yd)
+    if rd <= 1e-12:
+        return 0.0, 0.0
+    ru_max, rd_max = _undistort_caustic_bound(float(k1), float(k2))
+    if math.isfinite(ru_max) and rd >= rd_max:
+        s_clamp = ru_max / rd
+        return xd * s_clamp, yd * s_clamp
+    ru = min(rd, 0.99 * ru_max) if math.isfinite(ru_max) else rd
+    for _ in range(6):
+        r2 = ru * ru
+        r4 = r2 * r2
+        fv = ru * (1.0 + k1 * r2 + k2 * r4) - rd
+        fp = 1.0 + 3.0 * k1 * r2 + 5.0 * k2 * r4
+        if fp <= 1e-9:
+            ru = min(ru, ru_max)
+            break
+        ru = min(max(0.0, ru - fv / fp), ru_max)
+    scale = ru / rd
+    return xd * scale, yd * scale
+
+
+def _undistort_norm_pts(
+    pts_px: np.ndarray,
+    f: float,
+    cx: float,
+    cy: float,
+    k1: float = 0.0,
+    k2: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Vectorized caustic-safe 6-iteration Newton Brown-Conrady (k1, k2) undistortion for (N, 2) pixels."""
+    f_safe = max(float(f), 1e-6)
+    pts = np.asarray(pts_px, dtype=np.float64)
+    xd = (pts[:, 0] - float(cx)) / f_safe
+    yd = (pts[:, 1] - float(cy)) / f_safe
+    if abs(k1) <= 1e-12 and abs(k2) <= 1e-12:
+        return xd, yd
+    rd = np.hypot(xd, yd)
+    ru_max, rd_max = _undistort_caustic_bound(float(k1), float(k2))
+    ru = np.minimum(rd, 0.99 * ru_max) if math.isfinite(ru_max) else rd.copy()
+    for _ in range(6):
+        r2 = ru * ru
+        r4 = r2 * r2
+        fv = ru * (1.0 + k1 * r2 + k2 * r4) - rd
+        fp = 1.0 + 3.0 * k1 * r2 + 5.0 * k2 * r4
+        step = np.where(fp > 1e-9, fv / np.maximum(fp, 1e-9), 0.0)
+        ru = np.clip(ru - step, 0.0, ru_max)
+    if math.isfinite(ru_max):
+        ru = np.where(rd >= rd_max, ru_max, ru)
+    scale = np.where(rd > 1e-12, ru / np.maximum(rd, 1e-12), 1.0)
+    return xd * scale, yd * scale
 
 
 def _tilt_invariant_card_mm_per_px(quad_ordered: np.ndarray) -> tuple[float, float, float]:
@@ -86,6 +176,7 @@ def solve_single_sphere_pose(
     cx: float,
     cy: float,
     k1: float = 0.0,
+    rim_weights: np.ndarray | list[float] | None = None,
 ) -> dict:
     """Solve exact 3D depth of a calibration sphere of known diameter (mm) from its fitted image circle.
 
@@ -96,24 +187,36 @@ def solve_single_sphere_pose(
     """
     u_s = float(sphere_circle_px[0])
     v_s = float(sphere_circle_px[1])
-    r_px = max(float(sphere_circle_px[2]), 3.0)
-    R_sph = 0.5 * float(np.clip(float(diameter_mm), 12.0, 90.0))
-    f_safe = max(float(f), 100.0)
+    r_raw = float(sphere_circle_px[2])
+    d_raw = float(diameter_mm)
+    f_raw = float(f)
+    cx_f = float(cx)
+    cy_f = float(cy)
+    k1_f = float(k1) if math.isfinite(float(k1)) else 0.0
+    if not (
+        math.isfinite(u_s)
+        and math.isfinite(v_s)
+        and math.isfinite(r_raw)
+        and math.isfinite(d_raw)
+        and math.isfinite(f_raw)
+        and math.isfinite(cx_f)
+        and math.isfinite(cy_f)
+    ):
+        raise ValueError("Non-finite sphere pose input parameters.")
+    r_px = max(r_raw, 3.0)
+    R_sph = 0.5 * float(np.clip(d_raw, 12.0, 90.0))
+    f_safe = max(f_raw, 100.0)
 
-    # First-order radial undistortion of circle center & apparent radius
-    x_n = (u_s - cx) / f_safe
-    y_n = (v_s - cy) / f_safe
-    r2_n = x_n * x_n + y_n * y_n
-    if abs(k1) > 1e-6:
-        denom = max(1.0 + k1 * r2_n, 0.75)
-        x_n /= denom
-        y_n /= denom
-        r_px_u = r_px / max(1.0 + k1 * r2_n, 0.75)
+    # Exact caustic-safe Newton radial undistortion of circle center & isotropic apparent radius
+    x_n, y_n = _undistort_norm_pt(u_s, v_s, f_safe, cx_f, cy_f, k1_f)
+    r2_u = x_n * x_n + y_n * y_n
+    if abs(k1_f) > 1e-6:
+        r_px_u = r_px / max(1.0 + 2.0 * k1_f * r2_u, 0.75)
     else:
         r_px_u = r_px
 
-    sec_theta = math.sqrt(1.0 + x_n * x_n + y_n * y_n)
-    exact = _third_eye_exact_pose(sphere_circle_px, R_sph, f_safe, cx, cy, k1)
+    sec_theta = math.sqrt(1.0 + r2_u)
+    exact = _third_eye_exact_pose(sphere_circle_px, R_sph, f_safe, cx_f, cy_f, k1_f, rim_weights=rim_weights)
     if exact is not None:
         # Third Eye v2: exact perspective-cone fit on edge-model-refined rim samples + center-dot axis
         z_center = exact["z_center"]
@@ -145,19 +248,29 @@ def solve_single_sphere_pose(
     )
 
 
-THIRD_EYE_CONTACT_ANCHOR = True  # anchor the forehead depth at the solved ball contact point (Third Eye v2.1)
-THIRD_EYE_BASE_OFFSET_MM = 19.93  # 40 mm Third Eye ball: center -> flat-base contact plane
+THIRD_EYE_CONTACT_ANCHOR = True  # anchor the forehead depth at the solved ball contact point (Third Eye v2.3)
+THIRD_EYE_BASE_OFFSET_MM = 20.00  # 40 mm Third Eye ball: center -> exact Z=0 tangent skirt contact plane
 THIRD_EYE_DOT_R_MM = 19.8  # center -> dark front-pole dot
 
 
-def _third_eye_exact_pose(sphere_circle_px, R_sph: float, f: float, cx: float, cy: float, k1: float = 0.0) -> dict | None:
-    """Exact Third Eye v2 pose from an extended sphere payload (mirror of `third_eye_solver.js`).
+def _third_eye_exact_pose(
+    sphere_circle_px,
+    R_sph: float,
+    f: float,
+    cx: float,
+    cy: float,
+    k1: float = 0.0,
+    k2: float = 0.0,
+    rim_weights=None,
+) -> dict | None:
+    """Exact Third Eye v2.3 pose from an extended sphere payload (mirror of `third_eye_solver.js`).
 
     Payload layout: [cx, cy, r, dot_x, dot_y, x1, y1, x2, y2, ...] (dot = NaN when not detected). The rim samples
     are the client's physically-modeled sub-pixel silhouette points. Each rim ray u_i satisfies
     u_i . C_hat = cos(beta) -> linear least squares u_i . w = 1, w = C_hat / cos(beta), D = R / sin(beta);
-    then 3-iteration Gauss-Newton on angular residuals with Tukey reweighting. The dot ray intersected with the
-    sphere gives the ball axis n, so the forehead contact sits at C - 19.93 n (not C + R along the view ray).
+    then 3-iteration Gauss-Newton on angular residuals with Tukey reweighting (preserving optional client
+    `rim_weights` that mask finger pinch, grip tab, and shadow-terminator rays). The undistorted dot ray intersected
+    with the recessed dot sphere gives the ball axis n, so the forehead contact sits at C - 20.00*(R/20) n.
     """
     try:
         arr = np.asarray(sphere_circle_px, dtype=np.float64).ravel()
@@ -165,18 +278,28 @@ def _third_eye_exact_pose(sphere_circle_px, R_sph: float, f: float, cx: float, c
         return None
     if arr.size < 5 + 2 * 16:
         return None
-    rim = arr[5:5 + 2 * ((arr.size - 5) // 2)].reshape(-1, 2)
-    rim = rim[np.all(np.isfinite(rim), axis=1)]
+    rim_all = arr[5:5 + 2 * ((arr.size - 5) // 2)].reshape(-1, 2)
+    valid_m = np.all(np.isfinite(rim_all), axis=1)
+    rim = rim_all[valid_m]
     if rim.shape[0] < 16:
         return None
-    xn = (rim[:, 0] - cx) / f
-    yn = (rim[:, 1] - cy) / f
-    if abs(k1) > 1e-6:
-        d = np.maximum(1.0 + k1 * (xn * xn + yn * yn), 0.75)
-        xn, yn = xn / d, yn / d
+    w_prior = np.ones(rim.shape[0], dtype=np.float64)
+    if rim_weights is not None:
+        try:
+            rw = np.asarray(rim_weights, dtype=np.float64).ravel()
+            if rw.size == rim_all.shape[0]:
+                rw = rw[valid_m]
+            if rw.size == rim.shape[0]:
+                rw = np.where(np.isfinite(rw) & (rw > 0.0), np.clip(rw, 0.0, 10.0), 0.0)
+                rw_max = float(np.max(rw)) if rw.size else 0.0
+                if rw_max > 1e-6 and int(np.sum(rw > 0.05 * rw_max)) >= 12:
+                    w_prior = rw / rw_max
+        except Exception:
+            pass
+    xn, yn = _undistort_norm_pts(rim, f, cx, cy, k1, k2)
     U = np.stack([xn, yn, np.ones_like(xn)], axis=1)
     U /= np.linalg.norm(U, axis=1, keepdims=True)
-    w_rob = np.ones(U.shape[0])
+    w_rob = w_prior.copy()
     C = None
     for _ in range(3):
         A = (U * w_rob[:, None]).T @ U
@@ -194,23 +317,27 @@ def _third_eye_exact_pose(sphere_circle_px, R_sph: float, f: float, cx: float, c
         C = wv / wn * dist
         ang = np.arccos(np.clip(U @ (C / dist), -1.0, 1.0))
         res_px = (ang - math.asin(sin_b)) * f / np.maximum(U[:, 2], 0.2) ** 2
-        mad = max(1.4826 * float(np.median(np.abs(res_px - np.median(res_px)))), 0.25)
-        u = np.abs(res_px - np.median(res_px)) / (4.685 * mad)
-        w_rob = np.where(u < 1.0, (1.0 - u * u) ** 2, 0.0) + 1e-3
+        active_m = w_prior > 0.05
+        res_ref = res_px[active_m] if int(np.sum(active_m)) >= 12 else res_px
+        med_r = float(np.median(res_ref))
+        mad = max(1.4826 * float(np.median(np.abs(res_ref - med_r))), 0.25)
+        u = np.abs(res_px - med_r) / (4.685 * mad)
+        w_rob = w_prior * np.where(u < 1.0, (1.0 - u * u) ** 2, 0.0) + 1e-4 * np.maximum(w_prior, 1e-3)
     dist = float(np.linalg.norm(C))
     to_cam = -C / dist
     n_axis = to_cam
     dot = arr[3:5]
     if np.all(np.isfinite(dot)):
-        ud = np.array([(dot[0] - cx) / f, (dot[1] - cy) / f, 1.0])
+        dx_n, dy_n = _undistort_norm_pt(float(dot[0]), float(dot[1]), f, cx, cy, k1, k2)
+        ud = np.array([dx_n, dy_n, 1.0], dtype=np.float64)
         ud /= np.linalg.norm(ud)
+        r_dot = THIRD_EYE_DOT_R_MM * (R_sph / 20.0)
         bb = float(ud @ C)
-        disc = bb * bb - (dist * dist - R_sph * R_sph)
-        t = bb - math.sqrt(disc) if disc > 0 else bb
+        disc = bb * bb - (dist * dist - r_dot * r_dot)
+        t = bb - math.sqrt(disc) if disc > 0.0 else bb
         nd = ud * t - C
         nd /= max(float(np.linalg.norm(nd)), 1e-9)
         if float(nd @ to_cam) > math.cos(math.radians(45.0)):
-            # Dot centroid lies at THIRD_EYE_DOT_R_MM (slightly inside R): one fixed-point correction
             n_axis = nd
     base_offset = THIRD_EYE_BASE_OFFSET_MM * (R_sph / 20.0)
     contact = C - base_offset * n_axis
@@ -221,14 +348,21 @@ def _third_eye_exact_pose(sphere_circle_px, R_sph: float, f: float, cx: float, c
 
 
 def _contact_offset_head(contact_mm, pupil_L_px, pupil_R_px, R_head: np.ndarray, f: float, cx: float, cy: float,
-                         dz_guess_mm: float = 8.0) -> tuple[float, float] | None:
+                         dz_guess_mm: float = 8.0, k1: float = 0.0) -> tuple[float, float] | None:
     """Lateral x and height h (mm, head frame) of the solved ball contact point relative to the pupil midpoint."""
     if contact_mm is None or pupil_L_px is None or pupil_R_px is None:
         return None
     P = np.asarray(contact_mm, dtype=np.float64)
-    em_px = 0.5 * (np.asarray(pupil_L_px, dtype=np.float64) + np.asarray(pupil_R_px, dtype=np.float64))
+    pL = np.asarray(pupil_L_px, dtype=np.float64).ravel()
+    pR = np.asarray(pupil_R_px, dtype=np.float64).ravel()
+    if P.size < 3 or pL.size < 2 or pR.size < 2:
+        return None
+    if not (np.all(np.isfinite(P[:3])) and np.all(np.isfinite(pL[:2])) and np.all(np.isfinite(pR[:2]))):
+        return None
+    em_px = 0.5 * (pL[:2] + pR[:2])
+    ex_n, ey_n = _undistort_norm_pt(float(em_px[0]), float(em_px[1]), f, cx, cy, k1)
     z_eye = float(P[2]) + dz_guess_mm
-    E = np.array([(em_px[0] - cx) / f * z_eye, (em_px[1] - cy) / f * z_eye, z_eye])
+    E = np.array([ex_n * z_eye, ey_n * z_eye, z_eye], dtype=np.float64)
     o_head = R_head.T @ (P - E)
     return float(o_head[0]), float(o_head[1])
 
@@ -262,6 +396,82 @@ def _forehead_contact_patch(basis: dict, x_h: float, h: float, radius_mm: float 
     return fh_neu_c, fh_bas_c
 
 
+def _forehead_contact_point_personal(
+    basis: dict,
+    beta: np.ndarray,
+    s_scale: float,
+    eye_mid_p: np.ndarray,
+    x_h_mm: float,
+    h_mm: float,
+    radius_mm: float = 3.0,
+) -> np.ndarray | None:
+    """Evaluate the 3D forehead contact point directly on the DEFORMED personal mesh `s * (V0 + beta @ D)`.
+
+    Querying on the neutral mesh `V0` and then applying `beta @ fh_bas` drifts vertically whenever `beta`
+    stretches/compresses the forehead (`+/-3 to 7 mm` vertical shift -> up to `4.4 mm` brow_dz error!).
+    Deforming only the ~450-vertex forehead strip takes <0.1 ms and queries the exact physical `(x_h, h)` contact spot.
+    """
+    V0 = basis["neutral_verts"]
+    em0 = 0.5 * (basis["pupil_L_neutral"] + basis["pupil_R_neutral"])
+    strip = np.where(
+        (np.abs(V0[:, 0] - em0[0]) <= 36.0)
+        & (V0[:, 1] >= em0[1] - 4.0)
+        & (V0[:, 1] <= em0[1] + 86.0)
+        & (V0[:, 2] >= em0[2] - 28.0)
+    )[0]
+    if strip.size < 6:
+        return None
+    dq = basis["deltas_q"]
+    K = min(int(basis["K"]), int(len(beta)))
+    disp = np.tensordot(beta[:K], dq[:K, strip, :].astype(np.float64) * float(basis["delta_scale"]), axes=(0, 0))
+    V_fh = float(s_scale) * (V0[strip] + disp)
+    tx = float(eye_mid_p[0]) + float(x_h_mm)
+    ty = float(eye_mid_p[1]) + float(h_mm)
+    d2 = (V_fh[:, 0] - tx) ** 2 + (V_fh[:, 1] - ty) ** 2
+    cand = np.where((d2 <= (2.5 * radius_mm) ** 2) & (V_fh[:, 2] > float(eye_mid_p[2]) - 28.0))[0]
+    if cand.size < 3:
+        cand = np.argsort(d2)[:6]
+    zc = V_fh[cand, 2]
+    cand = cand[zc >= np.percentile(zc, 30)] if cand.size > 6 else cand
+    top = cand[np.argsort(d2[cand])[:4]]
+    w = 1.0 / (d2[top] + 1.0)
+    w /= w.sum()
+    return (V_fh[top] * w[:, None]).sum(axis=0)
+
+
+def _projective_inter_eye_ray_ratio(
+    pL_px: np.ndarray,
+    pR_px: np.ndarray,
+    R_c: np.ndarray,
+    pL_vec: np.ndarray,
+    pR_vec: np.ndarray,
+    f_px: float,
+    cx: float | None = None,
+    cy: float | None = None,
+    k1: float = 0.0,
+    k2: float = 0.0,
+) -> float:
+    """Exact 3D off-axis projective inter-eye baseline ratio d_eye_norm / hypot(e_x - e_z*x_bar, e_y - e_z*y_bar)."""
+    f_safe = max(float(f_px), 1.0)
+    eye_axis = pL_vec - pR_vec
+    eye_dir0 = R_c @ (eye_axis / max(float(np.linalg.norm(eye_axis)), 1e-6))
+    if cx is not None and cy is not None and math.isfinite(float(cx)) and math.isfinite(float(cy)):
+        xn_L, yn_L = _undistort_norm_pt(float(pL_px[0]), float(pL_px[1]), f_safe, float(cx), float(cy), float(k1), float(k2))
+        xn_R, yn_R = _undistort_norm_pt(float(pR_px[0]), float(pR_px[1]), f_safe, float(cx), float(cy), float(k1), float(k2))
+        dx_n = xn_L - xn_R
+        dy_n = yn_L - yn_R
+        if eye_dir0[0] * dx_n + eye_dir0[1] * dy_n < 0.0:
+            eye_dir0 = -eye_dir0
+        x_bar = 0.5 * (xn_L + xn_R)
+        y_bar = 0.5 * (yn_L + yn_R)
+        d_eye_norm = math.hypot(dx_n, dy_n)
+        denom = max(float(math.hypot(eye_dir0[0] - eye_dir0[2] * x_bar, eye_dir0[1] - eye_dir0[2] * y_bar)), 0.75)
+        return d_eye_norm / denom
+    d_eye_norm = float(np.linalg.norm(pL_px[:2] - pR_px[:2])) / f_safe
+    denom = max(float(math.hypot(eye_dir0[0], eye_dir0[1])), 0.88)
+    return d_eye_norm / denom
+
+
 def _estimate_sphere_far_ipd(
     pv_c: dict,
     sphere_pose: dict,
@@ -271,30 +481,40 @@ def _estimate_sphere_far_ipd(
     pL_vec: np.ndarray,
     pR_vec: np.ndarray,
     vergence_offset_mm: float = EYE_ROTATION_CENTER_OFFSET_MM,
+    cx: float | None = None,
+    cy: float | None = None,
+    k1: float = 0.0,
+    k2: float = 0.0,
 ) -> dict | None:
     """Compute exact, tilt-free, depth-offset & vergence-corrected Far (VR) IPD from a forehead sphere frame."""
-    if pv_c["pupil_L_px"] is None or pv_c["pupil_R_px"] is None:
+    pL_raw = pv_c.get("pupil_L_px")
+    pR_raw = pv_c.get("pupil_R_px")
+    if pL_raw is None or pR_raw is None:
         return None
-    ipd_px = float(np.linalg.norm(pv_c["pupil_L_px"] - pv_c["pupil_R_px"]))
-    eye_axis = pL_vec - pR_vec
-    eye_dir0 = R_c @ (eye_axis / max(float(np.linalg.norm(eye_axis)), 1e-6))
-    foreshort0 = max(float(math.hypot(eye_dir0[0], eye_dir0[1])), 0.88)
+    pL_px = np.asarray(pL_raw, dtype=np.float64).ravel()
+    pR_px = np.asarray(pR_raw, dtype=np.float64).ravel()
+    if pL_px.size < 2 or pR_px.size < 2 or not (np.all(np.isfinite(pL_px[:2])) and np.all(np.isfinite(pR_px[:2]))):
+        return None
+    if not (math.isfinite(float(f_px)) and math.isfinite(float(brow_to_ep_dz))):
+        return None
 
-    z_sph_center = max(float(sphere_pose["sphere_z_center_mm"]), 150.0)
-    R_sph = float(sphere_pose["radius_mm"])
-    # Sphere back pole touches forehead -> entrance pupil sits (R_sph + brow_to_ep_dz) behind sphere center!
-    total_dz = R_sph + float(brow_to_ep_dz)
-    z_ep = max(z_sph_center + total_dz, 180.0)
-    mm_per_px_ep = z_ep / max(float(f_px), 1.0)
-    near_ipd = (ipd_px / foreshort0) * mm_per_px_ep
+    ray_ratio = _projective_inter_eye_ray_ratio(pL_px, pR_px, R_c, pL_vec, pR_vec, f_px, cx, cy, k1, k2)
+
+    # Use tilt-corrected forehead contact depth card_z_mm (C - base_offset * n_axis), NEVER z_sph_center + R_sph!
+    if sphere_pose.get("card_z_mm") is not None and math.isfinite(float(sphere_pose["card_z_mm"])):
+        z_contact = max(float(sphere_pose["card_z_mm"]), 150.0)
+    else:
+        z_contact = max(float(sphere_pose["sphere_z_center_mm"]) + float(sphere_pose["radius_mm"]), 150.0)
+    z_ep = max(z_contact + float(brow_to_ep_dz), 180.0)
+    near_ipd = z_ep * ray_ratio
     verg = 1.0 + float(vergence_offset_mm) / z_ep
     far_ipd = near_ipd * verg
     return dict(
         far_ipd_mm=round(far_ipd, 2),
         near_ipd_mm=round(near_ipd, 2),
         vergence_correction_mm=round(far_ipd - near_ipd, 2),
-        card_dist_mm=round(z_sph_center + R_sph, 1),
-        svd_tilt_deg=0.0,
+        card_dist_mm=round(z_contact, 1),
+        svd_tilt_deg=round(float(sphere_pose.get("tilt_deg", 0.0)), 1),
         brow_to_cornea_dz_mm=round(float(brow_to_ep_dz), 2),
     )
 
@@ -308,28 +528,44 @@ def _estimate_card_far_ipd(
     pL_vec: np.ndarray,
     pR_vec: np.ndarray,
     vergence_offset_mm: float = EYE_ROTATION_CENTER_OFFSET_MM,
+    cx: float | None = None,
+    cy: float | None = None,
+    k1: float = 0.0,
+    k2: float = 0.0,
 ) -> dict | None:
     """Compute tilt-invariant, pitch-compensated, vergence-corrected Far (VR) IPD from card frame."""
-    if pv_c["pupil_L_px"] is None or pv_c["pupil_R_px"] is None:
+    pL_raw = pv_c.get("pupil_L_px")
+    pR_raw = pv_c.get("pupil_R_px")
+    if pL_raw is None or pR_raw is None:
         return None
-    ipd_px = float(np.linalg.norm(pv_c["pupil_L_px"] - pv_c["pupil_R_px"]))
-    eye_axis = pL_vec - pR_vec
-    eye_dir0 = R_c @ (eye_axis / max(float(np.linalg.norm(eye_axis)), 1e-6))
-    foreshort0 = max(float(math.hypot(eye_dir0[0], eye_dir0[1])), 0.88)
+    pL_px = np.asarray(pL_raw, dtype=np.float64).ravel()
+    pR_px = np.asarray(pR_raw, dtype=np.float64).ravel()
+    if pL_px.size < 2 or pR_px.size < 2 or not (np.all(np.isfinite(pL_px[:2])) and np.all(np.isfinite(pR_px[:2]))):
+        return None
+    if not (math.isfinite(float(f_px)) and math.isfinite(float(brow_to_cornea_dz))):
+        return None
+
+    f_safe = max(float(f_px), 1.0)
+    ray_ratio = _projective_inter_eye_ray_ratio(pL_px, pR_px, R_c, pL_vec, pR_vec, f_safe, cx, cy, k1, k2)
 
     q_ord = card_pose["quad_ordered"]
-    mm_per_px_brow, svd_tilt_deg, _ = _tilt_invariant_card_mm_per_px(q_ord)
-    z_card_svd = max(f_px * mm_per_px_brow, 180.0)
+    if cx is not None and cy is not None and abs(float(k1)) > 1e-7:
+        qx_n, qy_n = _undistort_norm_pts(q_ord, f_safe, float(cx), float(cy), float(k1), float(k2))
+        q_undist = np.column_stack([float(cx) + f_safe * qx_n, float(cy) + f_safe * qy_n])
+    else:
+        q_undist = q_ord
+    mm_per_px_brow, svd_tilt_deg, _ = _tilt_invariant_card_mm_per_px(q_undist)
+    z_card_svd = max(f_safe * mm_per_px_brow, 180.0)
     z_cornea_svd = max(z_card_svd + brow_to_cornea_dz, 180.0)
-    # Near-distance eye vergence correction: looking at camera at distance D converges pupils by D/(D+10.5mm)
+    # Near-distance eye vergence correction: looking at camera at distance D converges pupils by D/(D+10.4463mm)
     verg_svd = 1.0 + vergence_offset_mm / z_cornea_svd
-    near_ipd_svd = (ipd_px / foreshort0) * mm_per_px_brow * (1.0 + brow_to_cornea_dz / z_card_svd)
+    near_ipd_svd = z_cornea_svd * ray_ratio
     far_ipd_svd = near_ipd_svd * verg_svd
 
     z_card_pnp = max(float(card_pose["card_z_mm"]) + 0.5 * CARD_THICKNESS_MM, 180.0)
     z_cornea_pnp = max(z_card_pnp + brow_to_cornea_dz, 180.0)
     verg_pnp = 1.0 + vergence_offset_mm / z_cornea_pnp
-    far_ipd_pnp = (ipd_px / foreshort0) * (z_cornea_pnp / max(f_px, 1.0)) * verg_pnp
+    far_ipd_pnp = z_cornea_pnp * ray_ratio * verg_pnp
 
     tilt_pnp = float(card_pose["tilt_deg"])
     if tilt_pnp <= 14.0 and abs(far_ipd_pnp - far_ipd_svd) <= 2.2:
@@ -1013,36 +1249,60 @@ def _compute_vertex_normals_fast(verts: np.ndarray, faces: np.ndarray) -> np.nda
     return vn
 
 
-def _blend_webcam_fits(fits: list[dict], K: int) -> dict:
-    """Quality- and delta-weighted multi-scan average in shared PCA + scale space.
+def _blend_webcam_fits(
+    fits: list[dict],
+    K: int,
+    pL_neu: np.ndarray | None = None,
+    pR_neu: np.ndarray | None = None,
+    pL_bas: np.ndarray | None = None,
+    pR_bas: np.ndarray | None = None,
+) -> dict:
+    """CE-9 Decoupled Dual-Fisher Euclidean multi-scan averager in shared PCA + metric IPD space.
 
-    Uses adaptive MAD outlier rejection (scaled to the session's own scan-to-scan deltas
-    rather than a wide hardcoded floor) plus smooth Tukey biweight down-weighting so
-    high-precision sphere sessions automatically reject or down-weight stray scans.
+    Decouples metric IPD scale precision (`w_scale`, Fisher inverse-variance from multi-shot spread
+    and calibration quality) from 3D shape precision (`w_shape`, multi-view landmark/silhouette RMS),
+    normalizing each scan's 3D geometry to unit IPD before blending shape and re-projecting global
+    scale so `||pL_avg - pR_avg|| === ipd_bar` identically (eliminating bilinear `E[s]*E[beta]` drift).
     """
     n = len(fits)
-    betas = np.array([np.pad(np.asarray(f["beta"], dtype=np.float64)[:K], (0, max(0, K - len(f["beta"])))) for f in fits])
-    scales = np.array([float(f["global_scale"]) for f in fits], dtype=np.float64)
-    ipds = np.array([float(f["solved_ipd_mm"]) for f in fits], dtype=np.float64)
+    betas = np.array([
+        np.pad(np.asarray(f["beta"], dtype=np.float64)[:K], (0, max(0, K - len(f["beta"]))))
+        for f in fits
+    ])
+    scales = np.maximum(np.array([float(f["global_scale"]) for f in fits], dtype=np.float64), 1e-4)
+    ipds = np.maximum(np.array([float(f["solved_ipd_mm"]) for f in fits], dtype=np.float64), 32.0)
 
-    # Base quality weights: grade + landmark precision + gentle card-tilt penalty
     q_map = {"good": 1.0, "fair": 0.65, "check_calibration": 0.35}
-    wts = np.zeros(n, dtype=np.float64)
+    w_scale_raw = np.zeros(n, dtype=np.float64)
+    w_shape_raw = np.zeros(n, dtype=np.float64)
     for i, f in enumerate(fits):
         wq = q_map.get(str(f.get("quality_grade", "fair")), 0.6)
-        w_lm = 1.0 / max(float(f.get("landmark_rms_px", 2.5)), 1.2)
+        f_img_w = max(float(f.get("img_w") or 1280.0), 320.0)
+        lm_rms_raw = float(f.get("landmark_rms_px", 2.5))
+        lm_rms = max(
+            float(f["landmark_rms_720p_px"])
+            if f.get("landmark_rms_720p_px") is not None
+            else lm_rms_raw * (1280.0 / f_img_w),
+            0.9,
+        )
+        sil_rms = max(float(f.get("silhouette_rms_px") or 2.5) * (1280.0 / f_img_w), 1.0)
+        n_v = max(int(f.get("n_views", 7)), 3)
         tilt = f.get("card_tilt_deg")
-        w_tilt = 0.7 if (tilt is not None and float(tilt) > 18.0) else 1.0
-        wts[i] = max(wq * w_lm * w_tilt, 0.05)
+        w_tilt = 0.72 if (tilt is not None and float(tilt) > 18.0) else 1.0
+        spread = f.get("card_ipd_spread_mm")
+        sig_scale = 0.32 if spread is None else max(0.18, 0.55 * float(spread) + 0.16)
+        w_fisher_scale = 1.0 / (sig_scale * sig_scale)
+        w_scale_raw[i] = max(wq * w_tilt * w_fisher_scale / max(lm_rms, 1.15), 0.05)
+        w_shape_raw[i] = max(wq * math.sqrt(min(n_v, 14) / 9.0) / (lm_rms * lm_rms + 0.25 * sil_rms), 0.05)
 
     # Adaptive MAD outlier rejection + smooth Tukey biweight down-weighting when >= 3 scans exist
     inlier = np.ones(n, dtype=bool)
     delta_wts = np.ones(n, dtype=np.float64)
+    shape_wts = np.ones(n, dtype=np.float64)
     if n >= 3:
         med_ipd = float(np.median(ipds))
         devs = np.abs(ipds - med_ipd)
         mad_ipd = float(1.4826 * np.median(devs))
-        # Tight adaptive floor once a session reaches >= 5 scans; forgiving enough at n=3..4
         floor_mm = 0.60 if n <= 4 else 0.35
         thresh_ipd = min(2.2, max(floor_mm, 2.4 * mad_ipd))
         inlier &= devs <= thresh_ipd
@@ -1051,7 +1311,10 @@ def _blend_webcam_fits(fits: list[dict], K: int) -> dict:
         b_dists = np.linalg.norm(betas - med_beta[None, :], axis=1)
         med_bd = float(np.median(b_dists))
         if med_bd > 1e-4:
-            inlier &= b_dists <= max(2.8 * med_bd, 4.0)
+            b_thresh = max(2.8 * med_bd, 4.0)
+            inlier &= b_dists <= b_thresh
+            u_b = b_dists / max(1.15 * b_thresh, 1.0)
+            shape_wts = np.clip(np.where(u_b < 1.0, (1.0 - u_b * u_b) ** 2, 0.08), 0.08, 1.0)
 
         # Guarantee at least 2 closest-to-median scans remain inliers
         if int(inlier.sum()) < 2:
@@ -1059,33 +1322,51 @@ def _blend_webcam_fits(fits: list[dict], K: int) -> dict:
             inlier[:] = False
             inlier[closest2] = True
 
-        # Smooth Tukey biweight on surviving inliers so borderline deltas barely pull the mean
         tukey_c = max(1.10 * thresh_ipd, 0.40)
         u = devs / tukey_c
-        delta_wts = np.where(u < 1.0, (1.0 - u * u) ** 2, 0.05)
-        delta_wts = np.clip(delta_wts, 0.08, 1.0)
+        delta_wts = np.clip(np.where(u < 1.0, (1.0 - u * u) ** 2, 0.05), 0.08, 1.0)
 
-    w_use = wts * delta_wts * inlier.astype(np.float64)
-    w_sum = float(np.sum(w_use))
-    beta_avg = (w_use[:, None] * betas).sum(axis=0) / max(w_sum, 1e-9)
-    s_avg = float(np.sum(w_use * scales) / max(w_sum, 1e-9))
+    inlier_f = inlier.astype(np.float64)
+    w_scale = w_scale_raw * delta_wts * inlier_f
+    w_shape = w_shape_raw * shape_wts * inlier_f
+    ws_sum = max(float(np.sum(w_scale)), 1e-9)
+    wh_sum = max(float(np.sum(w_shape)), 1e-9)
+
+    # 1. Consensus metric Far IPD from Fisher scale weights
+    ipd_bar = float(np.sum(w_scale * ipds) / ws_sum)
+
+    # 2. Unit-IPD shape normalization: V_i / IPD_i = u_i * (V_0 + beta_i @ D), u_i = s_i / IPD_i
+    unit_scales = scales / ipds
+    wu = w_shape * unit_scales
+    wu_sum = max(float(np.sum(wu)), 1e-9)
+    beta_avg = (wu[:, None] * betas).sum(axis=0) / wu_sum
+
+    # 3. Exact Euclidean scale re-projection so ||s_avg * (dP_0 + beta_avg @ dP_bas)|| === ipd_bar
+    if pL_neu is not None and pR_neu is not None and pL_bas is not None and pR_bas is not None:
+        dp_avg = (pL_neu - pR_neu) + beta_avg @ (pL_bas - pR_bas)
+        unit_ipd = max(float(np.linalg.norm(dp_avg)), 1e-6)
+        s_avg = float(ipd_bar / unit_ipd)
+    else:
+        u_bar = float(np.sum(wu) / wh_sum)
+        s_avg = float(ipd_bar * u_bar)
 
     in_ipds = ipds[inlier]
     ipd_spread = float(in_ipds.max() - in_ipds.min()) if len(in_ipds) >= 2 else 0.0
     outlier_indices = [int(i) for i in range(n) if not inlier[i]]
-    w_max = float(np.max(w_use)) if np.max(w_use) > 1e-9 else 1.0
-    rel_weights = [round(float(w / w_max), 2) for w in w_use]
+    w_max = float(np.max(w_scale)) if np.max(w_scale) > 1e-9 else 1.0
+    rel_weights = [round(float(w / w_max), 2) for w in w_scale]
 
     return dict(
         beta_avg=beta_avg,
         scale_avg=s_avg,
+        consensus_ipd_mm=round(ipd_bar, 4),
         multi_scan=dict(
             count=n,
             inliers=int(inlier.sum()),
             outliers=len(outlier_indices),
             outlier_indices=outlier_indices,
             ipd_spread_mm=round(ipd_spread, 4),
-            scan_ipds=[round(float(x), 1) for x in ipds],
+            scan_ipds=[round(float(x), 2) for x in ipds],
             scan_grades=[str(f.get("quality_grade", "fair")) for f in fits],
             scan_weights=rel_weights,
         ),
@@ -1234,8 +1515,10 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
     k1_est = float(prior["k1_prior"])
     prior_w = float(prior["prior_weight"])
 
-    # Share/lock camera focal length across back-to-back passes on the same webcam & resolution!
-    # Eliminates pass-to-pass HFOV drift (like a calibrated lens) without requiring extra hardware.
+    # Share/lock camera focal length across back-to-back passes on the same webcam & resolution
+    # so multi-pass sessions share consistent camera intrinsics without locking onto a noisy drifted pass.
+    f_prior_hw = f_init
+    hfov_prior_deg = float(prior.get("hfov_deg_prior", 70.0))
     session_f_vals: list[float] = []
     for pf in (payload.get("previous_fits") or []):
         if not isinstance(pf, dict):
@@ -1243,19 +1526,33 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
         pf_w = pf.get("img_w")
         if pf_w is not None and int(pf_w) != int(img_w):
             continue
+        pf_rms720 = pf.get("landmark_rms_720p_px")
+        if pf_rms720 is not None:
+            try:
+                if float(pf_rms720) > 4.2:
+                    continue
+            except Exception:
+                pass
         if pf.get("f_solved_px") is not None:
             fv = float(pf["f_solved_px"])
-            if 0.45 * img_w <= fv <= 2.25 * img_w:
+            if math.isfinite(fv) and 0.45 * img_w <= fv <= 2.25 * img_w:
                 session_f_vals.append(fv)
         elif pf.get("hfov_solved_deg") is not None:
             hv = float(pf["hfov_solved_deg"])
-            if 32.0 <= hv <= 115.0:
+            if math.isfinite(hv) and 32.0 <= hv <= 115.0:
                 session_f_vals.append(0.5 * float(img_w) / math.tan(math.radians(0.5 * hv)))
-    has_session_f_lock = len(session_f_vals) > 0
+    has_session_f_lock = len(session_f_vals) >= 1
     if has_session_f_lock:
-        f_session = float(np.median(session_f_vals))
-        f_init = f_session
-        prior_w = max(prior_w, 0.85)
+        f_med_sess = float(np.median(session_f_vals))
+        hfov_sess_deg = math.degrees(2.0 * math.atan(0.5 * float(img_w) / max(f_med_sess, 100.0)))
+        if prior_w >= 0.30 and len(session_f_vals) == 1 and abs(hfov_sess_deg - hfov_prior_deg) > 3.5:
+            # Single pass drifted >3.5 deg from a known hardware webcam prior: damp toward prior without hard-locking!
+            f_init = 0.5 * (f_med_sess + f_prior_hw)
+            prior_w = max(prior_w, 0.55)
+            has_session_f_lock = False
+        else:
+            f_init = f_med_sess
+            prior_w = max(prior_w, 0.85)
 
     card_cal = payload.get("card_calibration") or {}
     raw_ref_type = str(card_cal.get("ref_type", "card")).strip().lower()
@@ -1322,6 +1619,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
             # Third Eye v2: append [dot_x, dot_y, rim x/y ...] so every solve_single_sphere_pose() call site
             # (Pass 1, joint BA tie, Pass 2, final f_opt) uses the exact cone + dot-axis pose automatically.
             rim_raw = s.get("sphere_rim_pts_px")
+            rim_w_arr = None
             if rim_raw:
                 try:
                     rim_arr = np.asarray(rim_raw, dtype=np.float64).reshape(-1, 2)
@@ -1329,6 +1627,11 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                     dot_arr = np.asarray(dot_raw[:2], dtype=np.float64) if dot_raw else np.array([np.nan, np.nan])
                     if rim_arr.shape[0] >= 16 and np.all(np.isfinite(rim_arr)):
                         sc_arr = np.concatenate([sc_arr, dot_arr, rim_arr.ravel()])
+                        rw_raw = s.get("sphere_rim_weights")
+                        if rw_raw is not None:
+                            rw_cand = np.asarray(rw_raw, dtype=np.float64).ravel()
+                            if rw_cand.size == rim_arr.shape[0] and np.any(np.isfinite(rw_cand) & (rw_cand > 0.0)):
+                                rim_w_arr = rw_cand
                 except Exception:
                     pass
             s_diam = float(np.clip(float(s.get("sphere_diameter_mm") or sphere_diameter_mm), 12.0, 90.0))
@@ -1349,6 +1652,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                     pupil_R_px=pR_s,
                     card_corners_px=None,
                     sphere_circle_px=sc_arr,
+                    sphere_rim_weights=rim_w_arr,
                     sphere_diameter_mm=s_diam,
                 )
             )
@@ -1448,14 +1752,30 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
         for sh in parsed_card_shots:
             if sh.get("ref_type") != "sphere" or sh.get("sphere_circle_px") is None:
                 continue
-            sp = solve_single_sphere_pose(sh["sphere_circle_px"], sh["sphere_diameter_mm"], f_init, cx, cy, k1_est)
+            sp = solve_single_sphere_pose(
+                sh["sphere_circle_px"], sh["sphere_diameter_mm"], f_init, cx, cy, k1_est,
+                rim_weights=sh.get("sphere_rim_weights"),
+            )
             if not sp.get("third_eye_exact") or sp.get("contact_mm") is None:
                 continue
             rv_a, _ = _init_head_pose_pnp(lm_neutral[~is_fh_lm], sh["lm_px"][~is_fh_lm], f_init, cx, cy, k1_est)
             R_a = Rotation.from_rotvec(rv_a).as_matrix()
-            dz0 = float(np.clip((R_a @ (eye_mid_0 - fh_neu))[2] + ENTRANCE_PUPIL_DEPTH_OFFSET_MM, 0.0, 26.0))
-            off = _contact_offset_head(sp["contact_mm"], sh["pupil_L_px"], sh["pupil_R_px"], R_a, f_init, cx, cy, dz0)
-            if off is not None and -25.0 <= off[0] <= 25.0 and 5.0 <= off[1] <= 70.0:
+            # 3-iteration fixed-point solve for (x_h, h) + local forehead dz (removes +0.71 mm broad-patch h bias!)
+            dz_it = float(np.clip((R_a @ (eye_mid_0 - fh_neu))[2] + ENTRANCE_PUPIL_DEPTH_OFFSET_MM, -6.0, 26.0))
+            off = None
+            for _ in range(3):
+                off_c = _contact_offset_head(
+                    sp["contact_mm"], sh["pupil_L_px"], sh["pupil_R_px"], R_a, f_init, cx, cy, dz_it, k1=k1_est
+                )
+                if off_c is None or not (-25.0 <= off_c[0] <= 25.0 and 5.0 <= off_c[1] <= 70.0):
+                    off = None
+                    break
+                off = off_c
+                p_it = _forehead_contact_patch(basis, off[0], off[1])
+                if p_it is None:
+                    break
+                dz_it = float(np.clip((R_a @ (eye_mid_0 - p_it[0]))[2] + ENTRANCE_PUPIL_DEPTH_OFFSET_MM, -6.0, 26.0))
+            if off is not None:
                 offs.append(off)
         if offs:
             x_med = float(np.median([o[0] for o in offs]))
@@ -1475,7 +1795,8 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
             R_s = Rotation.from_rotvec(rv_s).as_matrix()
             if sh.get("ref_type") == "sphere" and sh.get("sphere_circle_px") is not None:
                 cpose_s = solve_single_sphere_pose(
-                    sh["sphere_circle_px"], sh["sphere_diameter_mm"], f_init, cx, cy, k1_est
+                    sh["sphere_circle_px"], sh["sphere_diameter_mm"], f_init, cx, cy, k1_est,
+                    rim_weights=sh.get("sphere_rim_weights"),
                 )
                 dz_cam = float(
                     np.clip(
@@ -1487,6 +1808,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                 info_s = _estimate_sphere_far_ipd(
                     sh, cpose_s, R_s, f_init, dz_cam, pL_neu, pR_neu,
                     vergence_offset_mm=vergence_offset_mm,
+                    cx=cx, cy=cy, k1=k1_est,
                 )
             else:
                 cpose_s = solve_single_card_pose(sh["card_corners_px"], f_init, cx, cy, k1_est)
@@ -1500,6 +1822,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                 info_s = _estimate_card_far_ipd(
                     sh, cpose_s, R_s, f_init, dz_cam, pL_neu, pR_neu,
                     vergence_offset_mm=vergence_offset_mm,
+                    cx=cx, cy=cy, k1=k1_est,
                 )
             sh["rvec0"] = rv_s
             sh["tvec0"] = tv_s
@@ -1536,6 +1859,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                     ref_type=sh_best.get("ref_type", "card"),
                     card_corners_px=sh_best.get("card_corners_px"),
                     sphere_circle_px=sh_best.get("sphere_circle_px"),
+                    sphere_rim_weights=sh_best.get("sphere_rim_weights"),
                     sphere_diameter_mm=sh_best.get("sphere_diameter_mm"),
                     _pre_rvec0=sh_best["rvec0"],
                     _pre_tvec0=sh_best["tvec0"],
@@ -1597,17 +1921,20 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
     card_est_ipd_mm = None
     card_ipd_info = None
     active_sphere_circle = None
+    active_sphere_rim_weights = None
     active_sphere_diam = sphere_diameter_mm
     if card_view_idx is not None:
         pv_c = parsed_views[card_view_idx]
         if pv_c.get("sphere_circle_px") is not None:
             active_sphere_circle = pv_c["sphere_circle_px"]
+            active_sphere_rim_weights = pv_c.get("sphere_rim_weights")
             active_sphere_diam = float(pv_c.get("sphere_diameter_mm") or sphere_diameter_mm)
             if best_card_eval is not None and pv_c.get("_card_shot_index") is not None:
                 card_pose_init = best_card_eval["card_pose"]
             else:
                 card_pose_init = solve_single_sphere_pose(
-                    active_sphere_circle, active_sphere_diam, f_init, cx, cy, k1_est
+                    active_sphere_circle, active_sphere_diam, f_init, cx, cy, k1_est,
+                    rim_weights=active_sphere_rim_weights,
                 )
         elif best_card_eval is not None and pv_c.get("_card_shot_index") is not None:
             card_pose_init = best_card_eval["card_pose"]
@@ -1638,11 +1965,12 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
             card_ipd_info = _estimate_sphere_far_ipd(
                 pv_c, card_pose_init, R_c, f_init, brow_to_ep_dz0, pL_neu, pR_neu,
                 vergence_offset_mm=vergence_offset_mm,
+                cx=cx, cy=cy, k1=k1_est,
             )
             if card_ipd_info is not None:
                 card_est_ipd_mm = card_ipd_info["far_ipd_mm"]
-                if card_ipd_samples_mm:
-                    card_est_ipd_mm = round(float(np.median(card_ipd_samples_mm + [card_est_ipd_mm])), 2)
+            elif card_ipd_samples_mm:
+                card_est_ipd_mm = round(float(np.median(card_ipd_samples_mm)), 2)
         else:
             brow_to_cornea_dz0 = float(
                 np.clip(
@@ -1654,12 +1982,12 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
             card_ipd_info = _estimate_card_far_ipd(
                 pv_c, card_pose_init, R_c, f_init, brow_to_cornea_dz0, pL_neu, pR_neu,
                 vergence_offset_mm=vergence_offset_mm,
+                cx=cx, cy=cy, k1=k1_est,
             )
             if card_ipd_info is not None:
                 card_est_ipd_mm = card_ipd_info["far_ipd_mm"]
-                if card_ipd_samples_mm:
-                    all_s = card_ipd_samples_mm + [card_est_ipd_mm]
-                    card_est_ipd_mm = round(float(np.median(all_s)), 2)
+            elif card_ipd_samples_mm:
+                card_est_ipd_mm = round(float(np.median(card_ipd_samples_mm)), 2)
     elif known_ipd_mm is not None:
         neu_ipd = float(np.linalg.norm(pL_neu - pR_neu))
         s_init = float(np.clip(known_ipd_mm / neu_ipd, 0.75, 1.30))
@@ -1690,6 +2018,10 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
     sil_normals = basis["sil_normals"][upper_sil_m]
     sil_basis = basis["sil_basis"][:, upper_sil_m, :]
 
+    # Normalize all 2D pixel thresholds & residuals to 720p pixel-equivalent units
+    # so 1080p/1440p streams behave identically against mm-unit ball/card & MAP priors!
+    px_norm_720 = 1280.0 / max(float(img_w), 320.0)
+
     # Identify which views have usable, geometrically sane profile silhouettes
     # (filters out messy background segmentation masks in dim/backlit rooms automatically!)
     sil_views = []
@@ -1700,47 +2032,41 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
             sil_neutral * s_init, sil_normals, rvecs0[i], tvecs0[i], f_init, cx, cy, k1_est, pv["sil_px"], view_yaws[i]
         )
         nz = np.abs(s0[s0 != 0.0])
-        if len(nz) >= 6 and float(np.median(nz)) <= 20.0:
+        if len(nz) >= 6 and float(np.median(nz)) * px_norm_720 <= 20.0:
             sil_views.append(i)
 
-    # Parameter vector: [beta (K), log_s (1), log_f (1), poses (V * 6), optional card_pose (6)]
+    # Parameter vector: [beta (K_use), log_s (1), log_f (1), optional k1 (1 if V >= 7), poses (V * 6), optional card_pose (6)]
     has_sphere_opt = card_view_idx is not None and active_sphere_circle is not None and card_pose_init is not None
     has_card_pose_opt = card_view_idx is not None and (not has_sphere_opt) and card_pose_init is not None
-    x0_parts = [np.zeros(K, dtype=np.float64), np.array([math.log(s_init), math.log(f_init)], dtype=np.float64)]
-    for i in range(V):
-        x0_parts.append(np.concatenate([rvecs0[i], tvecs0[i]]))
-    if has_card_pose_opt:
-        x0_parts.append(np.concatenate([card_pose_init["rvec"], card_pose_init["tvec"]]))
-    x0 = np.concatenate(x0_parts)
-
-    lb = np.full_like(x0, -np.inf)
-    ub = np.full_like(x0, np.inf)
-    # Tight anatomical bounds (+/-2.5 sigma per PCA mode) prevent caricature brow/chin blowups under noisy frames!
-    lb[:K], ub[:K] = -2.5, 2.5
-    lb[K], ub[K] = math.log(0.78), math.log(1.26)
+    opt_k1 = V >= 7 and float(prior.get("hfov_deg_prior", 70.0)) >= 82.0
+    n_glob = K + (3 if opt_k1 else 2)
     long_dim = float(max(img_w, img_h))
-    if has_session_f_lock:
-        lb[K + 1], ub[K + 1] = math.log(max(0.45 * long_dim, f_init * 0.975)), math.log(min(2.25 * long_dim, f_init * 1.025))
-    else:
-        lb[K + 1], ub[K + 1] = math.log(0.45 * long_dim), math.log(2.25 * long_dim)
-    # Guarantee x0 is strictly feasible inside [lb, ub] regardless of card/prior extremes
-    x0[:K + 2] = np.clip(x0[:K + 2], lb[:K + 2] + 1e-5, ub[:K + 2] - 1e-5)
 
-    # Regularization weights (calibrated in pixel-equivalent residual units)
+    # Regularization weights (calibrated in 720p pixel-equivalent residual units)
     # Realistic MAP prior on PCA modes (beta ~ N(0, I)) prevents noisy views from chasing extreme modes
-    mode_idx = np.arange(K, dtype=np.float64)
-    w_beta_reg = 1.65 * (1.0 + 0.05 * mode_idx)
     w_scale_reg = 0.6
-    w_f_reg = 24.0 if has_session_f_lock else (12.0 * math.sqrt(max(prior_w, 0.05)))
+    w_f_base = 20.0 if prior_w >= 0.30 else 12.0
+    w_f_reg = 24.0 if has_session_f_lock else (w_f_base * math.sqrt(max(prior_w, 0.05)))
+    w_k1_reg = 24.0 if (card_tilt_report and card_tilt_report.get("refined_from_card_tilt")) else 18.0
     w_iris = 3.5
     w_sil = 0.90
     w_card_corners = 4.5  # Exact 4-corner card reprojection inside joint BA (smooth d/df!)
-    w_card_plane = 3.5    # Soft forehead depth tie (lets card pose follow forehead without distorting scale!)
-    w_card_ipd = 0.0 if known_ipd_mm is not None else 7.5  # Pure card-frame metric IPD anchor (yields cleanly if user enters Known IPD)
+    w_card_plane = 3.5    # Soft forehead depth tie for 6-DoF free card pose
+    # In sphere mode, card_z_mm has no separate 6-DoF pose variable and d(fh_cam[2])/d(log s_g) ~= 475 mm
+    # is 7.4x larger than d(IPD)/d(log s_g) ~= 64.5 mm; keep viewing-distance tie gentle so outer-cheek MP crop
+    # bias never overrides the calibrated 40 mm sphere + sub-pixel pupil IPD or drives f_cur drift!
+    w_sphere_plane = 0.35
+    w_card_ipd = 0.0 if known_ipd_mm is not None else 7.5
+    w_sphere_ipd = 0.0 if known_ipd_mm is not None else 14.0
     w_known_ipd = 12.0    # Replicated across 16 entries so explicit known IPD is strictly respected under soft_l1
 
     card_quad_ordered = card_pose_init["quad_ordered"] if has_card_pose_opt else None
-    card_off = K + 2 + 6 * V
+
+    has_card_ipd_tie = (
+        (w_sphere_ipd if has_sphere_opt else w_card_ipd) > 0.0
+        and card_est_ipd_mm is not None
+        and 48.0 <= card_est_ipd_mm <= 82.0
+    )
 
     # Pre-reshape basis matrices for single-BLAS matmul speed in Pyodide
     lm_basis_2d = lm_basis.reshape(K, L * 3)
@@ -1750,233 +2076,311 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
     # Precompute static residual slice offsets for exact block-colored finite-difference Jacobian.
     # Keeps exact dense TRF SVD solver while cutting residual evaluations by >2x on 12-14 views.
     view_slices: list[tuple[int, int]] = []
+    view_iris_axes: list[tuple[np.ndarray, np.ndarray] | None] = []
     cur_off = 0
     for i, pv in enumerate(parsed_views):
         v_start = cur_off
         cur_off += 2 * L
-        if abs(view_yaws[i]) < 48.0 and pv["pupil_L_px"] is not None and pv["pupil_R_px"] is not None:
+        use_iris_v = abs(view_yaws[i]) < 28.0 and pv["pupil_L_px"] is not None and pv["pupil_R_px"] is not None
+        if use_iris_v:
             cur_off += 4
+            dp_obs = np.asarray(pv["pupil_L_px"], dtype=np.float64) - np.asarray(pv["pupil_R_px"], dtype=np.float64)
+            dn_obs = float(np.linalg.norm(dp_obs))
+            u_eye = (dp_obs / dn_obs) if dn_obs > 4.0 else np.array([1.0, 0.0], dtype=np.float64)
+            v_eye = np.array([-u_eye[1], u_eye[0]], dtype=np.float64)
+            view_iris_axes.append((u_eye, v_eye))
+        else:
+            view_iris_axes.append(None)
         if i in sil_views_set:
             cur_off += len(pv["sil_px"])
         view_slices.append((v_start, cur_off))
     card_slice_start = cur_off
-    card_pose_slice_end = card_slice_start + (23 if has_card_pose_opt else (12 if has_sphere_opt else 0))
-
-    def residuals(x: np.ndarray) -> np.ndarray:
-        beta = x[:K]
-        s_g = math.exp(x[K])
-        f_cur = math.exp(x[K + 1])
-
-        lm_3d = s_g * (lm_neutral + (beta @ lm_basis_2d).reshape(L, 3))
-        pL_3d = s_g * (pL_neu + beta @ pL_bas)
-        pR_3d = s_g * (pR_neu + beta @ pR_bas)
-        p_mid = 0.5 * (pL_3d + pR_3d)
-        p_half = 0.5 * (pL_3d - pR_3d)
-
-        if sil_views_set:
-            sil_3d = s_g * (sil_neutral + (beta @ sil_basis_2d).reshape(-1, 3))
-        else:
-            sil_3d = None
-
-        parts: list[np.ndarray] = []
-        R_card_view = None
-
-        # A. Multi-view landmark + iris reprojection residuals
-        for i, pv in enumerate(parsed_views):
-            off = K + 2 + 6 * i
-            rv = x[off:off + 3]
-            tv = x[off + 3:off + 6]
-            R_i_cur = _rotvec_to_matrix(rv)
-            if i == card_view_idx:
-                R_card_view = R_i_cur
-            proj, _ = _project_points_R(lm_3d, R_i_cur, tv, f_cur, cx, cy, k1_est)
-            diff = (proj - pv["lm_px"]) * view_lm_weights[i][:, None]
-            parts.append(diff.ravel())
-
-            # Sub-pixel iris centers (when head is within +-48 deg yaw), modeling exact physical
-            # near-camera eye vergence so 3D pL_3d / pR_3d represent true Far / VR Optical-Infinity IPD!
-            if abs(view_yaws[i]) < 48.0 and pv["pupil_L_px"] is not None and pv["pupil_R_px"] is not None:
-                d_eye_cam = max(float((R_i_cur @ p_mid + tv)[2]), 180.0)
-                k_verg = d_eye_cam / (d_eye_cam + vergence_offset_mm)
-                eyes_verged = np.vstack([p_mid + k_verg * p_half, p_mid - k_verg * p_half])
-                e_proj, _ = _project_points_R(eyes_verged, R_i_cur, tv, f_cur, cx, cy, k1_est)
-                parts.append(((e_proj[0] - pv["pupil_L_px"]) * w_iris))
-                parts.append(((e_proj[1] - pv["pupil_R_px"]) * w_iris))
-
-            # B. Profile / 3/4 outer silhouette contour residual
-            if sil_3d is not None and i in sil_views_set:
-                s_res = _profile_silhouette_residual(
-                    sil_3d, sil_normals, rv, tv, f_cur, cx, cy, k1_est, pv["sil_px"], view_yaws[i],
-                    R=R_i_cur,
-                )
-                if len(s_res) > 0:
-                    parts.append(s_res * w_sil)
-
-        # C. Exact joint ID-1 card pose + forehead-contact metric scale constraint (100% smooth d/df!)
-        if has_card_pose_opt:
-            rc_card = x[card_off:card_off + 3]
-            tc_card = x[card_off + 3:card_off + 6]
-            R_card_cur = _rotvec_to_matrix(rc_card)
-            c_proj, _ = _project_points_R(CARD_CORNERS_3D, R_card_cur, tc_card, f_cur, cx, cy, k1_est)
-            parts.append(((c_proj - card_quad_ordered) * w_card_corners).ravel())
-
-            n_card = R_card_cur[:, 2]
-            if n_card[2] > 0.0:
-                n_card = -n_card
-            off = K + 2 + 6 * card_view_idx
-            R_c = R_card_view if R_card_view is not None else _rotvec_to_matrix(x[off:off + 3])
-            t_c = x[off + 3:off + 6]
-            # Card is pressed flat against the forehead -> card normal softly tracks head forward axis (+Z_face in cam coords)
-            # Breaks the classic planar-PnP tilt/depth flip while still permitting real +/-10 deg forehead slope!
-            n_fh_cam = R_c[:, 2]
-            if n_fh_cam[2] > 0.0:
-                n_fh_cam = -n_fh_cam
-            parts.append((n_card - n_fh_cam) * 6.0)
-
-            # Bound PCA contribution to the forehead card-contact plane (+/-5 mm max) so the optimizer
-            # respects real forehead depth while NEVER mutating beta into a protruding brow/chin to chase a card offset!
-            fh_3d = s_g * (fh_neu + np.clip(beta @ fh_bas, -5.0, 5.0))
-            fh_cam = R_c @ fh_3d + t_c
-            card_back = tc_card - CARD_THICKNESS_MM * n_card
-            plane_err_mm = float(np.dot(fh_cam - card_back, n_card))
-            # Replicate across 12 entries (scaled by 1/sqrt(12)) so soft_l1's per-element cap cannot
-            # crush the only physical scale constraint under 3,000 real-world MediaPipe landmark residuals!
-            parts.append(np.full(12, plane_err_mm * w_card_plane / math.sqrt(12.0), dtype=np.float64))
-
-            # Direct FOV-invariant card-frame metric IPD anchor: locks solved 3D IPD directly to the
-            # pure card-frame measurement (`card_est_ipd_mm`), preventing noisy multi-view landmarks or
-            # focal-length drift from pulling tc_card backward and swinging IPD by +/-4-6 mm across scans!
-            if w_card_ipd > 0.0 and card_est_ipd_mm is not None and 48.0 <= card_est_ipd_mm <= 82.0:
-                cur_ipd = float(np.linalg.norm(pL_3d - pR_3d))
-                parts.append(np.full(16, (cur_ipd - card_est_ipd_mm) * w_card_ipd / 4.0, dtype=np.float64))
-        elif has_sphere_opt:
-            # C-Sphere: Exact closed-form forehead-contact depth tie (zero tilt DoF needed!)
-            sph_pose_cur = solve_single_sphere_pose(
-                active_sphere_circle, active_sphere_diam, f_cur, cx, cy, k1_est
-            )
-            off = K + 2 + 6 * card_view_idx
-            R_c = R_card_view if R_card_view is not None else _rotvec_to_matrix(x[off:off + 3])
-            t_c = x[off + 3:off + 6]
-            fh_3d = s_g * (fh_neu + np.clip(beta @ fh_bas, -5.0, 5.0))
-            fh_cam = R_c @ fh_3d + t_c
-            z_err_mm = float(fh_cam[2] - sph_pose_cur["card_z_mm"])
-            parts.append(np.full(12, z_err_mm * w_card_plane / math.sqrt(12.0), dtype=np.float64))
-            if w_card_ipd > 0.0 and card_est_ipd_mm is not None and 48.0 <= card_est_ipd_mm <= 82.0:
-                cur_ipd = float(np.linalg.norm(pL_3d - pR_3d))
-                parts.append(np.full(16, (cur_ipd - card_est_ipd_mm) * w_card_ipd / 4.0, dtype=np.float64))
-
-        # D. Optional known-IPD cross-constraint (replicated so soft_l1 cannot ignore it)
-        if known_ipd_mm is not None:
-            cur_ipd = float(np.linalg.norm(pL_3d - pR_3d))
-            parts.append(np.full(16, (cur_ipd - known_ipd_mm) * w_known_ipd / 4.0, dtype=np.float64))
-
-        # E. Statistical priors (MAP regularization)
-        # Replicate focal-length prior across 8 entries so soft_l1 cannot cap it against 2,800 landmark residuals
-        parts.append(w_beta_reg * beta)
-        parts.append(np.array([w_scale_reg * x[K]], dtype=np.float64))
-        parts.append(np.full(8, w_f_reg * (x[K + 1] - math.log(f_init)) / math.sqrt(8.0), dtype=np.float64))
-        return np.concatenate(parts)
-
-    _res_cache: list = [None, None]
-
-    def residuals_cached(x: np.ndarray) -> np.ndarray:
-        r = residuals(x)
-        _res_cache[0] = x.copy()
-        _res_cache[1] = r
-        return r
-
-    def jac_block_fd(x: np.ndarray) -> np.ndarray:
-        if _res_cache[0] is not None and np.array_equal(x, _res_cache[0]):
-            r0 = _res_cache[1]
-        else:
-            r0 = residuals(x)
-        J = np.zeros((len(r0), len(x)), dtype=np.float64)
-        # Match scipy.optimize._numdiff._compute_absolute_step(rel_step=3e-5, method="2-point") exactly
-        sign_x = np.where(x >= 0.0, 1.0, -1.0)
-        default_h = 1.4901161193847656e-8 * sign_x * np.maximum(1.0, np.abs(x))
-        h_vec = 3e-5 * sign_x * np.abs(x)
-        h_vec = np.where((x + h_vec) - x == 0.0, default_h, h_vec)
-        out_of_b = (x + h_vec > ub) | (x + h_vec < lb)
-        h_vec = np.where(out_of_b, -h_vec, h_vec)
-        x_work = x.copy()
-
-        # 1. Global shape, scale, and focal length columns (K + 2)
-        for j in range(K + 2):
-            xj = float(x[j])
-            x_pert = xj + float(h_vec[j])
-            dx = x_pert - xj
-            x_work[j] = x_pert
-            J[:, j] = (residuals(x_work) - r0) / dx
-            x_work[j] = xj
-
-        # 2. Block-colored per-view 6-DoF poses (all V views in 6 calls instead of 6*V)
-        for d in range(6):
-            dxs = np.empty(V, dtype=np.float64)
-            for i in range(V):
-                col = K + 2 + 6 * i + d
-                xc = float(x[col])
-                x_pert = xc + float(h_vec[col])
-                dxs[i] = x_pert - xc
-                x_work[col] = x_pert
-            diff_r = residuals(x_work) - r0
-            for i in range(V):
-                col = K + 2 + 6 * i + d
-                s0, s1 = view_slices[i]
-                J[s0:s1, col] = diff_r[s0:s1] / dxs[i]
-                x_work[col] = x[col]
-            if has_card_pose_opt or has_sphere_opt:
-                c_col = K + 2 + 6 * card_view_idx + d
-                J[card_slice_start:card_pose_slice_end, c_col] = (
-                    diff_r[card_slice_start:card_pose_slice_end] / dxs[card_view_idx]
-                )
-
-        # 3. Optional 6-DoF card pose (only touches the 23 card pose/plane entries)
-        if has_card_pose_opt:
-            for d in range(6):
-                col = card_off + d
-                xc = float(x[col])
-                x_pert = xc + float(h_vec[col])
-                dx = x_pert - xc
-                x_work[col] = x_pert
-                r_pert = residuals(x_work)
-                J[card_slice_start:card_pose_slice_end, col] = (
-                    r_pert[card_slice_start:card_pose_slice_end] - r0[card_slice_start:card_pose_slice_end]
-                ) / dx
-                x_work[col] = xc
-
-        return J
-
-    sol = least_squares(
-        residuals_cached,
-        x0,
-        jac=jac_block_fd,
-        bounds=(lb, ub),
-        method="trf",
-        loss="soft_l1",
-        f_scale=2.2,
-        x_scale="jac",
-        xtol=1e-4,
-        ftol=1e-4,
-        max_nfev=75,
+    card_tie_extra = 16 if has_card_ipd_tie else 0
+    card_pose_slice_end = card_slice_start + (
+        (23 + card_tie_extra) if has_card_pose_opt else ((12 + card_tie_extra) if has_sphere_opt else 0)
     )
 
-    # Pass 2: Personalized 3D Brow-to-Cornea Depth Re-Anchoring!
-    # Pass 1 used neutral average brow depth (~10.5 mm); now re-compute card/sphere Far IPD using the user's
-    # OWN solved 3D forehead-to-cornea Z offset and solved focal length, then warm-start polish (~30 ms).
-    if (has_card_pose_opt or has_sphere_opt) and known_ipd_mm is None and card_est_ipd_mm is not None:
-        beta_p1 = sol.x[:K]
-        s_p1 = float(math.exp(sol.x[K]))
-        f_p1 = float(math.exp(sol.x[K + 1]))
-        off_c = K + 2 + 6 * card_view_idx
-        R_c_p1 = Rotation.from_rotvec(sol.x[off_c:off_c + 3]).as_matrix()
-        fh_p1 = s_p1 * (fh_neu + np.clip(beta_p1 @ fh_bas, -6.0, 6.0))
-        pL_p1 = s_p1 * (pL_neu + beta_p1 @ pL_bas)
-        pR_p1 = s_p1 * (pR_neu + beta_p1 @ pR_bas)
+    # Exact 3D eyeball rotation-center / entrance-pupil depth offset in GNM head space (+Z_head points forward):
+    # - Under camera-lens gaze (`gaze_mode != "far"`), the entrance pupil, 3D eyeball rotation center C_rot
+    #   (3.0537 + 10.4463 = 13.5000 mm behind cornea), and camera pinhole (0,0,0) are collinear across all yaws/pitches!
+    # - Under parallel far gaze (`gaze_mode == "far"`), entrance pupil sits 3.0537 mm behind corneal dome.
+    eye_depth_head_vec = np.array([0.0, 0.0, ENTRANCE_PUPIL_DEPTH_OFFSET_MM + vergence_offset_mm], dtype=np.float64)
+
+    target_ipd_ref = [card_est_ipd_mm]
+
+    def _make_ba_problem(k_use: int):
+        n_glob_u = k_use + (3 if opt_k1 else 2)
+        card_off_u = n_glob_u + 6 * V
+        lm_b2d = lm_basis_2d[:k_use]
+        sil_b2d = sil_basis_2d[:k_use] if sil_basis_2d is not None else None
+        pL_b = pL_bas[:k_use]
+        pR_b = pR_bas[:k_use]
+        fh_b = fh_bas[:k_use]
+        w_beta_reg_u = 1.65 * (1.0 + 0.05 * np.arange(k_use, dtype=np.float64))
+
+        lb_u = np.full(card_off_u + (6 if has_card_pose_opt else 0), -np.inf)
+        ub_u = np.full_like(lb_u, np.inf)
+        # Tight anatomical bounds (+/-2.5 sigma per PCA mode) prevent caricature brow/chin blowups under noisy frames!
+        lb_u[:k_use], ub_u[:k_use] = -2.5, 2.5
+        lb_u[k_use], ub_u[k_use] = math.log(0.78), math.log(1.26)
+        if has_session_f_lock:
+            f_tol = 0.020 if len(session_f_vals) >= 2 else 0.030
+            lb_u[k_use + 1] = math.log(max(0.45 * long_dim, f_init * (1.0 - f_tol)))
+            ub_u[k_use + 1] = math.log(min(2.25 * long_dim, f_init * (1.0 + f_tol)))
+        else:
+            lb_u[k_use + 1], ub_u[k_use + 1] = math.log(0.45 * long_dim), math.log(2.25 * long_dim)
+        if opt_k1:
+            lb_u[k_use + 2], ub_u[k_use + 2] = max(-0.26, k1_est - 0.16), min(0.10, k1_est + 0.12)
+
+        def residuals(x: np.ndarray) -> np.ndarray:
+            beta = x[:k_use]
+            s_g = math.exp(x[k_use])
+            f_cur = math.exp(x[k_use + 1])
+            k1_cur = float(x[k_use + 2]) if opt_k1 else k1_est
+
+            lm_3d = s_g * (lm_neutral + (beta @ lm_b2d).reshape(L, 3))
+            pL_3d = s_g * (pL_neu + beta @ pL_b)
+            pR_3d = s_g * (pR_neu + beta @ pR_b)
+            eyes_target = np.vstack([pL_3d - eye_depth_head_vec, pR_3d - eye_depth_head_vec])
+
+            if sil_views_set:
+                sil_3d = s_g * (sil_neutral + (beta @ sil_b2d).reshape(-1, 3))
+            else:
+                sil_3d = None
+
+            parts: list[np.ndarray] = []
+            R_card_view = None
+
+            # A. Multi-view landmark + iris reprojection residuals
+            for i, pv in enumerate(parsed_views):
+                off = n_glob_u + 6 * i
+                rv = x[off:off + 3]
+                tv = x[off + 3:off + 6]
+                R_i_cur = _rotvec_to_matrix(rv)
+                if i == card_view_idx:
+                    R_card_view = R_i_cur
+                proj, _ = _project_points_R(lm_3d, R_i_cur, tv, f_cur, cx, cy, k1_cur)
+                diff = (proj - pv["lm_px"]) * (view_lm_weights[i][:, None] * px_norm_720)
+                parts.append(diff.ravel())
+
+                # Sub-pixel iris centers: project along inter-eye baseline u_eye at full weight (carries 100% of
+                # IPD & vergence geometry) and down-weight vertical gaze-elevation v_eye (0.15x) so looking at the
+                # monitor screen below the webcam never fights eyelid/canthus landmarks or distorts head pitch/HFOV.
+                axes_i = view_iris_axes[i]
+                if axes_i is not None:
+                    u_eye_i, v_eye_i = axes_i
+                    w_par = (w_iris if abs(view_yaws[i]) < 16.0 else 2.2) * px_norm_720
+                    w_perp = 0.15 * w_par
+                    e_proj, _ = _project_points_R(eyes_target, R_i_cur, tv, f_cur, cx, cy, k1_cur)
+                    dL = e_proj[0] - pv["pupil_L_px"]
+                    dR = e_proj[1] - pv["pupil_R_px"]
+                    parts.append(np.array([
+                        float(dL[0] * u_eye_i[0] + dL[1] * u_eye_i[1]) * w_par,
+                        float(dL[0] * v_eye_i[0] + dL[1] * v_eye_i[1]) * w_perp,
+                        float(dR[0] * u_eye_i[0] + dR[1] * u_eye_i[1]) * w_par,
+                        float(dR[0] * v_eye_i[0] + dR[1] * v_eye_i[1]) * w_perp,
+                    ], dtype=np.float64))
+
+                # B. Profile / 3/4 outer silhouette contour residual
+                if sil_3d is not None and i in sil_views_set:
+                    s_res = _profile_silhouette_residual(
+                        sil_3d, sil_normals, rv, tv, f_cur, cx, cy, k1_cur, pv["sil_px"], view_yaws[i],
+                        R=R_i_cur,
+                    )
+                    if len(s_res) > 0:
+                        parts.append(s_res * (w_sil * px_norm_720))
+
+            # C. Exact joint ID-1 card pose + forehead-contact metric scale constraint (100% smooth d/df!)
+            t_ipd = target_ipd_ref[0]
+            if has_card_pose_opt:
+                rc_card = x[card_off_u:card_off_u + 3]
+                tc_card = x[card_off_u + 3:card_off_u + 6]
+                R_card_cur = _rotvec_to_matrix(rc_card)
+                c_proj, _ = _project_points_R(CARD_CORNERS_3D, R_card_cur, tc_card, f_cur, cx, cy, k1_cur)
+                parts.append(((c_proj - card_quad_ordered) * (w_card_corners * px_norm_720)).ravel())
+
+                n_card = R_card_cur[:, 2]
+                if n_card[2] > 0.0:
+                    n_card = -n_card
+                off = n_glob_u + 6 * card_view_idx
+                R_c = R_card_view if R_card_view is not None else _rotvec_to_matrix(x[off:off + 3])
+                t_c = x[off + 3:off + 6]
+                n_fh_cam = R_c[:, 2]
+                if n_fh_cam[2] > 0.0:
+                    n_fh_cam = -n_fh_cam
+                parts.append((n_card - n_fh_cam) * 6.0)
+
+                fh_3d = s_g * (fh_neu + np.clip(beta @ fh_b, -5.0, 5.0))
+                fh_cam = R_c @ fh_3d + t_c
+                card_back = tc_card - CARD_THICKNESS_MM * n_card
+                plane_err_mm = float(np.dot(fh_cam - card_back, n_card))
+                parts.append(np.full(12, plane_err_mm * w_card_plane / math.sqrt(12.0), dtype=np.float64))
+
+                if has_card_ipd_tie:
+                    cur_ipd = float(np.linalg.norm(pL_3d - pR_3d))
+                    parts.append(np.full(16, (cur_ipd - float(t_ipd)) * w_card_ipd / 4.0, dtype=np.float64))
+            elif has_sphere_opt:
+                # C-Sphere: Gentle forehead-contact viewing-distance tie + dominant calibrated sphere IPD anchor
+                sph_pose_cur = solve_single_sphere_pose(
+                    active_sphere_circle, active_sphere_diam, f_cur, cx, cy, k1_cur,
+                    rim_weights=active_sphere_rim_weights,
+                )
+                off = n_glob_u + 6 * card_view_idx
+                R_c = R_card_view if R_card_view is not None else _rotvec_to_matrix(x[off:off + 3])
+                t_c = x[off + 3:off + 6]
+                fh_3d = s_g * (fh_neu + np.clip(beta @ fh_b, -5.0, 5.0))
+                fh_cam = R_c @ fh_3d + t_c
+                z_err_mm = float(fh_cam[2] - sph_pose_cur["card_z_mm"])
+                parts.append(np.full(12, z_err_mm * w_sphere_plane / math.sqrt(12.0), dtype=np.float64))
+                if has_card_ipd_tie:
+                    cur_ipd = float(np.linalg.norm(pL_3d - pR_3d))
+                    parts.append(np.full(16, (cur_ipd - float(t_ipd)) * w_sphere_ipd / 4.0, dtype=np.float64))
+
+            # D. Optional known-IPD cross-constraint (replicated so soft_l1 cannot ignore it)
+            if known_ipd_mm is not None:
+                cur_ipd = float(np.linalg.norm(pL_3d - pR_3d))
+                parts.append(np.full(16, (cur_ipd - known_ipd_mm) * w_known_ipd / 4.0, dtype=np.float64))
+
+            # E. Statistical priors (MAP regularization)
+            # Replicate focal-length & distortion priors so soft_l1 cannot cap them against 2,800 landmark residuals
+            parts.append(w_beta_reg_u * beta)
+            parts.append(np.array([w_scale_reg * x[k_use]], dtype=np.float64))
+            parts.append(np.full(8, w_f_reg * (x[k_use + 1] - math.log(f_init)) / math.sqrt(8.0), dtype=np.float64))
+            if opt_k1:
+                parts.append(np.full(4, w_k1_reg * (k1_cur - k1_est) / 2.0, dtype=np.float64))
+            return np.concatenate(parts)
+
+        res_cache: list = [None, None]
+
+        def residuals_cached(x: np.ndarray) -> np.ndarray:
+            r = residuals(x)
+            res_cache[0] = x.copy()
+            res_cache[1] = r
+            return r
+
+        def jac_block_fd(x: np.ndarray) -> np.ndarray:
+            if res_cache[0] is not None and np.array_equal(x, res_cache[0]):
+                r0 = res_cache[1]
+            else:
+                r0 = residuals(x)
+            J = np.zeros((len(r0), len(x)), dtype=np.float64)
+            # Match scipy.optimize._numdiff._compute_absolute_step(rel_step=3e-5, method="2-point") exactly
+            sign_x = np.where(x >= 0.0, 1.0, -1.0)
+            default_h = 1.4901161193847656e-8 * sign_x * np.maximum(1.0, np.abs(x))
+            h_vec = 3e-5 * sign_x * np.abs(x)
+            h_vec = np.where((x + h_vec) - x == 0.0, default_h, h_vec)
+            out_of_b = (x + h_vec > ub_u) | (x + h_vec < lb_u)
+            h_vec = np.where(out_of_b, -h_vec, h_vec)
+            x_work = x.copy()
+
+            # 1. Global shape, scale, focal length (and optional k1) columns (n_glob_u)
+            for j in range(n_glob_u):
+                xj = float(x[j])
+                x_pert = xj + float(h_vec[j])
+                dx = x_pert - xj
+                x_work[j] = x_pert
+                J[:, j] = (residuals(x_work) - r0) / dx
+                x_work[j] = xj
+
+            # 2. Block-colored per-view 6-DoF poses (all V views in 6 calls instead of 6*V)
+            for d in range(6):
+                dxs = np.empty(V, dtype=np.float64)
+                for i in range(V):
+                    col = n_glob_u + 6 * i + d
+                    xc = float(x[col])
+                    x_pert = xc + float(h_vec[col])
+                    dxs[i] = x_pert - xc
+                    x_work[col] = x_pert
+                diff_r = residuals(x_work) - r0
+                for i in range(V):
+                    col = n_glob_u + 6 * i + d
+                    s0, s1 = view_slices[i]
+                    J[s0:s1, col] = diff_r[s0:s1] / dxs[i]
+                    x_work[col] = x[col]
+                if has_card_pose_opt or has_sphere_opt:
+                    c_col = n_glob_u + 6 * card_view_idx + d
+                    J[card_slice_start:card_pose_slice_end, c_col] = (
+                        diff_r[card_slice_start:card_pose_slice_end] / dxs[card_view_idx]
+                    )
+
+            # 3. Optional 6-DoF card pose
+            if has_card_pose_opt:
+                for d in range(6):
+                    col = card_off_u + d
+                    xc = float(x[col])
+                    x_pert = xc + float(h_vec[col])
+                    dx = x_pert - xc
+                    x_work[col] = x_pert
+                    r_pert = residuals(x_work)
+                    J[card_slice_start:card_pose_slice_end, col] = (
+                        r_pert[card_slice_start:card_pose_slice_end] - r0[card_slice_start:card_pose_slice_end]
+                    ) / dx
+                    x_work[col] = xc
+
+            return J
+
+        return residuals_cached, jac_block_fd, lb_u, ub_u, n_glob_u, res_cache
+
+    def _build_x0(k_use: int, lb_u: np.ndarray, ub_u: np.ndarray, n_glob_u: int) -> np.ndarray:
+        glob_init = [math.log(s_init), math.log(f_init)] + ([k1_est] if opt_k1 else [])
+        x0_parts = [np.zeros(k_use, dtype=np.float64), np.array(glob_init, dtype=np.float64)]
+        for i in range(V):
+            x0_parts.append(np.concatenate([rvecs0[i], tvecs0[i]]))
+        if has_card_pose_opt:
+            x0_parts.append(np.concatenate([card_pose_init["rvec"], card_pose_init["tvec"]]))
+        x0_u = np.concatenate(x0_parts)
+        x0_u[:n_glob_u] = np.clip(x0_u[:n_glob_u], lb_u[:n_glob_u] + 1e-5, ub_u[:n_glob_u] - 1e-5)
+        return x0_u
+
+    def _compute_pass2_ipd(
+        beta_p1_full: np.ndarray, s_p1: float, f_p1: float, k1_p1: float, x_sol: np.ndarray, n_glob_sol: int
+    ) -> tuple[float | None, dict | None, float | None]:
+        off_c = n_glob_sol + 6 * card_view_idx
+        R_c_p1 = Rotation.from_rotvec(x_sol[off_c:off_c + 3]).as_matrix()
+
+        # Re-anchor the forehead contact point directly on the DEFORMED personal mesh `s_p1 * (V0 + beta_p1 @ D)`
+        # at the exact physical `(x_med, h_med)` above `eye_mid_p1` (eliminates both `s_p1` scale-height coupling
+        # and vertical forehead PCA stretch drift!).
+        pL_p1 = s_p1 * (pL_neu + beta_p1_full @ pL_bas)
+        pR_p1 = s_p1 * (pR_neu + beta_p1_full @ pR_bas)
         eye_mid_p1 = 0.5 * (pL_p1 + pR_p1)
+        fh_neu_p2, fh_bas_p2 = fh_neu, fh_bas
+        fh_p1 = None
+        if contact_anchor_info is not None:
+            cx_mm = float(contact_anchor_info["contact_x_mm"])
+            ch_mm = float(contact_anchor_info["contact_h_mm"])
+            patch_p2 = _forehead_contact_patch(basis, cx_mm / max(s_p1, 0.75), ch_mm / max(s_p1, 0.75))
+            if patch_p2 is not None:
+                fh_neu_p2, fh_bas_p2 = patch_p2
+            fh_p1 = _forehead_contact_point_personal(basis, beta_p1_full, s_p1, eye_mid_p1, cx_mm, ch_mm)
+        if fh_p1 is None:
+            fh_p1 = s_p1 * (fh_neu_p2 + np.clip(beta_p1_full @ fh_bas_p2, -10.0, 10.0))
+        lm_3d_p1 = s_p1 * (lm_neutral + (beta_p1_full @ lm_basis_2d).reshape(L, 3))
+
+        # Quality-gated personal brow_dz delta bound: +/-6.5 mm (~1.85 sigma of GNM population) when Step-2
+        # multi-view yaw coverage & landmark fit are strong; ramps back to +/-2.5 mm if yaw is shallow or noisy.
+        p1_view_rms: list[float] = []
+        for vi, pv in enumerate(parsed_views):
+            off_v = n_glob_sol + 6 * vi
+            pr_v, _ = _project_points(lm_3d_p1, x_sol[off_v:off_v + 3], x_sol[off_v + 3:off_v + 6], f_p1, cx, cy, k1_p1)
+            wv2 = view_lm_weights[vi] ** 2
+            w_sum = float(np.sum(wv2))
+            if w_sum > 1e-6:
+                err2 = np.sum((pr_v - pv["lm_px"]) ** 2, axis=1)
+                p1_view_rms.append(float(np.sqrt(np.sum(wv2 * err2) / w_sum)) * px_norm_720)
+        p1_rms_720 = float(np.mean(p1_view_rms)) if p1_view_rms else 4.0
+        max_abs_yaw_p1 = max((abs(y) for y in view_yaws), default=0.0)
+        if max_abs_yaw_p1 >= 28.0:
+            q_frac = float(np.clip((5.5 - p1_rms_720) / (5.5 - 3.8), 0.0, 1.0))
+            dz_delta_lim = 2.5 + 4.0 * q_frac  # 6.5 mm when rms <= 3.8 px; ramps down to 2.5 mm at >= 5.5 px
+        elif max_abs_yaw_p1 >= 22.0:
+            q_frac = float(np.clip((5.0 - p1_rms_720) / (5.0 - 3.5), 0.0, 1.0))
+            dz_delta_lim = 2.5 + 2.0 * q_frac
+        else:
+            dz_delta_lim = 2.5
 
         if inlier_card_shots:
             # Re-evaluate across ALL inlier card/sphere shots, each with its own camera-space head pitch R_s!
-            lm_3d_p1 = s_p1 * (lm_neutral + (beta_p1 @ lm_basis_2d).reshape(L, 3))
             non_fh_mask = ~is_fh_lm
             lm_p1_nonfh = lm_3d_p1[non_fh_mask]
             primary_shot_idx = parsed_views[card_view_idx].get("_card_shot_index")
@@ -1991,22 +2395,30 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                     obs_nonfh = sh["lm_px"][non_fh_mask]
 
                     def _pnp_res(xp, _obs=obs_nonfh):
-                        pr, _ = _project_points(lm_p1_nonfh, xp[:3], xp[3:6], f_p1, cx, cy, k1_est)
+                        pr, _ = _project_points(lm_p1_nonfh, xp[:3], xp[3:6], f_p1, cx, cy, k1_p1)
                         return (pr - _obs).ravel()
 
                     pnp_sol = least_squares(_pnp_res, x_pnp0, method="lm", max_nfev=25)
                     R_s_p1 = Rotation.from_rotvec(pnp_sol.x[:3]).as_matrix()
 
                 if sh.get("ref_type") == "sphere" and sh.get("sphere_circle_px") is not None:
+                    dz_neu_s = float((R_s_p1 @ (s_p1 * (eye_mid_0 - fh_neu_p2)))[2])
+                    dz_raw_s = float((R_s_p1 @ (eye_mid_p1 - fh_p1))[2])
                     dz_personal_s = float(
-                        np.clip((R_s_p1 @ (eye_mid_p1 - fh_p1))[2] + ENTRANCE_PUPIL_DEPTH_OFFSET_MM, 0.0, 26.0)
+                        np.clip(
+                            dz_neu_s + np.clip(dz_raw_s - dz_neu_s, -dz_delta_lim, dz_delta_lim) + ENTRANCE_PUPIL_DEPTH_OFFSET_MM,
+                            -6.0,
+                            26.0,
+                        )
                     )
                     cpose_s_p1 = solve_single_sphere_pose(
-                        sh["sphere_circle_px"], sh["sphere_diameter_mm"], f_p1, cx, cy, k1_est
+                        sh["sphere_circle_px"], sh["sphere_diameter_mm"], f_p1, cx, cy, k1_p1,
+                        rim_weights=sh.get("sphere_rim_weights"),
                     )
                     info_s_p2 = _estimate_sphere_far_ipd(
                         sh, cpose_s_p1, R_s_p1, f_p1, dz_personal_s, pL_p1, pR_p1,
                         vergence_offset_mm=vergence_offset_mm,
+                        cx=cx, cy=cy, k1=k1_p1,
                     )
                 else:
                     dz_personal_s = float(
@@ -2016,10 +2428,11 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                             26.0,
                         )
                     )
-                    cpose_s_p1 = solve_single_card_pose(sh["card_corners_px"], f_p1, cx, cy, k1_est)
+                    cpose_s_p1 = solve_single_card_pose(sh["card_corners_px"], f_p1, cx, cy, k1_p1)
                     info_s_p2 = _estimate_card_far_ipd(
                         sh, cpose_s_p1, R_s_p1, f_p1, dz_personal_s, pL_p1, pR_p1,
                         vergence_offset_mm=vergence_offset_mm,
+                        cx=cx, cy=cy, k1=k1_p1,
                     )
                 p2_evals.append(dict(shot=sh, card_pose=cpose_s_p1, info=info_s_p2))
 
@@ -2047,40 +2460,32 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                 )
                 w_p2 = 1.0 / (in_rms * in_rms + 0.15 * 0.15)
                 next_ipd = round(float(np.sum(w_p2 * in_vals) / np.sum(w_p2)), 2)
-                card_ipd_spread_mm = round(float(np.max(p2_ipds) - np.min(p2_ipds)), 4)
+                spread_mm = round(float(np.max(p2_ipds) - np.min(p2_ipds)), 4)
                 prim_p2 = next(
                     (ev for ev in valid_p2 if primary_shot_idx is not None and ev["shot"]["index"] == primary_shot_idx),
                     min(valid_p2, key=lambda ev: abs(float(ev["info"]["far_ipd_mm"]) - next_ipd)),
                 )
-                delta_ipd = abs(next_ipd - card_est_ipd_mm)
-                card_ipd_info = prim_p2["info"]
-                card_est_ipd_mm = next_ipd
-                if delta_ipd > 0.12:
-                    _res_cache[0] = None
-                    sol = least_squares(
-                        residuals_cached,
-                        sol.x,
-                        jac=jac_block_fd,
-                        bounds=(lb, ub),
-                        method="trf",
-                        loss="soft_l1",
-                        f_scale=2.2,
-                        x_scale="jac",
-                        xtol=1e-4,
-                        ftol=1e-4,
-                        max_nfev=30,
-                    )
+                return next_ipd, prim_p2["info"], spread_mm
+            return None, None, None
         else:
             if has_sphere_opt:
+                dz_neu_c = float((R_c_p1 @ (s_p1 * (eye_mid_0 - fh_neu_p2)))[2])
+                dz_raw_c = float((R_c_p1 @ (eye_mid_p1 - fh_p1))[2])
                 dz_personal = float(
-                    np.clip((R_c_p1 @ (eye_mid_p1 - fh_p1))[2] + ENTRANCE_PUPIL_DEPTH_OFFSET_MM, 0.0, 26.0)
+                    np.clip(
+                        dz_neu_c + np.clip(dz_raw_c - dz_neu_c, -dz_delta_lim, dz_delta_lim) + ENTRANCE_PUPIL_DEPTH_OFFSET_MM,
+                        -6.0,
+                        26.0,
+                    )
                 )
                 card_pose_p1 = solve_single_sphere_pose(
-                    active_sphere_circle, active_sphere_diam, f_p1, cx, cy, k1_est
+                    active_sphere_circle, active_sphere_diam, f_p1, cx, cy, k1_p1,
+                    rim_weights=active_sphere_rim_weights,
                 )
                 info_p2 = _estimate_sphere_far_ipd(
                     parsed_views[card_view_idx], card_pose_p1, R_c_p1, f_p1, dz_personal, pL_p1, pR_p1,
                     vergence_offset_mm=vergence_offset_mm,
+                    cx=cx, cy=cy, k1=k1_p1,
                 )
             else:
                 dz_personal = float(
@@ -2091,26 +2496,133 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                     )
                 )
                 card_pose_p1 = solve_single_card_pose(
-                    parsed_views[card_view_idx]["card_corners_px"], f_p1, cx, cy, k1_est
+                    parsed_views[card_view_idx]["card_corners_px"], f_p1, cx, cy, k1_p1
                 )
                 info_p2 = _estimate_card_far_ipd(
                     parsed_views[card_view_idx], card_pose_p1, R_c_p1, f_p1, dz_personal, pL_p1, pR_p1,
                     vergence_offset_mm=vergence_offset_mm,
+                    cx=cx, cy=cy, k1=k1_p1,
                 )
             if info_p2 is not None and 48.0 <= info_p2["far_ipd_mm"] <= 82.0:
-                next_ipd = info_p2["far_ipd_mm"]
-                if card_ipd_samples_mm:
-                    next_ipd = round(float(np.median(card_ipd_samples_mm + [next_ipd])), 2)
+                return info_p2["far_ipd_mm"], info_p2, None
+            return None, None, None
+
+    # Order A (Coarse-to-Fine Fast-First): When re-anchoring personal brow_dz for card/sphere scale,
+    # run Pass 1 on K_coarse = min(15, K) low-frequency PCA modes (max_nfev=25), re-anchor personal brow_dz,
+    # then run a single full K=45 TRF solve (max_nfev=50) warm-started from Pass 1, plus an 8 ms post-solve
+    # brow_dz guard (short max_nfev=15 polish ONLY if |delta_ipd_post| > 0.35 mm on extreme deep-brow anatomies).
+    need_pass2_reanchor = (has_card_pose_opt or has_sphere_opt) and known_ipd_mm is None and card_est_ipd_mm is not None
+    if need_pass2_reanchor and K > 15:
+        k_coarse = min(15, K)
+        res_c, jac_c, lb_c, ub_c, n_glob_c, _ = _make_ba_problem(k_coarse)
+        x0_c = _build_x0(k_coarse, lb_c, ub_c, n_glob_c)
+        sol_c = least_squares(
+            res_c,
+            x0_c,
+            jac=jac_c,
+            bounds=(lb_c, ub_c),
+            method="trf",
+            loss="soft_l1",
+            f_scale=2.2,
+            x_scale="jac",
+            xtol=1e-4,
+            ftol=1e-4,
+            max_nfev=25,
+        )
+        beta_p1_full = np.zeros(K, dtype=np.float64)
+        beta_p1_full[:k_coarse] = sol_c.x[:k_coarse]
+        s_p1 = float(math.exp(sol_c.x[k_coarse]))
+        f_p1 = float(math.exp(sol_c.x[k_coarse + 1]))
+        k1_p1 = float(sol_c.x[k_coarse + 2]) if opt_k1 else k1_est
+        next_ipd, next_info, spread_p2 = _compute_pass2_ipd(beta_p1_full, s_p1, f_p1, k1_p1, sol_c.x, n_glob_c)
+        if next_ipd is not None:
+            card_ipd_info = next_info
+            card_est_ipd_mm = next_ipd
+            target_ipd_ref[0] = next_ipd
+            if spread_p2 is not None:
+                card_ipd_spread_mm = spread_p2
+
+        res_f, jac_f, lb_f, ub_f, n_glob_f, res_cache_f = _make_ba_problem(K)
+        x0_f = np.concatenate([beta_p1_full, sol_c.x[k_coarse:]])
+        x0_f[:n_glob_f] = np.clip(x0_f[:n_glob_f], lb_f[:n_glob_f] + 1e-5, ub_f[:n_glob_f] - 1e-5)
+        sol = least_squares(
+            res_f,
+            x0_f,
+            jac=jac_f,
+            bounds=(lb_f, ub_f),
+            method="trf",
+            loss="soft_l1",
+            f_scale=2.2,
+            x_scale="jac",
+            xtol=1e-4,
+            ftol=1e-4,
+            max_nfev=50,
+        )
+
+        # 8 ms post-solve brow_dz guard for extreme deep-brow anatomies where modes 16..45 shift brow depth
+        beta_post = sol.x[:K]
+        s_post = float(math.exp(sol.x[K]))
+        f_post = float(math.exp(sol.x[K + 1]))
+        k1_post = float(sol.x[K + 2]) if opt_k1 else k1_est
+        post_ipd, post_info, spread_post = _compute_pass2_ipd(beta_post, s_post, f_post, k1_post, sol.x, n_glob_f)
+        if post_ipd is not None:
+            delta_post = abs(post_ipd - card_est_ipd_mm)
+            card_ipd_info = post_info
+            card_est_ipd_mm = post_ipd
+            target_ipd_ref[0] = post_ipd
+            if spread_post is not None:
+                card_ipd_spread_mm = spread_post
+            if delta_post > 0.35:
+                res_cache_f[0] = None
+                sol = least_squares(
+                    res_f,
+                    sol.x,
+                    jac=jac_f,
+                    bounds=(lb_f, ub_f),
+                    method="trf",
+                    loss="soft_l1",
+                    f_scale=2.2,
+                    x_scale="jac",
+                    xtol=1e-4,
+                    ftol=1e-4,
+                    max_nfev=15,
+                )
+    else:
+        res_f, jac_f, lb_f, ub_f, n_glob_f, res_cache_f = _make_ba_problem(K)
+        x0 = _build_x0(K, lb_f, ub_f, n_glob_f)
+        sol = least_squares(
+            res_f,
+            x0,
+            jac=jac_f,
+            bounds=(lb_f, ub_f),
+            method="trf",
+            loss="soft_l1",
+            f_scale=2.2,
+            x_scale="jac",
+            xtol=1e-4,
+            ftol=1e-4,
+            max_nfev=75,
+        )
+        if need_pass2_reanchor:
+            beta_p1 = sol.x[:K]
+            s_p1 = float(math.exp(sol.x[K]))
+            f_p1 = float(math.exp(sol.x[K + 1]))
+            k1_p1 = float(sol.x[K + 2]) if opt_k1 else k1_est
+            next_ipd, next_info, spread_p2 = _compute_pass2_ipd(beta_p1, s_p1, f_p1, k1_p1, sol.x, n_glob_f)
+            if next_ipd is not None:
                 delta_ipd = abs(next_ipd - card_est_ipd_mm)
-                card_ipd_info = info_p2
+                card_ipd_info = next_info
                 card_est_ipd_mm = next_ipd
-                if delta_ipd > 0.12:
-                    _res_cache[0] = None
+                target_ipd_ref[0] = next_ipd
+                if spread_p2 is not None:
+                    card_ipd_spread_mm = spread_p2
+                if delta_ipd > 0.08:
+                    res_cache_f[0] = None
                     sol = least_squares(
-                        residuals_cached,
+                        res_f,
                         sol.x,
-                        jac=jac_block_fd,
-                        bounds=(lb, ub),
+                        jac=jac_f,
+                        bounds=(lb_f, ub_f),
                         method="trf",
                         loss="soft_l1",
                         f_scale=2.2,
@@ -2127,6 +2639,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
     beta_opt = x_opt[:K]
     s_opt = float(math.exp(x_opt[K]))
     f_opt = float(math.exp(x_opt[K + 1]))
+    k1_opt = float(x_opt[K + 2]) if opt_k1 else k1_est
     hfov_opt_deg = math.degrees(2.0 * math.atan(0.5 * float(img_w) / f_opt))
 
     # 5. Evaluate final diagnostic metrics (landmark RMS px, silhouette RMS px, card scale agreement)
@@ -2140,18 +2653,19 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
     sil_3d_opt = s_opt * (sil_neutral + (beta_opt @ sil_basis_2d).reshape(-1, 3)) if sil_views else None
 
     for i, pv in enumerate(parsed_views):
-        off = K + 2 + 6 * i
+        off = n_glob + 6 * i
         rv = x_opt[off:off + 3]
         tv = x_opt[off + 3:off + 6]
-        proj, _ = _project_points(lm_3d_opt, rv, tv, f_opt, cx, cy, k1_est)
+        proj, _ = _project_points(lm_3d_opt, rv, tv, f_opt, cx, cy, k1_opt)
         vis_m = view_lm_weights[i] > 0.25
         if vis_m.any():
-            d_px = np.linalg.norm(proj[vis_m] - pv["lm_px"][vis_m], axis=1)
-            per_view_rms.append(float(np.sqrt(np.mean(d_px ** 2))))
+            d2_px = np.sum((proj[vis_m] - pv["lm_px"][vis_m]) ** 2, axis=1)
+            w2 = view_lm_weights[i][vis_m] ** 2
+            per_view_rms.append(float(np.sqrt(np.sum(w2 * d2_px) / max(float(np.sum(w2)), 1e-9))))
         yaw_i = _yaw_deg_from_rvec(rv)
         if sil_3d_opt is not None and i in sil_views:
             sr = _profile_silhouette_residual(
-                sil_3d_opt, sil_normals, rv, tv, f_opt, cx, cy, k1_est, pv["sil_px"], yaw_i
+                sil_3d_opt, sil_normals, rv, tv, f_opt, cx, cy, k1_opt, pv["sil_px"], yaw_i
             )
             if len(sr) > 0:
                 sil_errs_all.append(np.abs(sr))
@@ -2163,17 +2677,18 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
     sil_rms_px = round(float(np.sqrt(np.mean(np.concatenate(sil_errs_all) ** 2))) if sil_errs_all else 0.0, 2)
     solved_ipd_mm = float(np.linalg.norm(pL_opt - pR_opt))
 
-    # Re-evaluate final card or sphere calibration at solved f_opt
+    # Re-evaluate final card or sphere calibration at solved (f_opt, k1_opt)
     card_final = None
     scale_warnings: list[str] = []
     if card_view_idx is not None:
         if has_sphere_opt:
             card_final = solve_single_sphere_pose(
-                active_sphere_circle, active_sphere_diam, f_opt, cx, cy, k1_est
+                active_sphere_circle, active_sphere_diam, f_opt, cx, cy, k1_opt,
+                rim_weights=active_sphere_rim_weights,
             )
         else:
             card_final = solve_single_card_pose(
-                parsed_views[card_view_idx]["card_corners_px"], f_opt, cx, cy, k1_est
+                parsed_views[card_view_idx]["card_corners_px"], f_opt, cx, cy, k1_opt
             )
             if card_final["tilt_deg"] > 20.0:
                 scale_warnings.append(
@@ -2198,8 +2713,8 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
         )
 
     # Compute overall scan confidence badge for THIS individual scan (normalize RMS to 720p-equivalent px!)
-    rms_norm_720 = lm_rms_px * (1280.0 / max(float(img_w), 320.0))
-    if rms_norm_720 <= 2.6 and (card_view_idx is not None or known_ipd_mm is not None) and len(sil_views) >= 2:
+    rms_norm_720 = round(float(lm_rms_px * px_norm_720), 2)
+    if rms_norm_720 <= 3.1 and (card_view_idx is not None or known_ipd_mm is not None) and len(sil_views) >= 2:
         quality_grade = "good"
     elif rms_norm_720 <= 4.2 and (card_view_idx is not None or known_ipd_mm is not None):
         quality_grade = "fair"
@@ -2215,17 +2730,20 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
         global_scale=round(s_opt, 5),
         solved_ipd_mm=round(solved_ipd_mm, 4),
         card_est_ipd_mm=card_est_ipd_mm,
+        card_ipd_spread_mm=card_ipd_spread_mm,
         card_tilt_deg=card_final["tilt_deg"] if card_final else None,
         landmark_rms_px=lm_rms_px,
+        landmark_rms_720p_px=rms_norm_720,
         silhouette_rms_px=sil_rms_px,
         hfov_solved_deg=round(hfov_opt_deg, 2),
         f_solved_px=round(f_opt, 2),
+        k1_solved=round(k1_opt, 5),
         img_w=int(img_w),
         quality_grade=quality_grade,
         n_views=V,
     )
 
-    # Optional multi-scan quality-weighted PCA averaging (zero ICP drift, MAD outlier rejection!)
+    # Optional multi-scan CE-9 Decoupled Dual-Fisher Euclidean PCA averaging (zero ICP drift, zero E[s]*E[beta] bias!)
     # Strictly filter to matching basis_key so GNM and FLAME PCA vectors are never blended together.
     prev_fits = [
         f for f in (payload.get("previous_fits") or [])
@@ -2238,7 +2756,9 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
     beta_export = beta_opt
     s_export = s_opt
     if prev_fits:
-        blended = _blend_webcam_fits([*prev_fits, cur_fit], K)
+        blended = _blend_webcam_fits(
+            [*prev_fits, cur_fit], K, pL_neu=pL_neu, pR_neu=pR_neu, pL_bas=pL_bas, pR_bas=pR_bas
+        )
         beta_export = blended["beta_avg"]
         s_export = float(blended["scale_avg"])
         multi_scan_meta = blended["multi_scan"]
@@ -2272,7 +2792,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
         v_nrm_bake = basis["v_normals"]
 
     vcols = _bake_vertex_colors(
-        verts_full, v_nrm_bake, views_meta_for_bake, f_opt, cx, cy, k1_est, img_w, img_h
+        verts_full, v_nrm_bake, views_meta_for_bake, f_opt, cx, cy, k1_opt, img_w, img_h
     )
 
     mesh_native = SimpleMesh(verts_full, faces_out, vcols)
@@ -2318,7 +2838,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
         hfov_prior_deg=prior["hfov_deg_prior"],
         hfov_solved_deg=round(hfov_opt_deg, 2),
         f_solved_px=round(f_opt, 2),
-        k1_used=round(k1_est, 5),
+        k1_used=round(k1_opt, 5),
         card_tilt_calibration=card_tilt_report,
         ref_type="sphere" if has_sphere_opt else ("card" if card_view_idx is not None else "none"),
         sphere_diameter_mm=round(active_sphere_diam, 2) if has_sphere_opt else None,
@@ -2342,6 +2862,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
         n_views=V,
         n_silhouette_views=len(sil_views),
         landmark_rms_px=lm_rms_px,
+        landmark_rms_720p_px=rms_norm_720,
         silhouette_rms_px=sil_rms_px,
         beta_norm=round(float(np.linalg.norm(beta_export)), 2),
         quality_grade=quality_grade,

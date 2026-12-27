@@ -1,6 +1,6 @@
 import { CADViewer3D } from "./viewer3d.js?v=20261224bo";
 import { StudioApiClient } from "./api_client.js";
-import { WebcamFaceScanner } from "./webcam_scanner.js?v=20261224by";
+import { WebcamFaceScanner } from "./webcam_scanner.js?v=20261226d";
 
 const $ = (id) => document.getElementById(id);
 const api = new StudioApiClient();
@@ -57,6 +57,7 @@ const HEADSET_UI = {
     defaultSpacerMag: "5x2",
     defaultOpenNoseCutout: false,
     nominalIpd: 70.86,
+    ipdClampMm: [58.0, 72.0],
     previewAsset: "valve/steam_frame_headset_preview.ply?v=3",
     cadCredit: "Reference headset geometry derived from Valve's official public Steam Frame CAD STEP release.",
     capabilities: {
@@ -531,6 +532,9 @@ function hydrateHeadsetsFromBackend(profiles) {
       defaultSpacerMag: p.default_spacer_magnet_preset || prev.defaultSpacerMag || "5x2",
       defaultOpenNoseCutout: Boolean(p.default_open_nose_cutout ?? prev.defaultOpenNoseCutout ?? false),
       nominalIpd: Number(p.nominal_ipd_mm ?? prev.nominalIpd ?? 64.0),
+      ipdClampMm: Array.isArray(p.solver?.ipd_clamp_mm) && p.solver.ipd_clamp_mm.length === 2
+        ? [Number(p.solver.ipd_clamp_mm[0]), Number(p.solver.ipd_clamp_mm[1])]
+        : (prev.ipdClampMm || [58.0, 72.0]),
       previewAsset: p.preview_asset !== undefined ? p.preview_asset : prev.previewAsset,
       cadCredit: p.cad_credit || prev.cadCredit || "",
       capabilities: { ...(prev.capabilities || {}), ...(p.capabilities || {}) },
@@ -894,7 +898,7 @@ function syncBsb1IpdInputsFromScan(force = false) {
   const d = state.lastTransform;
   if (!d || !Number.isFinite(Number(d.measured_ipd_mm))) return;
   if (!force && state.ipdPlateUserEdited) return;
-  const farIpd = Math.round(Number(d.measured_ipd_mm) * 2) / 2;
+  const farIpd = Math.round(Number(d.measured_ipd_mm) * 10) / 10;
   if ($("ipdPlateTargetIpd")) $("ipdPlateTargetIpd").value = farIpd.toFixed(1);
   if (d.pd_right_mm != null && d.pd_left_mm != null) {
     if ($("ipdPlateOd")) $("ipdPlateOd").value = Number(d.pd_right_mm).toFixed(1);
@@ -911,7 +915,8 @@ function syncBsb1IpdInputsFromScan(force = false) {
 function updateLensIpdPreview(ipdMm) {
   const hs = getActiveHeadset();
   const layers = Array.isArray(hs.sceneLayers) ? hs.sceneLayers : [];
-  const ipd = Math.min(72.0, Math.max(53.0, Number(ipdMm) || 64.0));
+  const [ipdLo, ipdHi] = Array.isArray(hs.ipdClampMm) && hs.ipdClampMm.length === 2 ? hs.ipdClampMm : [58.0, 72.0];
+  const ipd = Math.min(ipdHi, Math.max(ipdLo, Number(ipdMm) || 64.0));
   let dxL = 0.0;
   let dxR = 0.0;
   if (hsCap("bsb1_ipd_plates", hs) && (state.mode === "bsb1_ipd_plates" || state.buildIpdPlates)) {
@@ -1238,6 +1243,15 @@ async function setHeadset(headsetId, { reloadAssets = true, resyncDefaults = tru
       erEl.value = String(hs.defaultEr);
       $("valEyeRelief").textContent = `${hs.defaultEr.toFixed(1)} mm`;
     }
+  }
+  const ipdEl = $("ipdAudit");
+  if (ipdEl) {
+    const [ipdLo, ipdHi] = Array.isArray(hs.ipdClampMm) && hs.ipdClampMm.length === 2 ? hs.ipdClampMm : [58.0, 72.0];
+    ipdEl.min = ipdLo.toFixed(1);
+    ipdEl.max = ipdHi.toFixed(1);
+    const curIpd = Math.round(Math.min(ipdHi, Math.max(ipdLo, Number(ipdEl.value) || 64.0)) * 10) / 10;
+    ipdEl.value = curIpd.toFixed(1);
+    if ($("valIpdAudit")) $("valIpdAudit").textContent = `${curIpd.toFixed(1)} mm`;
   }
   const spEl = $("spacerDz");
   if (spEl) {
@@ -3127,7 +3141,9 @@ async function updateFaceTransformPreview(opts = {}) {
       }
     }
     if ($("liveStatNose")) $("liveStatNose").textContent = `${d.nose_to_lens_plane_mm.toFixed(3)} mm`;
-    const clampedIpd = Math.round(Math.min(72, Math.max(58, d.measured_ipd_mm)) * 2) / 2;
+    const hsCur = getActiveHeadset();
+    const [ipdLo, ipdHi] = Array.isArray(hsCur.ipdClampMm) && hsCur.ipdClampMm.length === 2 ? hsCur.ipdClampMm : [58.0, 72.0];
+    const clampedIpd = Math.round(Math.min(ipdHi, Math.max(ipdLo, d.measured_ipd_mm)) * 10) / 10;
     $("ipdAudit").value = clampedIpd.toFixed(1);
     $("valIpdAudit").textContent = `${clampedIpd.toFixed(1)} mm`;
     syncBsb1IpdInputsFromScan(false);

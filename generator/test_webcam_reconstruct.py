@@ -31,6 +31,7 @@ from generator.mesh_ops import read_mesh
 from generator.webcam_reconstruct import (
     CARD_CORNERS_3D,
     CARD_THICKNESS_MM,
+    ENTRANCE_PUPIL_DEPTH_OFFSET_MM,
     EYE_ROTATION_CENTER_OFFSET_MM,
     _bake_vertex_colors,
     _project_points,
@@ -103,11 +104,12 @@ def run_benchmark_case(name: str, seed: int, true_hfov_deg: float, true_k1: floa
     verts_gt, mp468_gt, eyes_gt, fh_gt = _synth_face_mesh(basis, beta_true, scale_true)
     true_ipd_mm = float(np.linalg.norm(eyes_gt[0] - eyes_gt[1]))
 
-    # Build 478-point landmark array (with iris centers at 468=R, 473=L to also test disambiguation!)
+    # Build 478-point landmark array (with optical entrance pupils at 468=R, 473=L for parallel far gaze)
+    ep_off = np.array([0.0, 0.0, ENTRANCE_PUPIL_DEPTH_OFFSET_MM], dtype=np.float64)
     lm478_gt = np.zeros((478, 3), dtype=np.float64)
     lm478_gt[:468] = mp468_gt
-    lm478_gt[468] = eyes_gt[1]  # Right iris
-    lm478_gt[473] = eyes_gt[0]  # Left iris
+    lm478_gt[468] = eyes_gt[1] - ep_off  # Right iris (entrance pupil)
+    lm478_gt[473] = eyes_gt[0] - ep_off  # Left iris (entrance pupil)
 
     # Base frontal pose: face centered at z = 540 mm from webcam
     R_front = Rotation.from_rotvec(np.array([math.pi, 0.0, 0.0])).as_matrix()
@@ -182,6 +184,7 @@ def run_benchmark_case(name: str, seed: int, true_hfov_deg: float, true_k1: floa
             card_corners_px=card_quad_px.tolist(),
             landmarks_2d=lm_card_px.tolist(),
             extra_card_quads_px=extra_quads,
+            gaze_mode="far",
             known_ipd_mm=round(true_ipd_mm, 1) if pass_known_ipd else None,
         ),
         views=views,
@@ -288,14 +291,17 @@ def test_three_shot_multi_distance_and_double_pass() -> dict:
         return rvec, tvec, R_head
 
     def project_verged_landmarks(rvec: np.ndarray, tvec: np.ndarray, R_head: np.ndarray, noise_px: float) -> np.ndarray:
-        p_mid = 0.5 * (eyes_gt[0] + eyes_gt[1])
-        p_half = 0.5 * (eyes_gt[0] - eyes_gt[1])
-        d_eye_cam = max(float((R_head @ p_mid + tvec)[2]), 180.0)
-        k_verg = d_eye_cam / (d_eye_cam + EYE_ROTATION_CENTER_OFFSET_MM)
+        c_rot_off = np.array(
+            [0.0, 0.0, ENTRANCE_PUPIL_DEPTH_OFFSET_MM + EYE_ROTATION_CENTER_OFFSET_MM],
+            dtype=np.float64,
+        )
         lm478 = np.zeros((478, 3), dtype=np.float64)
         lm478[:468] = mp468_gt
-        lm478[468] = p_mid - k_verg * p_half  # Right iris (verged at camera distance)
-        lm478[473] = p_mid + k_verg * p_half  # Left iris (verged at camera distance)
+        for eye_idx, lm_idx in ((1, 468), (0, 473)):
+            c_rot_cam = R_head @ (eyes_gt[eye_idx] - c_rot_off) + tvec
+            dist_rot = max(float(np.linalg.norm(c_rot_cam)), 1e-6)
+            ep_cam = c_rot_cam * (1.0 - EYE_ROTATION_CENTER_OFFSET_MM / dist_rot)
+            lm478[lm_idx] = R_head.T @ (ep_cam - tvec)
         lm_px, _ = _project_points(lm478, rvec, tvec, f_true, cx, cy, true_k1)
         lm_px += rng.normal(0.0, noise_px, size=lm_px.shape)
         return lm_px

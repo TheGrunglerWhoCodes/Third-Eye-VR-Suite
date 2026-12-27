@@ -2078,7 +2078,7 @@ def solve_tight_eye_relief(fused_mesh_path: str | Path,
     )
     if not cfg.get("ipd_mm"):
         ipd_lo, ipd_hi = scfg["ipd_clamp_mm"]
-        user_ipd = float(np.clip(round(float(info0["measured_ipd_mm"]) * 2.0) / 2.0, ipd_lo, ipd_hi))
+        user_ipd = float(np.clip(round(float(info0["measured_ipd_mm"]) * 10.0) / 10.0, ipd_lo, ipd_hi))
     nose_x = float(info0.get("nose_tip_headset", [0.0, 0.0, 0.0])[0])
 
     opt_y = float(prof["opt_y"])
