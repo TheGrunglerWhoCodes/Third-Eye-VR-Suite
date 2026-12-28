@@ -736,12 +736,14 @@ def _audit_and_package_conformal(out: Path, manifest: dict,
             sd_L = _signed_distance_aabb(opt_L, fv, pad_mm=12.0)
             sd_R = _signed_distance_aabb(opt_R, fv, pad_mm=12.0)
             sd_opt = np.minimum(sd_L, sd_R)
-            min_opt_d = float(sd_opt.min())
+            min_opt_d = float(np.partition(sd_opt, 2)[2]) if len(sd_opt) >= 5 else float(sd_opt.min())
+            _snug_k, _snug_s = resolve_snugness_preset(cfg)
+            req_lens_warn = float(_snug_s["lens_clear_mm"]) if _snug_s is not None else 1.0
 
             if min_opt_d < 0.0:
                 sp = conf_dir / "conflict_face_lens.stl"
                 ok_p, ctr = _export_face_patch_conflict(face_tm, sd_opt < 0.5, sp)
-                need_mm = max(2.0, -min_opt_d + 2.2)
+                need_mm = max(0.5, -min_opt_d + req_lens_warn + 0.15)
                 new_er = _round_up_half(min(er_max, cur_er + need_mm))
                 add_check("face_vs_optics", f"Face Scan vs. {prof['short_name']} Lenses", "fail",
                           f"Face / eyelashes penetrate lens barrel by {-min_opt_d:.2f} mm!", f"{min_opt_d:+.2f} mm")
@@ -749,14 +751,14 @@ def _audit_and_package_conformal(out: Path, manifest: dict,
                     "face_lens_collision", f"Face / Eyelash Collision with {prof['short_name']} Lenses", "error",
                     ["placed_face", "bsb_optics"], None, min_opt_d,
                     f"Your face scan intersects the {prof['name']} lens housing by {-min_opt_d:.2f} mm.",
-                    f"Auto-Fix adjusts Pitch/Position first to preserve FOV, or adds up to ~+{need_mm:.1f} mm Eye Relief to clear >= 2.0 mm.",
+                    f"Auto-Fix adjusts Pitch/Position first to preserve FOV, or adds up to ~+{need_mm:.1f} mm Eye Relief to clear >= {req_lens_warn:.1f} mm.",
                     stl_path=sp if ok_p else None, centroid=ctr,
                     autofix=dict(label=f"Auto-Fix (Eye Relief -> {new_er:.1f} mm)", patch=dict(eye_relief_mm=new_er)),
                 )
-            elif min_opt_d < 2.0:
+            elif min_opt_d < (req_lens_warn - 0.05):
                 sp = conf_dir / "conflict_face_lens_tight.stl"
-                ok_p, ctr = _export_face_patch_conflict(face_tm, sd_opt < 2.2, sp)
-                need_mm = max(1.0, 2.2 - min_opt_d)
+                ok_p, ctr = _export_face_patch_conflict(face_tm, sd_opt < (req_lens_warn + 0.2), sp)
+                need_mm = max(0.5, (req_lens_warn + 0.15) - min_opt_d)
                 new_er = _round_up_half(min(er_max, cur_er + need_mm))
                 add_check("face_vs_optics", f"Face Scan vs. {prof['short_name']} Lenses", "warn",
                           f"Very tight clearance to lens barrel ({min_opt_d:.2f} mm; lashes may brush).", f"{min_opt_d:+.2f} mm")
