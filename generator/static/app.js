@@ -3391,6 +3391,10 @@ async function runGenerate(existingOp = null) {
   }
   const validOp = (existingOp && typeof existingOp.id === "number" && "cancelled" in existingOp) ? existingOp : null;
   const op = validOp || beginAuditOp("generate");
+  if (isCustomMode && state.scanJobId && state.landmarks) {
+    await updateFaceTransformPreview();
+    if (op.cancelled) return;
+  }
   const cfg = buildConfigFromUI();
   setProgress(true, "Starting parametric CAD & 3D collision audit...", 4);
   try {
@@ -3678,6 +3682,10 @@ async function runVerifiedAutofix(jobId, conflictIds = null) {
       return;
     }
     applyConfigToUI(data.patch);
+    if (state.scanJobId && state.landmarks) {
+      await updateFaceTransformPreview();
+      if (op.cancelled) return;
+    }
     commitHistory(`Auto-Fix: ${data.summary}`);
     showToast(`⚡ ${data.summary}`);
     if (state.mode === "stock_spacer" || state.scanJobId) {
