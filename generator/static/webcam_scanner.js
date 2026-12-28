@@ -6378,15 +6378,6 @@ export class WebcamFaceScanner {
     this._setPhase("card_adjust");
     const consensus = this._computeCardShotsConsensus();
     const isSph = this._isSphereMode();
-    const hasHeadTurn = this.completedPosePasses.length > 0 || this.capturedViews.size >= 4;
-    if (hasHeadTurn && consensus.trafficState === "green" && consensus.lockedFarIpdMm !== null) {
-      this._setStatus("Scale locked - building 3D face scan...");
-      this._drawFrozenCardAdjust();
-      setTimeout(() => {
-        if (this.phase === "card_adjust") this._confirmCardAndAdvance();
-      }, 450);
-      return;
-    }
     if (consensus.trafficState === "green" && consensus.lockedFarIpdMm !== null) {
       this._setStatus("Scale locked. Click Build 3D Face Scan or open Adjust to fine-tune.");
     } else {
@@ -6942,8 +6933,13 @@ export class WebcamFaceScanner {
       }
       this.cardAutoArmed = false;
 
-      // All 3 shots captured -> run consensus & outlier detection, open unified 3-shot review!
+      // All 3 shots captured -> on a clean green pass with head turn already done, skip Adjust screen completely!
       const consensus = this._computeCardShotsConsensus();
+      const hasHeadTurn = this.completedPosePasses.length > 0 || this.capturedViews.size >= 4;
+      if (hasHeadTurn && consensus.trafficState === "green" && consensus.lockedFarIpdMm !== null) {
+        this._confirmCardAndStartPoses();
+        return;
+      }
       const firstFlagged = consensus.items.find(
         (it) => it && (it.excluded || !it.metrics.ratioOk || !it.metrics.ipdOk),
       );
