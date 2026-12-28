@@ -4269,12 +4269,6 @@ if ($("welcomeModal")) {
     if (e.target === $("welcomeModal")) closeWelcomeModal();
   });
 }
-if ($("btnWelcomeStartWebcam")) {
-  $("btnWelcomeStartWebcam").addEventListener("click", () => {
-    closeWelcomeModal();
-    $("btnOpenWebcamScanner")?.click();
-  });
-}
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if ($("webcamScannerModal")?.classList.contains("show")) {
