@@ -442,10 +442,10 @@ def build_index_optics(out_dir: Path) -> dict:
         return c
 
     cant_deg = 5.0  # +5 deg around +Y cants +X left eye outward (temporal side wraps rearward)
-    cx, cy, cz = 32.0, 0.0, 10.0
+    cx, cy, cz = 32.0, 0.0, 14.0
 
-    # 1. Watertight solid collider cylinder for verify.py (R_rear=24.5 mm -> R_front=26.0 mm, L=16 mm)
-    col_m = mf.Manifold.cylinder(16.0, 24.5, 26.0, 48, center=False)
+    # 1. Watertight solid collider cylinder for verify.py (R_rear=22.5 mm -> R_front=24.8 mm, L=16 mm)
+    col_m = mf.Manifold.cylinder(16.0, 22.5, 24.8, 48, center=False)
     col_m = col_m.rotate([0.0, cant_deg, 0.0]).translate([cx, cy, cz])
     tm_col = _to_tm(col_m)
     if not tm_col.is_watertight:
@@ -455,13 +455,13 @@ def build_index_optics(out_dir: Path) -> dict:
 
     # 2. Visual preview: dark charcoal tapered eye-tube barrel + subtle domed Fresnel glass
     barrel_m = (
-        mf.Manifold.cylinder(15.5, 24.5, 26.0, 48, center=False)
-        - mf.Manifold.cylinder(17.0, 22.0, 22.0, 48, center=False).translate([0.0, 0.0, -0.5])
+        mf.Manifold.cylinder(15.5, 22.5, 24.8, 48, center=False)
+        - mf.Manifold.cylinder(17.0, 20.2, 20.2, 48, center=False).translate([0.0, 0.0, -0.5])
     ).rotate([0.0, cant_deg, 0.0]).translate([cx, cy, cz])
 
-    r_sph = 155.0
-    glass_sph = mf.Manifold.sphere(r_sph, 48).translate([0.0, 0.0, r_sph - 1.3])
-    glass_cyl = mf.Manifold.cylinder(8.0, 22.3, 22.3, 48, center=False).translate([0.0, 0.0, -2.5])
+    r_sph = 145.0
+    glass_sph = mf.Manifold.sphere(r_sph, 48).translate([0.0, 0.0, r_sph - 1.2])
+    glass_cyl = mf.Manifold.cylinder(8.0, 20.5, 20.5, 48, center=False).translate([0.0, 0.0, -2.5])
     glass_m = (glass_sph ^ glass_cyl).rotate([0.0, cant_deg, 0.0]).translate([cx, cy, cz])
 
     tm_bar_L = _to_tm(barrel_m)
