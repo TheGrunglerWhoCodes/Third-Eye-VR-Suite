@@ -6387,8 +6387,24 @@ export class WebcamFaceScanner {
     this._setPhase("card_adjust");
     const consensus = this._computeCardShotsConsensus();
     const isSph = this._isSphereMode();
+    const hasHeadTurn = this.completedPosePasses.length > 0 || this.capturedViews.size >= 4;
+    const isTightCleanLock =
+      hasHeadTurn &&
+      consensus.trafficState === "green" &&
+      consensus.lockedFarIpdMm !== null &&
+      consensus.inlierCount >= 3 &&
+      consensus.spreadMm !== null &&
+      consensus.spreadMm <= 0.45;
+    if (isTightCleanLock) {
+      this._setStatus(`Scale locked cleanly (Δ${consensus.spreadMm.toFixed(1)} mm) - building 3D face scan...`);
+      this._drawFrozenCardAdjust();
+      setTimeout(() => {
+        if (this.phase === "card_adjust") this._confirmCardAndAdvance();
+      }, 550);
+      return;
+    }
     if (consensus.trafficState === "green" && consensus.lockedFarIpdMm !== null) {
-      this._setStatus(`Scale locked at ${consensus.lockedFarIpdMm.toFixed(1)} mm. Click Start Head Turn or open Adjust to fine-tune.`);
+      this._setStatus(`Scale locked at ${consensus.lockedFarIpdMm.toFixed(1)} mm. Click Build 3D Face Scan or open Adjust to fine-tune.`);
     } else {
       this._setStatus(
         isSph
@@ -7209,7 +7225,7 @@ export class WebcamFaceScanner {
       if (consensus.trafficState === "green") {
         this._verifyPrimaryMode = "confirm";
         this._verifyBadShotIdx = -1;
-        confirmBtn.textContent = "Start Head Turn →";
+        confirmBtn.textContent = "Build 3D Face Scan →";
         confirmBtn.classList.add("btn-ready-breathe");
         secondaryBtn?.classList.add("hidden");
       } else if (consensus.trafficState === "yellow" && consensus.badShotIdx >= 0) {
