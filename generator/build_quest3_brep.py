@@ -516,6 +516,305 @@ def build_colliders(preview_stl: Path, out_dir: Path) -> dict:
     return out
 
 
+def _color_mesh(tm: trimesh.Trimesh, rgba: tuple[int, int, int, int]) -> trimesh.Trimesh:
+    """Attach uniform uint8 RGBA vertex colors to a copy of a trimesh."""
+    out = tm.copy()
+    colors = np.tile(np.asarray(rgba, dtype=np.uint8), (len(out.vertices), 1))
+    out.visual = trimesh.visual.ColorVisuals(mesh=out, vertex_colors=colors)
+    return out
+
+
+def _export_colored_ply(parts: list[tuple[trimesh.Trimesh, tuple[int, int, int, int]]], path: Path) -> trimesh.Trimesh:
+    """Merge vertex-colored sub-meshes and export a binary PLY with smooth normals."""
+    colored = [_color_mesh(tm, rgba) for tm, rgba in parts if len(tm.faces) > 0]
+    merged = trimesh.util.concatenate(colored)
+    merged.fix_normals()
+    # Trigger smooth vertex normal computation before export
+    _ = merged.vertex_normals
+    merged.export(str(path), file_type="ply")
+    return merged
+
+
+def _build_rounded_visor_contour(n_pts: int = 160, sx: float = 88.0, sy: float = 47.0, n_exp: float = 3.2) -> np.ndarray:
+    """Build a smooth X-symmetric Quest 3 visor racetrack/superellipse loop with nose arch."""
+    t = np.linspace(0.0, 2.0 * np.pi, n_pts, endpoint=False)
+    cx, cy = np.cos(t), np.sin(t)
+    x = sx * np.sign(cx) * (np.abs(cx) ** (2.0 / n_exp))
+    y = sy * np.sign(cy) * (np.abs(cy) ** (2.0 / n_exp))
+    # Subtle Quest 3 lower nose-arch recess (X in [-22, 22], Y < 0)
+    nose_bell = np.exp(-0.5 * (x / 12.5) ** 2) * (y < 0.0)
+    y = y + 18.0 * nose_bell
+    return np.column_stack([x, y])
+
+
+def _loft_visor_shell(
+    loop_xy: np.ndarray,
+    z_rear_fn,
+    z_front_fn,
+    n_z: int = 18,
+    front_fillet_mm: float = 9.0,
+) -> trimesh.Trimesh:
+    """Build a smooth closed-front, flat-rear lofted visor solid from a 2D XY contour."""
+    n = len(loop_xy)
+    # Build Z stations from rear rim (s=0) to curved front cap (s=1) with smooth rounded front fillet
+    s_vals = np.linspace(0.0, 1.0, n_z)
+    cx, cy = 0.0, 2.0
+    dx = loop_xy[:, 0] - cx
+    dy = loop_xy[:, 1] - cy
+
+    zr = np.asarray(z_rear_fn(loop_xy[:, 0], loop_xy[:, 1]), dtype=np.float64)
+    zf = np.asarray(z_front_fn(loop_xy[:, 0], loop_xy[:, 1]), dtype=np.float64)
+    z_fstart = np.maximum(zr + 4.0, zf - front_fillet_mm)
+
+    rings = []
+    # Side wall from rear rim to front fillet start (10 stations)
+    for u in np.linspace(0.0, 1.0, 8, endpoint=False):
+        z = zr + u * (z_fstart - zr)
+        # Subtle outward draft from rear bezel toward mid-visor
+        scale = 0.96 + 0.04 * np.sin(0.5 * np.pi * u)
+        rings.append(np.column_stack([cx + scale * dx, cy + scale * dy, z]))
+
+    # Smooth quarter-ellipse front bezel fillet (7 stations)
+    for ang in np.linspace(0.0, 0.5 * np.pi, 7, endpoint=False):
+        inset = front_fillet_mm * (1.0 - np.cos(ang))
+        r_len = np.maximum(np.hypot(dx, dy), 1e-6)
+        scale = np.maximum(0.08, (r_len - inset) / r_len)
+        z = z_fstart + (zf - z_fstart) * np.sin(ang)
+        rings.append(np.column_stack([cx + scale * dx, cy + scale * dy, z]))
+
+    # Curved front cap rings converging cleanly to center point
+    for k in (0.62, 0.32):
+        px = cx + k * dx
+        py = cy + k * dy
+        pz = np.asarray(z_front_fn(px, py), dtype=np.float64)
+        rings.append(np.column_stack([px, py, pz]))
+
+    verts = np.vstack(rings)
+    n_rings = len(rings)
+    faces = []
+    for r in range(n_rings - 1):
+        base0 = r * n
+        base1 = (r + 1) * n
+        for i in range(n):
+            j = (i + 1) % n
+            faces.append([base0 + i, base0 + j, base1 + j])
+            faces.append([base0 + i, base1 + j, base1 + i])
+
+    # Cap front center
+    f_center = np.array([[cx, cy, float(z_front_fn(np.array([cx]), np.array([cy]))[0])]])
+    idx_f = len(verts)
+    verts = np.vstack([verts, f_center])
+    last_base = (n_rings - 1) * n
+    for i in range(n):
+        j = (i + 1) % n
+        faces.append([last_base + i, last_base + j, idx_f])
+
+    # Cap rear center (will be hollowed out by boolean cavity)
+    r_center = np.array([[cx, cy, float(np.median(zr))]])
+    idx_r = len(verts)
+    verts = np.vstack([verts, r_center])
+    for i in range(n):
+        j = (i + 1) % n
+        faces.append([0 + j, 0 + i, idx_r])
+
+    tm = trimesh.Trimesh(vertices=verts, faces=np.asarray(faces, dtype=np.int64), process=True)
+    tm.fix_normals()
+    return tm
+
+
+def build_parametric_preview(out_dir: Path) -> dict:
+    """Generate 100% original parametric Meta Quest 3 visor shell + sliding pancake lens previews.
+
+    Zero third-party meshes: built purely from published physical dimensions and our own
+    clip-flange / strap-arm keepout envelope in Studio Canonical coordinates.
+    Exports:
+      - quest3_headset_preview.ply  (multi-tone visor + camera pills + hollow eye cavity + strap arms)
+      - quest3_lens_L_preview.ply   (separate IPD-sliding left pancake barrel + domed lens glass)
+      - quest3_lens_R_preview.ply   (separate IPD-sliding right pancake barrel + domed lens glass)
+    """
+    # 1. Outer curved white/silver-slate visor shell
+    outer_loop = _build_rounded_visor_contour(n_pts=160, sx=87.5, sy=46.5, n_exp=3.2)
+
+    def _z_front(x, y):
+        return 62.6 - 0.0029 * (x ** 2) - 0.0014 * (y ** 2)
+
+    def _z_rear_outer(x, y):
+        # Smoothly tracks the clip-flange rear bezel (Z ~ 10 at brow, 7.5 at nose, 0 at temples)
+        ax = np.abs(x)
+        t_x = np.clip(ax / 82.0, 0.0, 1.0)
+        return 9.8 * (1.0 - 0.92 * (t_x ** 2.1)) - 1.8 * np.exp(-0.5 * (x / 18.0) ** 2) * (y < 0.0)
+
+    tm_outer = _loft_visor_shell(outer_loop, _z_rear_outer, _z_front, front_fillet_mm=9.5)
+    m_outer = mf.Manifold(mf.Mesh(
+        vert_properties=np.asarray(tm_outer.vertices, dtype=np.float32),
+        tri_verts=np.asarray(tm_outer.faces, dtype=np.uint32),
+    ))
+
+    # Hollow out rear eye cavity so clip flange & sliding lenses sit cleanly inside with zero z-fighting
+    inner_loop = _build_rounded_visor_contour(n_pts=140, sx=80.0, sy=40.5, n_exp=3.1)
+
+    def _z_cavity_front(x, y):
+        return np.full_like(x, 22.0, dtype=np.float64)
+
+    def _z_cavity_rear(x, y):
+        return np.full_like(x, -12.0, dtype=np.float64)
+
+    tm_cav = _loft_visor_shell(inner_loop, _z_cavity_rear, _z_cavity_front, front_fillet_mm=2.0)
+    m_cav = mf.Manifold(mf.Mesh(
+        vert_properties=np.asarray(tm_cav.vertices, dtype=np.float32),
+        tri_verts=np.asarray(tm_cav.faces, dtype=np.uint32),
+    ))
+    m_visor_shell = m_outer - m_cav
+    tm_visor = _manifold_to_clean_trimesh(m_visor_shell)
+
+    # 2. Inner dark optical baffle wall + recessed circular lens sockets + proximity sensor pill
+    baffle_loop = _build_rounded_visor_contour(n_pts=120, sx=81.5, sy=41.5, n_exp=3.1)
+    tm_baf = _loft_visor_shell(
+        baffle_loop,
+        lambda x, y: np.full_like(x, 20.5, dtype=np.float64),
+        lambda x, y: np.full_like(x, 25.5, dtype=np.float64),
+        front_fillet_mm=0.5,
+    )
+    m_baf = mf.Manifold(mf.Mesh(
+        vert_properties=np.asarray(tm_baf.vertices, dtype=np.float32),
+        tri_verts=np.asarray(tm_baf.faces, dtype=np.uint32),
+    ))
+    # Subtract two circular lens-well recesses so sliding lenses never z-fight the baffle
+    for sx_eye in (-32.0, 32.0):
+        well = mf.Manifold.cylinder(12.0, 25.0, 25.0, 48, center=False).translate([sx_eye, 0.0, 16.0])
+        m_baf = m_baf - well
+    # Add subtle center nose-bridge baffle ridge and proximity sensor bezel
+    prox_bezel = mf.Manifold.cylinder(2.2, 3.2, 3.2, 24, center=False).scale([0.75, 1.45, 1.0]).translate([0.0, 19.5, 19.2])
+    tm_baffle = _manifold_to_clean_trimesh(m_baf)
+    tm_prox = _manifold_to_clean_trimesh(prox_bezel)
+
+    # 3. Signature Quest 3 triple front camera pills (X = -32, 0, +32 mm)
+    pill_meshes = []
+    for px in (-32.0, 0.0, 32.0):
+        # Vertical stadium/pill (width 11.5 mm, height 29 mm) curved onto front visor face
+        cyl_top = mf.Manifold.cylinder(4.5, 5.75, 5.75, 28, center=False).translate([0.0, 8.75, 0.0])
+        cyl_bot = mf.Manifold.cylinder(4.5, 5.75, 5.75, 28, center=False).translate([0.0, -8.75, 0.0])
+        mid_box = mf.Manifold.cube([11.5, 17.5, 4.5], center=True).translate([0.0, 0.0, 2.25])
+        pill = (cyl_top + cyl_bot + mid_box).as_original()
+        # Cant outer pills to follow curved visor tangent
+        yaw_deg = float(np.rad2deg(np.arctan(2.0 * 0.0029 * px)))
+        z_surf = float(_z_front(np.array([px]), np.array([0.0]))[0])
+        pill = pill.rotate([0.0, yaw_deg, 0.0]).translate([px, -1.0, z_surf - 3.2])
+        pill_meshes.append(_manifold_to_clean_trimesh(pill))
+    tm_pills = trimesh.util.concatenate(pill_meshes)
+
+    # 4. Left & right hinged rigid side strap arms matching verified strap_arm_keepout envelope
+    #    Built as smooth rounded stadium-section sweeps (convex hull between adjacent stations).
+    arm_meshes = []
+    for side in (-1.0, 1.0):
+        n_seg = 10
+        zs = np.linspace(18.0, -82.0, n_seg)
+        arm_parts = []
+        # Rounded hinge pivot barrel at side visor joint
+        hinge = (
+            mf.Manifold.cylinder(11.0, 10.5, 10.5, 32, center=True)
+            .rotate([0.0, 90.0, 0.0])
+            .translate([side * 85.0, 22.0, 18.0])
+        )
+        arm_parts.append(hinge)
+
+        def _arm_station(z_val: float) -> mf.Manifold:
+            x_in = 80.5 + 0.08 * max(0.0, -z_val)
+            thick = 7.6
+            xc = side * (x_in + 0.5 * thick)
+            yc = 22.5 + 0.055 * max(0.0, -z_val)
+            h_half = 11.0 - 0.02 * max(0.0, -z_val)
+            r_cap = 0.5 * thick
+            # Smooth vertical capsule cross-section (top & bottom spheres connected by hull)
+            s_top = mf.Manifold.sphere(r_cap, 16).translate([xc, yc + (h_half - r_cap), z_val])
+            s_bot = mf.Manifold.sphere(r_cap, 16).translate([xc, yc - (h_half - r_cap), z_val])
+            return mf.Manifold.batch_hull([s_top, s_bot])
+
+        stations = [_arm_station(float(z)) for z in zs]
+        for k in range(len(stations) - 1):
+            arm_parts.append(mf.Manifold.batch_hull([stations[k], stations[k + 1]]))
+        u_arm = arm_parts[0]
+        for p in arm_parts[1:]:
+            u_arm = u_arm + p
+        arm_meshes.append(_manifold_to_clean_trimesh(u_arm))
+    tm_arms = trimesh.util.concatenate(arm_meshes)
+
+    # Export multi-tone Quest 3 headset preview PLY
+    # Colors: sleek matte Quest-white/light-slate shell, dark charcoal cavity & arms, obsidian camera pills
+    preview_ply = out_dir / "quest3_headset_preview.ply"
+    merged_hs = _export_colored_ply([
+        (tm_visor, (152, 160, 172, 255)),
+        (tm_baffle, (42, 47, 56, 255)),
+        (tm_prox, (20, 24, 30, 255)),
+        (tm_pills, (18, 22, 28, 255)),
+        (tm_arms, (56, 63, 74, 255)),
+    ], preview_ply)
+
+    # 5. Separate IPD-sliding domed pancake lenses (L and R)
+    # Tapered matte charcoal barrel + smooth spherical-cap icy-blue pancake glass
+    tilt_deg = 8.2
+    cant_deg = -3.5
+    barrel_m = (
+        mf.Manifold.cylinder(11.5, 21.5, 23.0, 48, center=False)
+        - mf.Manifold.cylinder(13.0, 19.2, 19.2, 48, center=False).translate([0.0, 0.0, -0.5])
+    )
+    # Convex spherical lens cap protruding smoothly -1.4 mm toward the eye at center (zero flat z-fighting!)
+    r_sphere = 135.0
+    glass_sph = mf.Manifold.sphere(r_sphere, 48).translate([0.0, 0.0, r_sphere - 1.4])
+    glass_cyl = mf.Manifold.cylinder(8.0, 19.5, 19.5, 48, center=False).translate([0.0, 0.0, -2.5])
+    glass_m = glass_sph ^ glass_cyl
+
+    # Apply exact Quest 3 pancake tilt (+X rot: bottom closer to face, top forward) & temporal cant
+    barrel_L = barrel_m.rotate([+tilt_deg, cant_deg, 0.0]).translate([32.0, 0.0, 9.0])
+    glass_L = glass_m.rotate([+tilt_deg, cant_deg, 0.0]).translate([32.0, 0.0, 9.0])
+    tm_bar_L = _manifold_to_clean_trimesh(barrel_L)
+    tm_gls_L = _manifold_to_clean_trimesh(glass_L)
+
+    # Anchor bottom rim cleanly at Z = 6.55 mm
+    dz_align = 6.55 - min(float(tm_bar_L.bounds[0, 2]), float(tm_gls_L.bounds[0, 2]))
+    tm_bar_L.apply_translation([0.0, 0.0, dz_align])
+    tm_gls_L.apply_translation([0.0, 0.0, dz_align])
+
+    lens_L_ply = out_dir / "quest3_lens_L_preview.ply"
+    _export_colored_ply([
+        (tm_bar_L, (40, 46, 56, 255)),
+        (tm_gls_L, (162, 214, 245, 255)),
+    ], lens_L_ply)
+
+    tm_bar_R = tm_bar_L.copy()
+    tm_bar_R.vertices[:, 0] *= -1.0
+    tm_bar_R.invert()
+    tm_gls_R = tm_gls_L.copy()
+    tm_gls_R.vertices[:, 0] *= -1.0
+    tm_gls_R.invert()
+    lens_R_ply = out_dir / "quest3_lens_R_preview.ply"
+    _export_colored_ply([
+        (tm_bar_R, (40, 46, 56, 255)),
+        (tm_gls_R, (162, 214, 245, 255)),
+    ], lens_R_ply)
+
+    # Update ATTRIBUTION.txt cleanly to document 100% original parametric generation
+    (out_dir / "ATTRIBUTION.txt").write_text(
+        "Meta Quest 3 Parametric Reference Preview & Colliders\n\n"
+        "Status: 100% original parametric geometry generated by generator/build_quest3_brep.py.\n"
+        "No third-party 3D meshes are redistributed.\n\n"
+        "Includes:\n"
+        "- quest3_headset_preview.ply: original visor shell, triple camera pills, hollow eye cavity, and side strap arms.\n"
+        "- quest3_lens_L_preview.ply / quest3_lens_R_preview.ply: separate IPD-sliding domed pancake lenses.\n"
+        "- quest3_clip_flange.stl / .step & quest3_mating_grid.npz: parametric 4-hook clip flange.\n"
+        "- quest3_optic_L.stl, quest3_chassis_collider.stl, quest3_prox_sensor.stl: watertight collision audit meshes.\n",
+        encoding="utf-8",
+    )
+
+    return {
+        "preview_ply": str(preview_ply.name),
+        "preview_tris": int(len(merged_hs.faces)),
+        "preview_kb": round(preview_ply.stat().st_size / 1024.0, 1),
+        "lens_L_ply": str(lens_L_ply.name),
+        "lens_R_ply": str(lens_R_ply.name),
+    }
+
+
 def build_quest3_clip_flange(
     ref_stl: Path,
     params: Quest3FlangeParams,
