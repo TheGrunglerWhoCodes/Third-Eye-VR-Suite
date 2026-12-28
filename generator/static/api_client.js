@@ -66,7 +66,7 @@ export class StudioApiClient {
     // Fall back to 100% client-side GitHub Pages / Browser Pyodide + manifold-3d WASM!
     this.mode = "browser";
     this._emitInit("Starting browser CAD Web Worker...", 3, "loading");
-    this.worker = new Worker(new URL("./pyodide_worker.js?v=6", import.meta.url), { type: "module" });
+    this.worker = new Worker(new URL("./pyodide_worker.js?v=7", import.meta.url), { type: "module" });
     this.worker.onmessage = (ev) => this._onWorkerMessage(ev.data);
     this.worker.onerror = (err) => {
       const msg = err?.message || "Browser Web Worker crashed or failed to start";
