@@ -8,7 +8,7 @@
   <title>Third Eye VR Suite (TEVRS) - Custom 3D-Scanned VR Gaskets, Molds, Mods &amp; More!</title>
   <link rel="icon" type="image/png" href="./static/favicon.png?v=20261224bz" />
   <link rel="apple-touch-icon" href="./static/favicon.png?v=20261224bz" />
-  <link rel="stylesheet" href="./static/styles.css?v=20261226a" />
+  <link rel="stylesheet" href="./static/styles.css?v=20261227g" />
 </head>
 <body>
 <!-- FULL-SCREEN ENGINE BOOT OVERLAY (blocks clicks until CAD runtime is ready) -->
@@ -577,6 +577,183 @@
         </div>
         </div>
       </div>
+
+      <!-- Docked Sidebar Stack: Live Cushion Tuner + Auto-Collapsing Audit Drawer -->
+      <div class="bottom-left-stack">
+        <div class="live-editor-card hidden" id="liveEditorCard">
+          <div class="live-editor-header" id="liveEditorHeader" role="button" tabindex="0" aria-expanded="true" aria-controls="liveEditorBody">
+            <div class="live-editor-title">
+              <span>Live Cushion Tuner</span>
+              <span class="live-status-text" id="liveStatusPill">Synced</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:7px;">
+              <button type="button" class="btn-apply-live hidden" id="btnApplyLive">Rebuild &amp; Re-Check</button>
+              <span style="font-size:11px; color:var(--muted);" id="liveToggleLbl">▼ Hide</span>
+            </div>
+          </div>
+          <div class="live-editor-body" id="liveEditorBody">
+            <div id="liveHairWarning" class="hidden" style="background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.55); border-left:3px solid #f59e0b; padding:7px 9px; margin-bottom:8px; font-size:11px; line-height:1.45; color:#fde68a;">
+              <strong style="color:#fbbf24;">⚠ Heavy Hair Detected (<span id="liveHairPct">0%</span>):</strong>
+              Lots of hair is overlapping the forehead/temple rim. Hairline Guard is smoothing it, but for the best fit, consider submitting another scan with your hair pulled back if possible.
+            </div>
+
+            <!-- Streamlined Primary Surface: Material Feel + Snugness + Clean Checkboxes + Bottom-Right Gear -->
+            <div class="preset-pills">
+              <button type="button" class="preset-pill" data-mat-preset="firm_tpu" data-tip="Zero squeeze with crisp edges - best for firmer 95A TPU where the cushion shouldn't press deeply into skin.">Firm</button>
+              <button type="button" class="preset-pill" data-mat-preset="soft_tpu" data-tip="Light +0.25 mm preload and softer roll - ideal for foaming TPU (LW-TPU) or compliant 85A TPU.">Soft</button>
+              <button type="button" class="preset-pill" data-mat-preset="silicone" data-tip="Extra +0.50 mm squish preload and wider flare so ultra-soft cast silicone seals evenly without light leaks.">Silicone</button>
+            </div>
+            <div class="field" style="margin-top:6px;" data-tip="Shifts overall and temple snugness looser or snugger around your active material feel.">
+              <label>Snugness <span class="val" id="valQuickSnug">Normal</span></label>
+              <input type="range" id="quickSnugSlider" min="-1.0" max="1.5" step="0.25" value="0.0" />
+              <div class="tuner-slider-ends"><span>Looser</span><span>Snugger</span></div>
+            </div>
+
+            <div class="tuner-checks-footer">
+              <div class="tuner-checks-row">
+                <div id="wrapNoseFlapsRow">
+                  <label id="wrapNoseFlaps" data-tip="Builds custom-contoured, flexible TPU light-blocker flaps into the lower cheek tips around your nose (1-Piece TPU only)." class="tuner-check-lbl">
+                    <input type="checkbox" id="optNoseFlaps" style="accent-color:var(--accent);" />
+                    <span>Integrated Light Blocker</span>
+                  </label>
+                </div>
+                <div id="wrapOpenNoseRow" class="hidden" style="display:flex; align-items:center; gap:8px;">
+                  <span style="font-size:11px; color:#cbd8e6;">Nose Cutout</span>
+                  <div class="nose-seg" id="segOpenNoseCutout">
+                    <button type="button" class="nose-seg-btn" data-open-nose-val="open">Open Nose</button>
+                    <button type="button" class="nose-seg-btn active" data-open-nose-val="closed">Closed Arch</button>
+                  </div>
+                </div>
+                <div id="wrapAmvrRow">
+                  <label data-tip="Carves extra inner-rim clearance and audits your face &amp; gasket against prescription lens inserts." class="tuner-check-lbl">
+                    <input type="checkbox" id="optAmvrClearance" style="accent-color:var(--accent);" />
+                    <span>Prescription Insert Clearance</span>
+                  </label>
+                </div>
+              </div>
+              <button type="button" class="btn btn-sm tuner-gear-btn" id="btnTunerAdvancedGear" title="Advanced Shape Sliders &amp; Face Position" aria-label="Advanced Shape Sliders and Face Position" aria-expanded="false">⚙</button>
+            </div>
+
+            <!-- Expandable Advanced Drawer (Shape Sliders + Face Position) -->
+            <div class="tuner-advanced-panel hidden" id="tunerAdvancedPanel">
+              <div class="live-tabs">
+                <button type="button" class="live-tab-btn active" data-live-tab="cushion">Shape Sliders</button>
+                <button type="button" class="live-tab-btn" data-live-tab="position">Face Position</button>
+              </div>
+
+              <!-- TAB A: RAW SHAPE SLIDERS -->
+              <div class="live-tab-pane" id="livePaneCushion">
+                <div class="row-2">
+                  <div class="field" data-tip="Blends out 3D-scan ripples and small bumps along the face contact surface.">
+                    <label>Surface Smoothing <span class="val" id="valSmoothness">60%</span></label>
+                    <input type="range" id="surfaceSmoothness" min="0" max="100" step="5" value="60" />
+                  </div>
+                  <div class="field" data-tip="Averages the left and right halves of your face scan together.">
+                    <label>Symmetry Blend <span class="val" id="valSymmetry">0%</span></label>
+                    <input type="range" id="symmetryBlend" min="0" max="100" step="5" value="0" />
+                  </div>
+                </div>
+                <div class="row-2">
+                  <div class="field" data-tip="Pushes the entire face contact surface slightly deeper into soft tissue for a tighter seal.">
+                    <label>Overall Snugness <span class="val" id="valSqueeze">0.00 mm</span></label>
+                    <input type="range" id="squeezeMm" min="-1.0" max="2.5" step="0.25" value="0.0" />
+                  </div>
+                  <div class="field" data-tip="Adds extra inward preload specifically along the left &amp; right temples.">
+                    <label>Temple Snugness <span class="val" id="valTempleSq">0.00 mm</span></label>
+                    <input type="range" id="templeSqueeze" min="0.0" max="3.0" step="0.25" value="0.0" />
+                  </div>
+                </div>
+                <div class="row-3">
+                  <div class="field" data-tip="Widens the cushion inward toward the lenses for extra contact area.">
+                    <label>In Flare <span class="val" id="valFlareIn">0.00 mm</span></label>
+                    <input type="range" id="flareIn" min="0.0" max="2.5" step="0.25" value="0.0" />
+                  </div>
+                  <div class="field" data-tip="Widens the cushion outward around the outer perimeter.">
+                    <label>Out Flare <span class="val" id="valFlareOut">1.50 mm</span></label>
+                    <input type="range" id="flareOut" min="0.0" max="4.0" step="0.25" value="1.5" />
+                  </div>
+                  <div class="field" data-tip="Controls how softly the inner and outer cushion edges roll away from your skin.">
+                    <label>Edge Roll <span class="val" id="valEdgeRound">3.00 mm</span></label>
+                    <input type="range" id="edgeRound" min="1.5" max="4.0" step="0.25" value="3.0" />
+                  </div>
+                </div>
+                <div class="field hidden" id="wrapCushionDepth" data-tip="Target thickness of the soft cast silicone cushion relative to the rigid carrier frame behind it.">
+                  <label>Cushion Depth (2-Piece) <span class="val" id="valCushTarget">8.5 mm</span></label>
+                  <input type="range" id="cushionTarget" min="5.0" max="14.0" step="0.5" value="8.5" />
+                </div>
+                <div class="tuner-adv-foot-row">
+                  <label data-tip="Suppresses bangs, temple hair, and eyebrow spikes around the upper brow &amp; temples." class="tuner-check-lbl">
+                    <input type="checkbox" id="optHairlineGuard" checked style="accent-color:var(--accent);" />
+                    <span>Hairline / Temple Hair Guard</span>
+                  </label>
+                  <div class="tuner-adv-foot-actions">
+                    <button type="button" class="btn btn-sm" id="btnResetShape" title="Reset shape sliders to defaults">↺ Reset</button>
+                    <button type="button" class="btn btn-sm btn-break-it" id="btnLetMeBreakIt" aria-pressed="false" title="Unlock wide experimental ranges on all cushion and face position sliders">Let me break it</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- TAB B: FACE POSITION -->
+              <div class="live-tab-pane hidden" id="livePanePosition">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px;" data-tip="Jointly solves the thinnest Eye Relief + gentle Pitch, vertical Y, and L/R centering against the active headset's real lenses &amp; eye-tracking pods.">
+                  <span style="font-size:11px; color:#8fd9cc; font-weight:600; white-space:nowrap;">Auto-Fit Eye Relief</span>
+                  <div class="nose-seg" id="segAutoSnug">
+                    <button type="button" class="nose-seg-btn" data-snug-val="off">Off</button>
+                    <button type="button" class="nose-seg-btn" data-snug-val="standard">Std</button>
+                    <button type="button" class="nose-seg-btn active" data-snug-val="thin">Thin</button>
+                    <button type="button" class="nose-seg-btn" data-snug-val="ultra">Ultra</button>
+                  </div>
+                </div>
+                <div class="field" data-tip="Distance from your eyes to the headset lenses.">
+                  <label>Eye Relief (Pupil → Lenses) <span class="val" id="valEyeRelief">12.5 mm</span></label>
+                  <input type="range" id="eyeRelief" min="6" max="25" step="0.5" value="12.5" />
+                </div>
+                <div class="field" data-tip="Fine-tunes face tilt around your auto-leveled optical sweet spot.">
+                  <label>Face Pitch Offset (0° = Sweet Spot) <span class="val" id="valFacePitch">0.0°</span></label>
+                  <input type="range" id="facePitch" min="-12" max="12" step="0.5" value="0" />
+                </div>
+                <div class="row-3">
+                  <div class="field" data-tip="Slides your face scan left (+) or right (−).">
+                    <label>Shift X <span class="val" id="valShiftX">0.0 mm</span></label>
+                    <input type="range" id="shiftX" min="-10" max="10" step="0.5" value="0" />
+                  </div>
+                  <div class="field" data-tip="Slides your face scan up (+) or down (−).">
+                    <label>Shift Y <span class="val" id="valShiftY">0.0 mm</span></label>
+                    <input type="range" id="shiftY" min="-10" max="10" step="0.5" value="0" />
+                  </div>
+                  <div class="field" data-tip="Fine front/back offset on top of Eye Relief.">
+                    <label>Shift Z <span class="val" id="valShiftZ">0.0 mm</span></label>
+                    <input type="range" id="shiftZ" min="-8" max="8" step="0.5" value="0" />
+                  </div>
+                </div>
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:4px;">
+                  <div class="pill-metric" style="flex:0 0 auto; min-width:128px;"><span>IPD</span><b id="liveStatIpd">-</b></div>
+                  <span id="liveStatNose" class="hidden"></span>
+                  <button type="button" class="btn btn-sm" id="btnResetPose">↺ Reset Face Position</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="audit-drawer hidden" id="auditDrawer">
+          <div class="audit-header" id="auditHeader" role="button" tabindex="0" aria-expanded="false" aria-controls="auditBody">
+            <div class="status-badge" id="auditBadge">
+              <span class="dot pass"></span>
+              <span>Ready • Configure &amp; Generate to Run 3D Audit</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <button type="button" class="btn-autofix-all hidden" id="btnAutoFixAll">⚡ Auto-Fix All</button>
+              <span style="font-size:11px; color:var(--muted);" id="auditToggleLbl">▲ Details</span>
+            </div>
+          </div>
+          <div class="audit-body collapsed" id="auditBody">
+            <div class="audit-stale-note hidden" id="auditStaleNote">From last build - click Rebuild &amp; Re-Check to update.</div>
+            <div id="conflictsList"></div>
+            <div id="checksList"></div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- SIDEBAR FOOTER CTA -->
@@ -711,183 +888,6 @@
           </span>
         </div>
         <div class="egg-hunter-list" id="eggHunterList"></div>
-      </div>
-    </div>
-
-    <!-- Bottom-Left Floating Stack: Live Cushion Tuner + Auto-Collapsing Audit Drawer -->
-    <div class="bottom-left-stack">
-      <div class="live-editor-card hidden" id="liveEditorCard">
-        <div class="live-editor-header" id="liveEditorHeader" role="button" tabindex="0" aria-expanded="true" aria-controls="liveEditorBody">
-          <div class="live-editor-title">
-            <span>Live Cushion Tuner</span>
-            <span class="live-status-text" id="liveStatusPill">Synced</span>
-          </div>
-          <div style="display:flex; align-items:center; gap:7px;">
-            <button type="button" class="btn-apply-live hidden" id="btnApplyLive">Rebuild &amp; Re-Check</button>
-            <span style="font-size:11px; color:var(--muted);" id="liveToggleLbl">▼ Hide</span>
-          </div>
-        </div>
-        <div class="live-editor-body" id="liveEditorBody">
-          <div id="liveHairWarning" class="hidden" style="background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.55); border-left:3px solid #f59e0b; padding:7px 9px; margin-bottom:8px; font-size:11px; line-height:1.45; color:#fde68a;">
-            <strong style="color:#fbbf24;">⚠ Heavy Hair Detected (<span id="liveHairPct">0%</span>):</strong>
-            Lots of hair is overlapping the forehead/temple rim. Hairline Guard is smoothing it, but for the best fit, consider submitting another scan with your hair pulled back if possible.
-          </div>
-
-          <!-- Streamlined Primary Surface: Material Feel + Snugness + Clean Checkboxes + Bottom-Right Gear -->
-          <div class="preset-pills">
-            <button type="button" class="preset-pill" data-mat-preset="firm_tpu" data-tip="Zero squeeze with crisp edges - best for firmer 95A TPU where the cushion shouldn't press deeply into skin.">Firm</button>
-            <button type="button" class="preset-pill" data-mat-preset="soft_tpu" data-tip="Light +0.25 mm preload and softer roll - ideal for foaming TPU (LW-TPU) or compliant 85A TPU.">Soft</button>
-            <button type="button" class="preset-pill" data-mat-preset="silicone" data-tip="Extra +0.50 mm squish preload and wider flare so ultra-soft cast silicone seals evenly without light leaks.">Silicone</button>
-          </div>
-          <div class="field" style="margin-top:6px;" data-tip="Shifts overall and temple snugness looser or snugger around your active material feel.">
-            <label>Snugness <span class="val" id="valQuickSnug">Normal</span></label>
-            <input type="range" id="quickSnugSlider" min="-1.0" max="1.5" step="0.25" value="0.0" />
-            <div class="tuner-slider-ends"><span>Looser</span><span>Snugger</span></div>
-          </div>
-
-          <div class="tuner-checks-footer">
-            <div class="tuner-checks-row">
-              <div id="wrapNoseFlapsRow">
-                <label id="wrapNoseFlaps" data-tip="Builds custom-contoured, flexible TPU light-blocker flaps into the lower cheek tips around your nose (1-Piece TPU only)." class="tuner-check-lbl">
-                  <input type="checkbox" id="optNoseFlaps" style="accent-color:var(--accent);" />
-                  <span>Integrated Light Blocker</span>
-                </label>
-              </div>
-              <div id="wrapOpenNoseRow" class="hidden" style="display:flex; align-items:center; gap:8px;">
-                <span style="font-size:11px; color:#cbd8e6;">Nose Cutout</span>
-                <div class="nose-seg" id="segOpenNoseCutout">
-                  <button type="button" class="nose-seg-btn" data-open-nose-val="open">Open Nose</button>
-                  <button type="button" class="nose-seg-btn active" data-open-nose-val="closed">Closed Arch</button>
-                </div>
-              </div>
-              <div id="wrapAmvrRow">
-                <label data-tip="Carves extra inner-rim clearance and audits your face &amp; gasket against prescription lens inserts." class="tuner-check-lbl">
-                  <input type="checkbox" id="optAmvrClearance" style="accent-color:var(--accent);" />
-                  <span>Prescription Insert Clearance</span>
-                </label>
-              </div>
-            </div>
-            <button type="button" class="btn btn-sm tuner-gear-btn" id="btnTunerAdvancedGear" title="Advanced Shape Sliders &amp; Face Position" aria-label="Advanced Shape Sliders and Face Position" aria-expanded="false">⚙</button>
-          </div>
-
-          <!-- Expandable Advanced Drawer (Shape Sliders + Face Position) -->
-          <div class="tuner-advanced-panel hidden" id="tunerAdvancedPanel">
-            <div class="live-tabs">
-              <button type="button" class="live-tab-btn active" data-live-tab="cushion">Shape Sliders</button>
-              <button type="button" class="live-tab-btn" data-live-tab="position">Face Position</button>
-            </div>
-
-            <!-- TAB A: RAW SHAPE SLIDERS -->
-            <div class="live-tab-pane" id="livePaneCushion">
-              <div class="row-2">
-                <div class="field" data-tip="Blends out 3D-scan ripples and small bumps along the face contact surface.">
-                  <label>Surface Smoothing <span class="val" id="valSmoothness">60%</span></label>
-                  <input type="range" id="surfaceSmoothness" min="0" max="100" step="5" value="60" />
-                </div>
-                <div class="field" data-tip="Averages the left and right halves of your face scan together.">
-                  <label>Symmetry Blend <span class="val" id="valSymmetry">0%</span></label>
-                  <input type="range" id="symmetryBlend" min="0" max="100" step="5" value="0" />
-                </div>
-              </div>
-              <div class="row-2">
-                <div class="field" data-tip="Pushes the entire face contact surface slightly deeper into soft tissue for a tighter seal.">
-                  <label>Overall Snugness <span class="val" id="valSqueeze">0.00 mm</span></label>
-                  <input type="range" id="squeezeMm" min="-1.0" max="2.5" step="0.25" value="0.0" />
-                </div>
-                <div class="field" data-tip="Adds extra inward preload specifically along the left &amp; right temples.">
-                  <label>Temple Snugness <span class="val" id="valTempleSq">0.00 mm</span></label>
-                  <input type="range" id="templeSqueeze" min="0.0" max="3.0" step="0.25" value="0.0" />
-                </div>
-              </div>
-              <div class="row-3">
-                <div class="field" data-tip="Widens the cushion inward toward the lenses for extra contact area.">
-                  <label>In Flare <span class="val" id="valFlareIn">0.00 mm</span></label>
-                  <input type="range" id="flareIn" min="0.0" max="2.5" step="0.25" value="0.0" />
-                </div>
-                <div class="field" data-tip="Widens the cushion outward around the outer perimeter.">
-                  <label>Out Flare <span class="val" id="valFlareOut">1.50 mm</span></label>
-                  <input type="range" id="flareOut" min="0.0" max="4.0" step="0.25" value="1.5" />
-                </div>
-                <div class="field" data-tip="Controls how softly the inner and outer cushion edges roll away from your skin.">
-                  <label>Edge Roll <span class="val" id="valEdgeRound">3.00 mm</span></label>
-                  <input type="range" id="edgeRound" min="1.5" max="4.0" step="0.25" value="3.0" />
-                </div>
-              </div>
-              <div class="field hidden" id="wrapCushionDepth" data-tip="Target thickness of the soft cast silicone cushion relative to the rigid carrier frame behind it.">
-                <label>Cushion Depth (2-Piece) <span class="val" id="valCushTarget">8.5 mm</span></label>
-                <input type="range" id="cushionTarget" min="5.0" max="14.0" step="0.5" value="8.5" />
-              </div>
-              <div class="tuner-adv-foot-row">
-                <label data-tip="Suppresses bangs, temple hair, and eyebrow spikes around the upper brow &amp; temples." class="tuner-check-lbl">
-                  <input type="checkbox" id="optHairlineGuard" checked style="accent-color:var(--accent);" />
-                  <span>Hairline / Temple Hair Guard</span>
-                </label>
-                <div class="tuner-adv-foot-actions">
-                  <button type="button" class="btn btn-sm" id="btnResetShape" title="Reset shape sliders to defaults">↺ Reset</button>
-                  <button type="button" class="btn btn-sm btn-break-it" id="btnLetMeBreakIt" aria-pressed="false" title="Unlock wide experimental ranges on all cushion and face position sliders">Let me break it</button>
-                </div>
-              </div>
-            </div>
-
-            <!-- TAB B: FACE POSITION -->
-            <div class="live-tab-pane hidden" id="livePanePosition">
-              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px;" data-tip="Jointly solves the thinnest Eye Relief + gentle Pitch, vertical Y, and L/R centering against the active headset's real lenses &amp; eye-tracking pods.">
-                <span style="font-size:11px; color:#8fd9cc; font-weight:600; white-space:nowrap;">Auto-Fit Eye Relief</span>
-                <div class="nose-seg" id="segAutoSnug">
-                  <button type="button" class="nose-seg-btn" data-snug-val="off">Off</button>
-                  <button type="button" class="nose-seg-btn" data-snug-val="standard">Std</button>
-                  <button type="button" class="nose-seg-btn active" data-snug-val="thin">Thin</button>
-                  <button type="button" class="nose-seg-btn" data-snug-val="ultra">Ultra</button>
-                </div>
-              </div>
-              <div class="field" data-tip="Distance from your eyes to the headset lenses.">
-                <label>Eye Relief (Pupil → Lenses) <span class="val" id="valEyeRelief">12.5 mm</span></label>
-                <input type="range" id="eyeRelief" min="6" max="25" step="0.5" value="12.5" />
-              </div>
-              <div class="field" data-tip="Fine-tunes face tilt around your auto-leveled optical sweet spot.">
-                <label>Face Pitch Offset (0° = Sweet Spot) <span class="val" id="valFacePitch">0.0°</span></label>
-                <input type="range" id="facePitch" min="-12" max="12" step="0.5" value="0" />
-              </div>
-              <div class="row-3">
-                <div class="field" data-tip="Slides your face scan left (+) or right (−).">
-                  <label>Shift X <span class="val" id="valShiftX">0.0 mm</span></label>
-                  <input type="range" id="shiftX" min="-10" max="10" step="0.5" value="0" />
-                </div>
-                <div class="field" data-tip="Slides your face scan up (+) or down (−).">
-                  <label>Shift Y <span class="val" id="valShiftY">0.0 mm</span></label>
-                  <input type="range" id="shiftY" min="-10" max="10" step="0.5" value="0" />
-                </div>
-                <div class="field" data-tip="Fine front/back offset on top of Eye Relief.">
-                  <label>Shift Z <span class="val" id="valShiftZ">0.0 mm</span></label>
-                  <input type="range" id="shiftZ" min="-8" max="8" step="0.5" value="0" />
-                </div>
-              </div>
-              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:4px;">
-                <div class="pill-metric" style="flex:0 0 auto; min-width:128px;"><span>IPD</span><b id="liveStatIpd">-</b></div>
-                <span id="liveStatNose" class="hidden"></span>
-                <button type="button" class="btn btn-sm" id="btnResetPose">↺ Reset Face Position</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="audit-drawer hidden" id="auditDrawer">
-        <div class="audit-header" id="auditHeader" role="button" tabindex="0" aria-expanded="false" aria-controls="auditBody">
-          <div class="status-badge" id="auditBadge">
-            <span class="dot pass"></span>
-            <span>Ready • Configure &amp; Generate to Run 3D Audit</span>
-          </div>
-          <div style="display:flex; align-items:center; gap:8px;">
-            <button type="button" class="btn-autofix-all hidden" id="btnAutoFixAll">⚡ Auto-Fix All</button>
-            <span style="font-size:11px; color:var(--muted);" id="auditToggleLbl">▲ Details</span>
-          </div>
-        </div>
-        <div class="audit-body collapsed" id="auditBody">
-          <div class="audit-stale-note hidden" id="auditStaleNote">From last build - click Rebuild &amp; Re-Check to update.</div>
-          <div id="conflictsList"></div>
-          <div id="checksList"></div>
-        </div>
       </div>
     </div>
   </main>
@@ -1472,6 +1472,6 @@
 </div>
 
 <div class="ui-tooltip" id="uiTooltip" role="tooltip"></div>
-<script type="module" src="./static/app.js?v=20261227f"></script>
+<script type="module" src="./static/app.js?v=20261227g"></script>
 </body>
 </html>

@@ -152,7 +152,7 @@ def _make_bsb_scene_layers(
             "alpha": 1.0,
             "visible": True,
             "polygon_offset": True,
-            "linked_ids": ["ref_visor", "ref_lens_L", "ref_lens_R"],
+            "linked_ids": ["ref_visor"],
             "role": "headset",
         },
         {
@@ -168,11 +168,13 @@ def _make_bsb_scene_layers(
         {
             "id": "ref_lens_L",
             "asset": f"bsb/{optic_prefix}_optic_L_preview.ply?v=1",
-            "label": None,
+            "label": "Lenses",
+            "swatch": "#38bdf8",
             "color": [0.22, 0.74, 0.97],
             "alpha": 1.0,
             "visible": True,
             "ipd_slide": "L",
+            "linked_ids": ["ref_lens_R"],
             "role": "lens",
         },
         {
@@ -321,7 +323,7 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
                 "alpha": 1.0,
                 "visible": True,
                 "polygon_offset": True,
-                "linked_ids": ["ref_lens_L", "ref_lens_R", "ref_ets_L", "ref_ets_R"],
+                "linked_ids": ["ref_ets_L", "ref_ets_R"],
                 "role": "headset",
             },
             {
@@ -346,11 +348,13 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
             {
                 "id": "ref_lens_L",
                 "asset": "valve/core/ETS__05_preview.ply?v=2",
-                "label": None,
+                "label": "Lenses",
+                "swatch": "#e2e8f0",
                 "color": [1.0, 1.0, 1.0],
                 "alpha": 1.0,
                 "visible": True,
                 "ipd_slide": "L",
+                "linked_ids": ["ref_lens_R"],
                 "role": "lens",
             },
             {

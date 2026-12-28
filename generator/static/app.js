@@ -1,6 +1,6 @@
 import { CADViewer3D } from "./viewer3d.js?v=20261224bo";
-import { StudioApiClient } from "./api_client.js?v=20261227f";
-import { WebcamFaceScanner } from "./webcam_scanner.js?v=20261227f";
+import { StudioApiClient } from "./api_client.js?v=20261227g";
+import { WebcamFaceScanner } from "./webcam_scanner.js?v=20261227g";
 
 const $ = (id) => document.getElementById(id);
 const api = new StudioApiClient();
@@ -71,10 +71,10 @@ const HEADSET_UI = {
       wide_forehead_carrier: false,
     },
     sceneLayers: [
-      { id: "ref_headset", asset: "valve/steam_frame_headset_preview.ply?v=3", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_lens_L", "ref_lens_R", "ref_ets_L", "ref_ets_R"], role: "headset" },
+      { id: "ref_headset", asset: "valve/steam_frame_headset_preview.ply?v=3", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_ets_L", "ref_ets_R"], role: "headset" },
       { id: "ref_nose_gasket", asset: "valve/head_strap/NG__02.stl", label: "Light Blocker", color: [0.145, 0.165, 0.212], swatch: "#a78bfa", alpha: 1.0, visible: true, role: "nose_blocker" },
       { id: "ref_nose_gasket_ext", asset: "valve/head_strap/NG__01.stl", label: null, color: [0.145, 0.165, 0.212], alpha: 1.0, visible: false, role: "nose_blocker_ext" },
-      { id: "ref_lens_L", asset: "valve/core/ETS__05_preview.ply?v=2", label: null, color: [1.0, 1.0, 1.0], alpha: 1.0, visible: true, ipd_slide: "L", role: "lens" },
+      { id: "ref_lens_L", asset: "valve/core/ETS__05_preview.ply?v=2", label: "Lenses", swatch: "#e2e8f0", color: [1.0, 1.0, 1.0], alpha: 1.0, visible: true, ipd_slide: "L", linked_ids: ["ref_lens_R"], role: "lens" },
       { id: "ref_lens_R", asset: "valve/core/ETS__06_preview.ply?v=2", label: null, color: [1.0, 1.0, 1.0], alpha: 1.0, visible: true, ipd_slide: "R", role: "lens" },
       { id: "ref_ets_L", asset: "valve/core/ETS__01_preview.ply?v=1", label: null, color: [0.22, 0.25, 0.32], alpha: 1.0, visible: true, ipd_slide: "L", role: "lens_housing" },
       { id: "ref_ets_R", asset: "valve/core/ETS__03_preview.ply?v=1", label: null, color: [0.22, 0.25, 0.32], alpha: 1.0, visible: true, ipd_slide: "R", role: "lens_housing" },
@@ -143,9 +143,9 @@ const HEADSET_UI = {
     defaultOpenNoseCutout: false,
     capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: true, wide_forehead_carrier: true },
     sceneLayers: [
-      { id: "ref_headset", asset: "bsb/bsb_headset_preview.ply?v=1", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_visor", "ref_lens_L", "ref_lens_R"], role: "headset" },
+      { id: "ref_headset", asset: "bsb/bsb_headset_preview.ply?v=1", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_visor"], role: "headset" },
       { id: "ref_visor", asset: "bsb/bsb_visor_preview.ply?v=1", label: null, color: [0.07, 0.08, 0.10], alpha: 1.0, visible: true, outer_shell: true, role: "visor" },
-      { id: "ref_lens_L", asset: "bsb/bsb1_optic_L_preview.ply?v=1", label: null, color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "L", role: "lens" },
+      { id: "ref_lens_L", asset: "bsb/bsb1_optic_L_preview.ply?v=1", label: "Lenses", swatch: "#38bdf8", color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "L", linked_ids: ["ref_lens_R"], role: "lens" },
       { id: "ref_lens_R", asset: "bsb/bsb1_optic_R_preview.ply?v=1", label: null, color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "R", role: "lens" },
     ],
     magnetOptions: [
@@ -180,9 +180,9 @@ const HEADSET_UI = {
     defaultOpenNoseCutout: false,
     capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
     sceneLayers: [
-      { id: "ref_headset", asset: "bsb/bsb_headset_preview.ply?v=1", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_visor", "ref_lens_L", "ref_lens_R"], role: "headset" },
+      { id: "ref_headset", asset: "bsb/bsb_headset_preview.ply?v=1", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_visor"], role: "headset" },
       { id: "ref_visor", asset: "bsb/bsb_visor_preview.ply?v=1", label: null, color: [0.38, 0.40, 0.44], alpha: 0.76, visible: true, outer_shell: true, role: "visor" },
-      { id: "ref_lens_L", asset: "bsb/bsb2_optic_L_preview.ply?v=1", label: null, color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "L", role: "lens" },
+      { id: "ref_lens_L", asset: "bsb/bsb2_optic_L_preview.ply?v=1", label: "Lenses", swatch: "#38bdf8", color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "L", linked_ids: ["ref_lens_R"], role: "lens" },
       { id: "ref_lens_R", asset: "bsb/bsb2_optic_R_preview.ply?v=1", label: null, color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "R", role: "lens" },
     ],
     magnetOptions: [
@@ -217,9 +217,9 @@ const HEADSET_UI = {
     defaultOpenNoseCutout: false,
     capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
     sceneLayers: [
-      { id: "ref_headset", asset: "bsb/bsb_headset_preview.ply?v=1", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_visor", "ref_lens_L", "ref_lens_R"], role: "headset" },
+      { id: "ref_headset", asset: "bsb/bsb_headset_preview.ply?v=1", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_visor"], role: "headset" },
       { id: "ref_visor", asset: "bsb/bsb_visor_preview.ply?v=1", label: null, color: [0.66, 0.16, 0.48], alpha: 0.78, visible: true, outer_shell: true, role: "visor" },
-      { id: "ref_lens_L", asset: "bsb/bsb2_optic_L_preview.ply?v=1", label: null, color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "L", role: "lens" },
+      { id: "ref_lens_L", asset: "bsb/bsb2_optic_L_preview.ply?v=1", label: "Lenses", swatch: "#38bdf8", color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "L", linked_ids: ["ref_lens_R"], role: "lens" },
       { id: "ref_lens_R", asset: "bsb/bsb2_optic_R_preview.ply?v=1", label: null, color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "R", role: "lens" },
       { id: "ref_et_L", asset: "bsb/bsb2e_et_L_preview.ply?v=1", label: "Eye-Trackers", color: [0.94, 0.27, 0.27], swatch: "#ef4444", alpha: 1.0, visible: true, ipd_slide: "L", linked_ids: ["ref_et_R"], role: "eye_tracker" },
       { id: "ref_et_R", asset: "bsb/bsb2e_et_R_preview.ply?v=1", label: null, color: [0.94, 0.27, 0.27], alpha: 1.0, visible: true, ipd_slide: "R", role: "eye_tracker" },
@@ -783,9 +783,12 @@ function renderLayerPanel() {
     return;
   }
   const hasCushionGenerated = Boolean(state.activeJobId) || state.layerMeta.some((m) => String(m.id || "").startsWith("gen_"));
+  const hasScanOrCushion = hasCushionGenerated || Boolean(state.scanJobId) || state.layerMeta.some((m) => m.id === "face");
   for (const lm of state.layerMeta) {
     // Keep Light Blocker folded into default headset view until a cushion has been generated
     if (lm.id === "ref_nose_gasket" && !hasCushionGenerated) continue;
+    // Keep Lenses uncluttered until a face scan or cushion exists, then allow independent toggling
+    if (lm.id === "ref_lens_L" && !hasScanOrCushion) continue;
     const row = document.createElement("div");
     row.className = "layer-item";
     const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(lm.colorHex || "") ? lm.colorHex : "#94a3b8";
@@ -812,6 +815,13 @@ function renderLayerPanel() {
         }
       }
       setLayerGroupVisible(lm, lm.visible);
+      if (lm.id === "ref_headset" && !hasScanOrCushion) {
+        const lensMeta = state.layerMeta.find((x) => x.id === "ref_lens_L");
+        if (lensMeta) {
+          lensMeta.visible = lm.visible;
+          setLayerGroupVisible(lensMeta, lm.visible);
+        }
+      }
       if (lm.id === "ref_headset" || lm.id === "ref_nose_gasket") syncNoseBlockerVisibility();
       if (lm.id === "gen_extra_spacer") syncExtraSpacerPreviewShift();
     });
@@ -1321,19 +1331,29 @@ function openStepCard(targetCard) {
   // When opening Step 2 (Landmarks & IPD Check) before a generated mesh exists, hide headset shell so face + dots are unobstructed
   if (targetCard && targetCard.id === "secLandmarks" && state.scanJobId && !state.activeJobId) {
     const hsMeta = state.layerMeta.find((x) => x.id === "ref_headset");
+    const lensMeta = state.layerMeta.find((x) => x.id === "ref_lens_L");
+    let changed = false;
     if (hsMeta && hsMeta.visible) {
       hsMeta.visible = false;
       setLayerGroupVisible(hsMeta, false);
       syncHeadsetVisorLayer(false);
       syncNoseBlockerVisibility(true);
-      renderLayerPanel();
+      changed = true;
     }
+    if (lensMeta && lensMeta.visible) {
+      lensMeta.visible = false;
+      setLayerGroupVisible(lensMeta, false);
+      changed = true;
+    }
+    if (changed) renderLayerPanel();
     viewer.setCameraPreset("face");
   }
   // When opening Print Options & Hardware, pop the Steam Frame headset & Light Blocker back into view
   if (targetCard && (targetCard.id === "secAddons" || targetCard.id === "secHardware" || targetCard.id === "secGenerate")) {
     if (state.activePick) setPickMode(null);
     const hsMeta = state.layerMeta.find((x) => x.id === "ref_headset");
+    const lensMeta = state.layerMeta.find((x) => x.id === "ref_lens_L");
+    let changed = false;
     if (hsMeta && !hsMeta.visible) {
       hsMeta.visible = true;
       setLayerGroupVisible(hsMeta, true);
@@ -1341,8 +1361,14 @@ function openStepCard(targetCard) {
         viewer.setLayerAlpha("ref_headset", 1.0);
       }
       syncHeadsetVisorLayer(true, 1.0);
-      renderLayerPanel();
+      changed = true;
     }
+    if (lensMeta && !lensMeta.visible) {
+      lensMeta.visible = true;
+      setLayerGroupVisible(lensMeta, true);
+      changed = true;
+    }
+    if (changed) renderLayerPanel();
     syncNoseBlockerVisibility(false);
   }
 }
@@ -2125,11 +2151,17 @@ function highlightMatchingMaterialPreset() {
 function updateLiveEditorVisibility() {
   const isCustom = state.mode === "custom_1piece_tpu" || state.mode === "custom_face";
   const hasRenderedResult = !!(state.activeJobId && state.lastAudit);
-  $("liveEditorCard").classList.toggle("hidden", !(isCustom && hasRenderedResult));
+  const showTuner = isCustom && hasRenderedResult;
+  const liveCard = $("liveEditorCard");
+  const wasHidden = liveCard.classList.contains("hidden");
+  liveCard.classList.toggle("hidden", !showTuner);
   $("auditDrawer").classList.toggle("hidden", !hasRenderedResult);
+  if (showTuner && wasHidden) {
+    openStepCard(null);
+  }
   const pvExtras = $("layersPreviewExtras");
   if (pvExtras) {
-    pvExtras.classList.toggle("hidden", !(isCustom && hasRenderedResult));
+    pvExtras.classList.toggle("hidden", !showTuner);
   }
   const nbWrap = $("wrapNoseBlockerPreview");
   if (nbWrap) {

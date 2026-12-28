@@ -1231,10 +1231,15 @@ body.is-rainbow-party .brand-info-btn {
 .layer-item label { flex: 1; cursor: pointer; display: flex; align-items: center; gap: 6px; }
 .layer-item input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
 
-/* Bottom-Left Floating Stack: Live Cushion Tuner (above) + Audit Drawer (below) */
+/* Docked Sidebar Stack: Live Cushion Tuner (above) + Audit Drawer (below) */
 .bottom-left-stack {
-  position: absolute; left: 12px; bottom: 12px; width: min(460px, calc(100% - 24px));
-  display: flex; flex-direction: column; gap: 8px; pointer-events: none; z-index: 12;
+  position: static;
+  width: 100%;
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: auto;
 }
 .live-editor-card {
   pointer-events: auto;
@@ -2852,12 +2857,10 @@ input[type="checkbox"]:checked::after {
     z-index: 25;
   }
 
-  /* Full-width scrollable floating Live Cushion Tuner, Audit Drawer & Export Row */
+  /* Docked Sidebar Live Cushion Tuner & Audit Drawer on Mobile */
   .bottom-left-stack {
-    left: 8px;
-    right: 8px;
-    bottom: max(8px, env(safe-area-inset-bottom));
-    width: auto;
+    width: 100%;
+    margin-top: 6px;
     gap: 6px;
   }
   .bottom-left-stack #exportActions {
