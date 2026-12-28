@@ -464,8 +464,9 @@ function solveLinear6x6(A, b) {
  * pitch slope across Step-1 multi-distance shots and ignores occluded forehead/brow landmarks.
  * Gracefully returns `null` if `lmPx` is synthetic/incomplete so callers fall back to `cardPose`.
  */
-export function solveMidfaceHeadPose(lmPx, camEye) {
+export function solveMidfaceHeadPose(lmPx, camEye, anchors = MIDFACE_GNM_ANCHORS) {
   if (!Array.isArray(lmPx) || lmPx.length < 468 || !camEye || !(camEye.f > 50)) return null;
+  const anc = Array.isArray(anchors) && anchors.length >= 16 ? anchors : MIDFACE_GNM_ANCHORS;
   const p33 = lmPx[33];
   const p263 = lmPx[263];
   const p168 = lmPx[168];
@@ -478,13 +479,13 @@ export function solveMidfaceHeadPose(lmPx, camEye) {
     return null;
   }
 
-  const N = MIDFACE_GNM_ANCHORS.length;
+  const N = anc.length;
   const ux = new Float64Array(N);
   const uy = new Float64Array(N);
   let c2x = 0, c2y = 0;
   let c3x = 0, c3y = 0, c3z = 0;
   for (let i = 0; i < N; i++) {
-    const a = MIDFACE_GNM_ANCHORS[i];
+    const a = anc[i];
     const pt = lmPx[a[0]];
     if (!pt || !Number.isFinite(pt[0] + pt[1])) return null;
     const [xn, yn] = undistortNorm(camEye, pt[0], pt[1]);
@@ -501,7 +502,7 @@ export function solveMidfaceHeadPose(lmPx, camEye) {
 
   let sp2Sq = 0, sp3Sq = 0;
   for (let i = 0; i < N; i++) {
-    const a = MIDFACE_GNM_ANCHORS[i];
+    const a = anc[i];
     const dx2 = ux[i] - c2x, dy2 = uy[i] - c2y;
     const dx3 = a[1] - c3x, dy3 = a[2] - c3y;
     sp2Sq += dx2 * dx2 + dy2 * dy2;
@@ -526,7 +527,7 @@ export function solveMidfaceHeadPose(lmPx, camEye) {
     JtJ.fill(0);
     Jtr.fill(0);
     for (let i = 0; i < N; i++) {
-      const a = MIDFACE_GNM_ANCHORS[i];
+      const a = anc[i];
       const px = a[1], py = a[2], pz = a[3], wi = a[4];
       const X = r00 * px + r01 * py + r02 * pz + tx;
       const Y = r10 * px + r11 * py + r12 * pz + ty;
@@ -605,7 +606,7 @@ export function solveMidfaceHeadPose(lmPx, camEye) {
   if (!(tz >= 120.0 && tz <= 2000.0) || !(r22 < -0.15)) return null;
   let sqErr = 0;
   for (let i = 0; i < N; i++) {
-    const a = MIDFACE_GNM_ANCHORS[i];
+    const a = anc[i];
     const X = r00 * a[1] + r01 * a[2] + r02 * a[3] + tx;
     const Y = r10 * a[1] + r11 * a[2] + r12 * a[3] + ty;
     const Z = Math.max(50.0, r20 * a[1] + r21 * a[2] + r22 * a[3] + tz);
@@ -634,7 +635,7 @@ function orderQuadCorners(pts) {
 }
 
 /** Compute live card aspect ratio, perspective skew, and pitch/vergence-compensated Far & Near IPD (mm). */
-function evaluateCardQuadMetrics(rawCorners, lmPx, imgW = 1280, cardPose = null, gazeMode = "lens", imgH = 720, deviceLabel = "") {
+function evaluateCardQuadMetrics(rawCorners, lmPx, imgW = 1280, cardPose = null, gazeMode = "lens", imgH = 720, deviceLabel = "", personalGeo = null) {
   const [tl, tr, br, bl] = orderQuadCorners(rawCorners);
   const wTop = Math.hypot(tr[0] - tl[0], tr[1] - tl[1]);
   const wBot = Math.hypot(br[0] - bl[0], br[1] - bl[1]);
@@ -709,10 +710,11 @@ function evaluateCardQuadMetrics(rawCorners, lmPx, imgW = 1280, cardPose = null,
     const dyEye = pOs[1] - pOd[1];
     const ipdPx = Math.hypot(dxEye, dyEye);
     const prior = lookupWebcamPrior(deviceLabel, imgW || 1280, imgH || 720);
-    const fEstPx = prior.fPxPrior;
-    const camEye = { f: fEstPx, cx: 0.5 * (imgW || 1280), cy: 0.5 * (imgH || 720), k1: prior.k1Prior };
+    const fEstPx = (personalGeo?.camIntrinsics?.f > 50 ? personalGeo.camIntrinsics.f : prior.fPxPrior);
+    const k1Est = (personalGeo?.camIntrinsics && Number.isFinite(personalGeo.camIntrinsics.k1) ? personalGeo.camIntrinsics.k1 : prior.k1Prior);
+    const camEye = { f: fEstPx, cx: 0.5 * (imgW || 1280), cy: 0.5 * (imgH || 720), k1: k1Est };
     estDistMm = Math.max(180.0, Math.min(950.0, fEstPx * mmPerPxBrow));
-    const effPose = solveMidfaceHeadPose(lmPx, camEye) || cardPose;
+    const effPose = solveMidfaceHeadPose(lmPx, camEye, personalGeo?.midfaceAnchors) || cardPose;
 
     // Pitch-compensated forehead-to-entrance-pupil Z offset (Gullstrand #1 d_ep = 3.0537 mm)
     const pitchRad = ((effPose?.pitchDeg || 0) * Math.PI) / 180;
@@ -751,7 +753,7 @@ function evaluateCardQuadMetrics(rawCorners, lmPx, imgW = 1280, cardPose = null,
  *   Z_center = R * sqrt((f / r_minor)^2 + 1)
  *   Z_forehead = Z_center + R  (back pole touching forehead skin)
  */
-export function evaluateSphereMetrics(circle, diameterMm, lmPx, imgW = 1280, imgH = 720, cardPose = null, gazeMode = "lens", ballPose = null, deviceLabel = "") {
+export function evaluateSphereMetrics(circle, diameterMm, lmPx, imgW = 1280, imgH = 720, cardPose = null, gazeMode = "lens", ballPose = null, deviceLabel = "", personalGeo = null) {
   const diam = Math.max(15.0, Math.min(80.0, Number(diameterMm) || DEFAULT_SPHERE_DIAM_MM));
   const R = 0.5 * diam;
   const rPx = Math.max(Number(circle?.r) || 0, 2.5);
@@ -759,8 +761,18 @@ export function evaluateSphereMetrics(circle, diameterMm, lmPx, imgW = 1280, img
   const cxS = (Number(circle?.cx) || 0.5 * (imgW || 1280)) + coordShift;
   const cyS = (Number(circle?.cy) || 0.5 * (imgH || 720)) + coordShift;
   const prior = lookupWebcamPrior(deviceLabel, imgW || 1280, imgH || 720);
-  const fEstPx = Number.isFinite(ballPose?.cam?.f) && ballPose.cam.f > 50 ? ballPose.cam.f : prior.fPxPrior;
-  const k1Est = Number.isFinite(ballPose?.cam?.k1) ? ballPose.cam.k1 : prior.k1Prior;
+  const fEstPx =
+    Number.isFinite(ballPose?.cam?.f) && ballPose.cam.f > 50
+      ? ballPose.cam.f
+      : personalGeo?.camIntrinsics?.f > 50
+        ? personalGeo.camIntrinsics.f
+        : prior.fPxPrior;
+  const k1Est =
+    Number.isFinite(ballPose?.cam?.k1)
+      ? ballPose.cam.k1
+      : personalGeo?.camIntrinsics && Number.isFinite(personalGeo.camIntrinsics.k1)
+        ? personalGeo.camIntrinsics.k1
+        : prior.k1Prior;
   const camEye = { f: fEstPx, cx: 0.5 * (imgW || 1280), cy: 0.5 * (imgH || 720), k1: k1Est };
   const [xN, yN] = undistortNorm(camEye, cxS, cyS);
   const secTheta = Math.sqrt(1.0 + xN * xN + yN * yN);
@@ -811,12 +823,15 @@ export function evaluateSphereMetrics(circle, diameterMm, lmPx, imgW = 1280, img
     const dyEye = pOs[1] - pOd[1];
     const ipdPx = Math.hypot(dxEye, dyEye);
 
-    const effPose = solveMidfaceHeadPose(lmPx, camEye) || cardPose;
+    const effPose = solveMidfaceHeadPose(lmPx, camEye, personalGeo?.midfaceAnchors) || cardPose;
     const pitchRad = ((effPose?.pitchDeg || 0) * Math.PI) / 180;
     const yawRad = ((effPose?.yawDeg || 0) * Math.PI) / 180;
     browDzMm = Math.max(1.5, Math.min(26.0, 12.45 * Math.cos(pitchRad) + 34.0 * Math.sin(pitchRad)));
     if (v2) {
-      const anc = contactAnchoredBrowDz(v2, pOs, pOd, camEye, pitchRad, { yawRad });
+      const anc = contactAnchoredBrowDz(v2, pOs, pOd, camEye, pitchRad, {
+        yawRad,
+        table: personalGeo?.foreheadDzTable || undefined,
+      });
       if (anc && Number.isFinite(anc.dzCam)) {
         browDzMm = anc.dzCam;
         contactHeightMm = anc.hMm;
@@ -3257,12 +3272,17 @@ export class WebcamFaceScanner {
     this.cardCorners = null; // [[u,v] x 4] in RAW (unmirrored) image coords
     this.cardCornersBeforeSnap = null;
     this.cardLmPx = null;
+    this._latchedPersonalGeo = null;
     this.cardPose = null;
     this.cardGazeMode = "auto"; // "auto" (on-screen preview gaze), "lens" (physical camera lens), or "far"
     this.confirmedGazeMode = "screen"; // Resolved "screen" | "lens" | "far" snapshotted on Step 1 confirm
     this.confirmedCardShots = []; // Compact post-confirm card shots (ZERO pixel buffers!)
-    this.confirmedCardIpdSamples = []; // Inlier Far IPD values (mm) from confirmed Step 1 shots
+    this.confirmedCardIpdSamples = []; // Inlier Far IPD values (mm) from confirmed Step 2 shots
     this._capturingCard = false;
+    this._coarseJobId = 0;
+    this._coarsePromise = null;
+    this._coarseState = null;
+    this._latchedPersonalGeo = null;
     this._frameSeq = 0;
     this._lastShotTabsHtml = "";
     this.extraCardQuads = [];
@@ -3353,6 +3373,7 @@ export class WebcamFaceScanner {
     this.dragSpherePart = null;
     this.dragSphereAng = -Math.PI * 0.5;
     this.cardLmPx = null;
+    this._latchedPersonalGeo = null;
     this.cardPose = null;
     this.confirmedCardShots = [];
     this.confirmedCardIpdSamples = [];
@@ -3362,6 +3383,13 @@ export class WebcamFaceScanner {
     this.dragPupilLmIdx = -1;
     this._lastShotTabsHtml = "";
     this._el("btnWcUndoSnap")?.classList.add("hidden");
+  }
+
+  _resetCoarseState() {
+    this._coarseJobId++;
+    this._coarsePromise = null;
+    this._coarseState = null;
+    this._latchedPersonalGeo = null;
   }
 
   _resetPoseState(clearCompletedPasses = true) {
@@ -3374,6 +3402,7 @@ export class WebcamFaceScanner {
       this.completedPosePasses = [];
       this._passTransitionUntil = 0;
       this._passFlashText = "";
+      this._resetCoarseState();
     }
   }
 
@@ -3525,10 +3554,20 @@ export class WebcamFaceScanner {
         effGaze,
         shot.ballPose || null,
         this.deviceLabel,
+        this._latchedPersonalGeo,
       );
     }
     if (shot.corners) {
-      return evaluateCardQuadMetrics(shot.corners, shot.lmPx, this.imgW, shot.pose, effGaze, this.imgH, this.deviceLabel);
+      return evaluateCardQuadMetrics(
+        shot.corners,
+        shot.lmPx,
+        this.imgW,
+        shot.pose,
+        effGaze,
+        this.imgH,
+        this.deviceLabel,
+        this._latchedPersonalGeo,
+      );
     }
     return null;
   }
@@ -3544,8 +3583,9 @@ export class WebcamFaceScanner {
       const w = this.imgW || 1280;
       const h = this.imgH || 720;
       const prior = lookupWebcamPrior(this.deviceLabel, w, h);
-      const fEst = prior.fPxPrior;
-      const k1Est = prior.k1Prior;
+      const cIntr = this._latchedPersonalGeo?.camIntrinsics;
+      const fEst = cIntr && cIntr.f > 50 ? cIntr.f : prior.fPxPrior;
+      const k1Est = cIntr && Number.isFinite(cIntr.k1) ? cIntr.k1 : prior.k1Prior;
       const manualShift = circle.manual ? -0.5 : 0.0;
       const circleIdx = circle.manual
         ? { ...circle, cx: circle.cx + manualShift, cy: circle.cy + manualShift }
@@ -3659,15 +3699,15 @@ export class WebcamFaceScanner {
     this._el("wcSphereOpts")?.classList.toggle("hidden", !isSph);
 
     const step1Pill = this._el("wcStep1Pill");
-    if (step1Pill) step1Pill.textContent = "1. Scale";
+    if (step1Pill) step1Pill.textContent = "2. Scale";
 
     const liveHint = this._el("wcCardLiveHint");
     if (liveHint) {
       liveHint.innerHTML = isDot
-        ? `<b>Step 1 - Third Eye Sphere (Ball + Center Dot):</b> Mark a small dark dot on the front center of our 40 mm ball, press the <b>flat back base</b> against your forehead (<b>hold by top tab only</b>), and <b>stare at the Third Eye dot on screen</b>. Click <b>Start 3-Shot Capture</b> (or press <b>Space</b>).`
+        ? `<b>Step 2 - Third Eye Sphere (Ball + Center Dot):</b> Mark a small dark dot on the front center of our 40 mm ball, press the <b>flat back base</b> against your forehead (<b>hold by top tab only</b>), and <b>stare at the Third Eye dot on screen</b>. Click <b>Start 3-Shot Capture</b> (or press <b>Space</b>).`
         : isSph
-          ? `<b>Step 1 - Zero-Tilt Sphere Scale:</b> Remove glasses &amp; pull hair off your forehead. Press the <b>flat back base</b> of our 40 mm printed ball directly against your forehead (<b>hold by top tab only</b>), <b>stare right at the ball on screen</b>, and click <b>Start 3-Shot Capture</b> (or press <b>Space</b>).`
-          : `<b>Step 1 - 3-Shot Metric Scale:</b> Remove glasses &amp; pull hair off your forehead. Hold any standard card (<b>gift/library card</b> - <code>85.6 × 54.0 mm</code>) <b>by its top edge</b> flat against your forehead, <b>look naturally at the screen or webcam</b>, and click <b>Start 3-Shot Capture</b> (or press <b>Space</b>) when ready. Shots 2 (<b>Closer</b>) and 3 (<b>Back</b>) will auto-capture once you lean into the green distance zone and hold steady.`;
+          ? `<b>Step 2 - Zero-Tilt Sphere Scale:</b> Remove glasses &amp; pull hair off your forehead. Press the <b>flat back base</b> of our 40 mm printed ball directly against your forehead (<b>hold by top tab only</b>), <b>stare right at the ball on screen</b>, and click <b>Start 3-Shot Capture</b> (or press <b>Space</b>).`
+          : `<b>Step 2 - 3-Shot Metric Scale:</b> Remove glasses &amp; pull hair off your forehead. Hold any standard card (<b>gift/library card</b> - <code>85.6 × 54.0 mm</code>) <b>by its top edge</b> flat against your forehead, <b>look naturally at the screen or webcam</b>, and click <b>Start 3-Shot Capture</b> (or press <b>Space</b>) when ready. Shots 2 (<b>Closer</b>) and 3 (<b>Back</b>) will auto-capture once you lean into the green distance zone and hold steady.`;
     }
 
     const adjHint = this._el("wcCardAdjustHint");
@@ -4059,6 +4099,7 @@ export class WebcamFaceScanner {
       this.sphereCircleBeforeSnap = null;
       this.dragSpherePart = null;
       this.cardLmPx = null;
+    this._latchedPersonalGeo = null;
       this.cardPose = null;
       this.cardAutoArmed = true;
       this.cardAutoHoldStart = 0;
@@ -4158,7 +4199,7 @@ export class WebcamFaceScanner {
       this._resetPoseState();
       this._renderPoseChips();
     });
-    this._el("btnWcFinishSolve")?.addEventListener("click", () => this._finishAndReconstruct());
+    this._el("btnWcFinishSolve")?.addEventListener("click", () => this._onHeadTurnComplete());
     this._el("btnWcReviewAddMore")?.addEventListener("click", () => this._startAnotherScanInModal());
     this._el("btnWcReviewReset")?.addEventListener("click", () => {
       this.previousFits = [];
@@ -4418,11 +4459,11 @@ export class WebcamFaceScanner {
       this.landmarker = mpRes.landmarker;
       this.segmenter = mpRes.segmenter;
       this._updateDelegateBadge(mpRes.delegate);
-      if (this.setupChoice === "none") {
-        this.skipCardMode = true;
-        this._resetCardCalibrationState();
-        this._resetPoseState();
-        this._setPhase("poses");
+      this.skipCardMode = this.setupChoice === "none";
+      this._resetCardCalibrationState();
+      this._resetPoseState(true);
+      this._setPhase("poses");
+      if (this.skipCardMode) {
         const ipdVal = parseFloat(this._el("wcKnownIpd")?.value || "");
         const hasIpd = Number.isFinite(ipdVal) && ipdVal >= 48 && ipdVal <= 80;
         this._setStatus(
@@ -4431,9 +4472,7 @@ export class WebcamFaceScanner {
             : "No reference mode (rough iris scale). Relax your face and follow the glowing arrows!",
         );
       } else {
-        this.skipCardMode = false;
-        this.cardAutoArmed = false;
-        this._setPhase("card_live");
+        this._setStatus("Step 1/2 (Head Turn): No prop needed yet! Relax your face and follow the glowing arrows.");
       }
     } catch (err) {
       this._stopCamera();
@@ -4764,7 +4803,7 @@ export class WebcamFaceScanner {
     }
     const backToSetupBtn = this._el("btnWcBackToSetup");
     if (backToSetupBtn) {
-      backToSetupBtn.classList.toggle("hidden", phase !== "card_live");
+      backToSetupBtn.classList.toggle("hidden", phase !== "poses" && phase !== "card_live");
     }
     const veilWrap = this._el("wcVeilToggleWrap");
     if (veilWrap) {
@@ -4796,8 +4835,8 @@ export class WebcamFaceScanner {
       const s = p.dataset.wcStep;
       const isCard = phase === "card_live" || phase === "card_adjust";
       const isEnd = phase === "solving" || phase === "review";
-      p.classList.toggle("active", (s === "card" && isCard) || (s === "poses" && phase === "poses") || (s === "solve" && isEnd));
-      p.classList.toggle("done", (s === "card" && (phase === "poses" || isEnd)) || (s === "poses" && isEnd));
+      p.classList.toggle("active", (s === "poses" && phase === "poses") || (s === "card" && isCard) || (s === "solve" && isEnd));
+      p.classList.toggle("done", (s === "poses" && (isCard || isEnd)) || (s === "card" && isEnd));
     });
     if (phase === "card_adjust") {
       this._verifyDrawerTouched = false;
@@ -4993,10 +5032,10 @@ export class WebcamFaceScanner {
   }
 
   async _startAnotherScanInModal() {
-    this.skipCardMode = false;
+    this.skipCardMode = this.setupChoice === "none";
     this._wipeCanvasBuffers();
     this._resetCardCalibrationState();
-    this._resetPoseState();
+    this._resetPoseState(true);
     this.lmHistory = [];
     this._setPhase("loading");
     this._setStatus(`Restarting camera for Scan #${this.previousFits.length + 1}...`);
@@ -5010,13 +5049,8 @@ export class WebcamFaceScanner {
         this.segmenter = mp.segmenter;
         this._updateDelegateBadge(mp.delegate);
       }
-      this._setPhase("card_live");
-      const firstPrompt = this._isThirdEyeMode()
-        ? "Shot 1/3 (Normal): Press flat base of Third Eye ball against forehead (tab up) & stare into the Third Eye dot on screen..."
-        : this._isSphereMode()
-          ? "Shot 1/3 (Normal): Press 40 mm ping-pong ball gently against forehead (Sharpie dot forward) & stare at the dot on screen..."
-          : CARD_SHOT_TARGETS[0].prompt;
-      this._setStatus(`Scan #${this.previousFits.length + 1}: ${firstPrompt}`);
+      this._setPhase("poses");
+      this._setStatus(`Scan #${this.previousFits.length + 1} - Step 1/2 (Head Turn): Relax your face and follow the glowing arrows.`);
       this._startLoop();
     } catch (err) {
       console.error("[WebcamScanner] restart failed:", err);
@@ -5133,7 +5167,7 @@ export class WebcamFaceScanner {
           this.rafId = 0;
         }
         setTimeout(() => {
-          if (this.phase === "poses") this._finishAndReconstruct();
+          if (this.phase === "poses") this._onHeadTurnComplete();
         }, 350);
       }
     };
@@ -6725,13 +6759,30 @@ export class WebcamFaceScanner {
           eyeAxisCv: nAx > 0 && axNorm > 0.2 ? [ax / axNorm, ay / axNorm, az / axNorm] : (bestPose?.eyeAxisCv || null),
         };
       }
+      // Latch personal coarse 3D geometry ONCE at Shot #1 start (never switch mid-run between Shot #1 and #2/#3!)
+      if (shotIdx === 0 || !this.cardShots.some(Boolean)) {
+        if (this._coarseState && this._coarseState.quality_ok) {
+          this._latchedPersonalGeo = {
+            midfaceAnchors: this._coarseState.personal_midface_anchors || null,
+            foreheadDzTable: this._coarseState.personal_forehead_dz_table || null,
+            camIntrinsics: this._coarseState.cam_intrinsics || null,
+          };
+        } else {
+          this._latchedPersonalGeo = null;
+        }
+      }
       const priorShotPose = lookupWebcamPrior(this.deviceLabel, this.imgW || 1280, this.imgH || 720);
-      const midfaceShotPose = solveMidfaceHeadPose(baseLm, {
-        f: priorShotPose.fPxPrior,
-        cx: 0.5 * (this.imgW || 1280),
-        cy: 0.5 * (this.imgH || 720),
-        k1: priorShotPose.k1Prior,
-      });
+      const cIntrShot = this._latchedPersonalGeo?.camIntrinsics;
+      const midfaceShotPose = solveMidfaceHeadPose(
+        baseLm,
+        {
+          f: cIntrShot && cIntrShot.f > 50 ? cIntrShot.f : priorShotPose.fPxPrior,
+          cx: 0.5 * (this.imgW || 1280),
+          cy: 0.5 * (this.imgH || 720),
+          k1: cIntrShot && Number.isFinite(cIntrShot.k1) ? cIntrShot.k1 : priorShotPose.k1Prior,
+        },
+        this._latchedPersonalGeo?.midfaceAnchors,
+      );
       if (midfaceShotPose) {
         bestPose = midfaceShotPose;
       }
@@ -7828,6 +7879,12 @@ export class WebcamFaceScanner {
     this.cardPose = null;
     this._wipeCanvasBuffers();
 
+    // v3 Head-Turn-First: if head-turn views are already captured, proceed directly to warm-started Step 3 Review!
+    if (this.completedPosePasses.length > 0 || this.capturedViews.size >= 4) {
+      this._finishAndReconstruct();
+      return;
+    }
+
     this._resetPoseState();
     this._setPhase("poses");
     this._setStatus(
@@ -7837,17 +7894,76 @@ export class WebcamFaceScanner {
     );
   }
 
+  _onHeadTurnComplete() {
+    if (this.phase !== "poses") return;
+    // Ensure current head-turn pass is snapshotted in completedPosePasses (survives ball-only retries!)
+    if (this.completedPosePasses.length === 0 && this.capturedViews.size >= 4) {
+      this.completedPosePasses.push([
+        ...Array.from(this.capturedViews.values()),
+        ...Array.from(this.bonusReturnViews.values()),
+      ]);
+    }
+    if (this.skipCardMode) {
+      this._finishAndReconstruct();
+      return;
+    }
+    // Kick off scale-free GNM coarse shape solve in background Pyodide worker while user picks up the ball!
+    const primaryViews = this.completedPosePasses[0];
+    if (primaryViews && primaryViews.length >= 4 && typeof this.api?.solveWebcamCoarse === "function") {
+      this._resetCoarseState();
+      const jobId = this._coarseJobId;
+      const coarsePayload = {
+        img_w: this.imgW,
+        img_h: this.imgH,
+        device_label: this.deviceLabel,
+        basis_model: this._selectedBasisModel(),
+        gaze_mode: this._resolveEffectiveGazeMode().mode,
+        views: primaryViews,
+        previous_fits: this.previousFits,
+        coarse_job_id: jobId,
+      };
+      this._coarsePromise = this.api
+        .solveWebcamCoarse(coarsePayload)
+        .then((res) => {
+          if (jobId === this._coarseJobId && res?.coarse_state) {
+            this._coarseState = res.coarse_state;
+          }
+          return res?.coarse_state || null;
+        })
+        .catch((err) => {
+          console.warn("[WebcamScanner] background coarse solve skipped:", err);
+          return null;
+        });
+    }
+
+    this._resetCardCalibrationState();
+    this.cardAutoArmed = false;
+    this._setPhase("card_live");
+    const step2Prompt = this._isThirdEyeMode()
+      ? "Head turn complete! Step 2/2: Press flat base of Third Eye ball against forehead (tab up) & press Space."
+      : this._isSphereMode()
+        ? "Head turn complete! Step 2/2: Press 40 mm ball gently against forehead (dot forward) & press Space."
+        : "Head turn complete! Step 2/2: Hold card flat against forehead & press Space.";
+    this._setStatus(step2Prompt);
+    // Restart live loop (which paused for the 350 ms green-ring completion flash)
+    if (!this.rafId) this._startLoop();
+  }
+
   _skipCardAndStartPoses() {
     const ipdEl = this._el("wcKnownIpd");
     const ipdVal = ipdEl ? parseFloat(ipdEl.value) : NaN;
     if (!Number.isFinite(ipdVal) || ipdVal < 48 || ipdVal > 80) {
-      alert("To skip the forehead card, please enter your known real IPD (48-80 mm) in the IPD box so your print comes out the right size.");
+      alert("To skip the forehead scale reference, please enter your known real IPD (48-80 mm) in the IPD box so your print comes out the right size.");
       ipdEl?.focus();
       return;
     }
     this.skipCardMode = true;
     this._wipeCanvasBuffers();
     this._resetCardCalibrationState();
+    if (this.completedPosePasses.length > 0 || this.capturedViews.size >= 4) {
+      this._finishAndReconstruct();
+      return;
+    }
     this._resetPoseState();
     this._setPhase("poses");
     this._setStatus("Using known IPD scale. Relax your face and follow the glowing arrows!");
@@ -8345,6 +8461,11 @@ export class WebcamFaceScanner {
     };
 
     try {
+      // If background coarse shape solve is still finishing (fast user), await it cleanly before finalize!
+      if (this._coarsePromise && !this._coarseState) {
+        setProg("Finishing background 3D shape coarse pass...", 14);
+        await this._coarsePromise.catch(() => null);
+      }
       let result = null;
       for (let pi = 0; pi < passesToSolve.length; pi++) {
         const passLabel = nPasses > 1 ? `Pass ${pi + 1}/${nPasses}: ` : "";
@@ -8361,6 +8482,7 @@ export class WebcamFaceScanner {
           card_calibration: baseCardCal,
           views: passesToSolve[pi],
           previous_fits: this.previousFits,
+          coarse_state: pi === 0 && this._coarseState ? this._coarseState : null,
         };
         result = await this.api.reconstructWebcamScan(payload, passProg);
         if (result?.report?.webcam?.fit_params) {
@@ -8372,6 +8494,7 @@ export class WebcamFaceScanner {
       this.cardCorners = null;
       this.sphereCircle = null;
       this.cardLmPx = null;
+    this._latchedPersonalGeo = null;
       this.confirmedCardShots = [];
       this.confirmedCardIpdSamples = [];
       this.extraCardQuads = [];
