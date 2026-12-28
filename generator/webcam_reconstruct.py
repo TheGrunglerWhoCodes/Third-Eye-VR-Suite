@@ -40,8 +40,85 @@ CARD_THICKNESS_MM = 0.76
 # - Optical entrance pupil sits (1.336/3.60 - 0.336/7.70)^(-1) = 3.0537 mm behind corneal apex
 #   (GNM's pL_neu/pR_neu sits at the corneal limbus dome -> +3.0537 mm deeper).
 # - Eyeball center of rotation sits 13.5000 mm behind corneal apex -> 10.4463 mm behind entrance pupil.
+# - Anterior corneal curvature center sits 7.7000 mm behind corneal apex -> 5.8000 mm ahead of rotation center
+#   (corneal-reflex / visual-axis reference under positive clinical Angle Kappa, population mean ~5.0 deg).
 ENTRANCE_PUPIL_DEPTH_OFFSET_MM = 3.0537
 EYE_ROTATION_CENTER_OFFSET_MM = 10.4463
+CORNEAL_CURVATURE_ROT_OFFSET_MM = 5.8000
+CLINICAL_ANGLE_KAPPA_DEG = 5.0
+SCREEN_PREVIEW_VERTICAL_OFFSET_MM = 165.0
+
+
+def _near_to_far_ipd_gaze(
+    near_ipd_mm: float,
+    z_ep_mm: float,
+    gaze_mode: str = "lens",
+    vergence_offset_mm: float | None = None,
+) -> float:
+    """Convert 3D near dark-entrance-pupil baseline to Far VR IPD under the active gaze geometry.
+
+    Modes:
+      - 'far': Parallel far gaze (0.0 mm vergence).
+      - 'screen' / 'auto': On-screen monitor preview gaze (~165 mm below top-bezel webcam) with 3D slant
+        fixation distance, downward gaze lever foreshortening cos(alpha), and Gullstrand #1 Angle Kappa
+        conversion from anatomical dark-pupil center to visual-axis / corneal-reflex Far IPD.
+      - 'lens': Direct fixation onto the physical camera lens pinhole (10.4463 mm rotation-center offset).
+    """
+    mode = str(gaze_mode or "lens").strip().lower()
+    near_val = float(near_ipd_mm)
+    z_ep = max(float(z_ep_mm), 180.0)
+    if mode == "far":
+        return near_val
+    if mode in ("screen", "auto"):
+        d_screen = math.hypot(z_ep, SCREEN_PREVIEW_VERTICAL_OFFSET_MM)
+        cos_alpha = z_ep / d_screen
+        kappa_rad = math.radians(CLINICAL_ANGLE_KAPPA_DEG)
+        verg_mult = 1.0 + (EYE_ROTATION_CENTER_OFFSET_MM * math.cos(kappa_rad)) / d_screen
+        kappa_shift_mm = (
+            2.0
+            * max(0.0, EYE_ROTATION_CENTER_OFFSET_MM * cos_alpha - CORNEAL_CURVATURE_ROT_OFFSET_MM)
+            * math.sin(kappa_rad)
+        )
+        return near_val * verg_mult - kappa_shift_mm
+    v_off = EYE_ROTATION_CENTER_OFFSET_MM if vergence_offset_mm is None else float(vergence_offset_mm)
+    return near_val * (1.0 + v_off / z_ep)
+
+
+def _effective_ba_vergence_offset_mm(gaze_mode: str, z_ep_nom_mm: float = 460.0) -> float:
+    """Return the effective head-frame +Z depth offset behind the entrance pupil for BA iris reprojection."""
+    mode = str(gaze_mode or "lens").strip().lower()
+    if mode == "far":
+        return 0.0
+    if mode in ("screen", "auto"):
+        z_nom = max(float(z_ep_nom_mm), 180.0)
+        far_nom = _near_to_far_ipd_gaze(63.0, z_nom, "screen")
+        return max(0.0, z_nom * (far_nom / 63.0 - 1.0))
+    return EYE_ROTATION_CENTER_OFFSET_MM
+
+
+def _compute_personal_dz_shrinkage(
+    rms_norm_720: float,
+    max_abs_yaw: float,
+    h_mm: float = 34.0,
+    beta_norm: float = 0.0,
+) -> tuple[float, float]:
+    """Compute Wiener posterior shrinkage weight and hard delta cap (mm) for personal forehead depth."""
+    q_frac = float(np.clip((4.2 - float(rms_norm_720)) / (4.2 - 2.2), 0.0, 1.0))
+    noise_frac = 1.0 - q_frac
+    # Above eyebrow ridge (h > 28 mm), MediaPipe has no direct skin landmarks below hairline; attenuate only under noise
+    h_atten = 1.0 - noise_frac * 0.45 * float(np.clip((float(h_mm) - 28.0) / 24.0, 0.0, 1.0))
+    b_atten = float(np.clip(1.0 / (1.0 + max(0.0, float(beta_norm) - 7.8) * 0.25), 0.45, 1.0))
+    if max_abs_yaw >= 28.0:
+        dz_delta_lim = 1.6 + 4.9 * q_frac
+        yaw_w = 1.0
+    elif max_abs_yaw >= 22.0:
+        dz_delta_lim = 1.5 + 3.0 * q_frac
+        yaw_w = 0.85
+    else:
+        dz_delta_lim = 1.5
+        yaw_w = 0.50
+    w_dz_post = float(np.clip((0.20 + 0.80 * q_frac) * yaw_w * h_atten * b_atten, 0.12, 1.0))
+    return w_dz_post, float(dz_delta_lim)
 
 
 def _undistort_caustic_bound(k1: float, k2: float = 0.0) -> tuple[float, float]:
@@ -485,6 +562,7 @@ def _estimate_sphere_far_ipd(
     cy: float | None = None,
     k1: float = 0.0,
     k2: float = 0.0,
+    gaze_mode: str = "lens",
 ) -> dict | None:
     """Compute exact, tilt-free, depth-offset & vergence-corrected Far (VR) IPD from a forehead sphere frame."""
     pL_raw = pv_c.get("pupil_L_px")
@@ -507,8 +585,8 @@ def _estimate_sphere_far_ipd(
         z_contact = max(float(sphere_pose["sphere_z_center_mm"]) + float(sphere_pose["radius_mm"]), 150.0)
     z_ep = max(z_contact + float(brow_to_ep_dz), 180.0)
     near_ipd = z_ep * ray_ratio
-    verg = 1.0 + float(vergence_offset_mm) / z_ep
-    far_ipd = near_ipd * verg
+    eff_mode = "far" if (gaze_mode == "far" or float(vergence_offset_mm) <= 0.0) else gaze_mode
+    far_ipd = _near_to_far_ipd_gaze(near_ipd, z_ep, gaze_mode=eff_mode, vergence_offset_mm=vergence_offset_mm)
     return dict(
         far_ipd_mm=round(far_ipd, 2),
         near_ipd_mm=round(near_ipd, 2),
@@ -532,6 +610,7 @@ def _estimate_card_far_ipd(
     cy: float | None = None,
     k1: float = 0.0,
     k2: float = 0.0,
+    gaze_mode: str = "lens",
 ) -> dict | None:
     """Compute tilt-invariant, pitch-compensated, vergence-corrected Far (VR) IPD from card frame."""
     pL_raw = pv_c.get("pupil_L_px")
@@ -557,15 +636,17 @@ def _estimate_card_far_ipd(
     mm_per_px_brow, svd_tilt_deg, _ = _tilt_invariant_card_mm_per_px(q_undist)
     z_card_svd = max(f_safe * mm_per_px_brow, 180.0)
     z_cornea_svd = max(z_card_svd + brow_to_cornea_dz, 180.0)
-    # Near-distance eye vergence correction: looking at camera at distance D converges pupils by D/(D+10.4463mm)
-    verg_svd = 1.0 + vergence_offset_mm / z_cornea_svd
+    eff_mode = "far" if (gaze_mode == "far" or float(vergence_offset_mm) <= 0.0) else gaze_mode
     near_ipd_svd = z_cornea_svd * ray_ratio
-    far_ipd_svd = near_ipd_svd * verg_svd
+    far_ipd_svd = _near_to_far_ipd_gaze(
+        near_ipd_svd, z_cornea_svd, gaze_mode=eff_mode, vergence_offset_mm=vergence_offset_mm
+    )
 
     z_card_pnp = max(float(card_pose["card_z_mm"]) + 0.5 * CARD_THICKNESS_MM, 180.0)
     z_cornea_pnp = max(z_card_pnp + brow_to_cornea_dz, 180.0)
-    verg_pnp = 1.0 + vergence_offset_mm / z_cornea_pnp
-    far_ipd_pnp = z_cornea_pnp * ray_ratio * verg_pnp
+    far_ipd_pnp = _near_to_far_ipd_gaze(
+        z_cornea_pnp * ray_ratio, z_cornea_pnp, gaze_mode=eff_mode, vergence_offset_mm=vergence_offset_mm
+    )
 
     tilt_pnp = float(card_pose["tilt_deg"])
     if tilt_pnp <= 14.0 and abs(far_ipd_pnp - far_ipd_svd) <= 2.2:
@@ -1292,8 +1373,21 @@ def _blend_webcam_fits(
         spread = f.get("card_ipd_spread_mm")
         sig_scale = 0.32 if spread is None else max(0.18, 0.55 * float(spread) + 0.16)
         w_fisher_scale = 1.0 / (sig_scale * sig_scale)
-        w_scale_raw[i] = max(wq * w_tilt * w_fisher_scale / max(lm_rms, 1.15), 0.05)
-        w_shape_raw[i] = max(wq * math.sqrt(min(n_v, 14) / 9.0) / (lm_rms * lm_rms + 0.25 * sil_rms), 0.05)
+        # Down-weight any scan whose solved HFOV drifted far from a matched hardware camera prior
+        w_hfov = 1.0
+        pw = f.get("prior_weight")
+        hp = f.get("hfov_prior_deg")
+        hs = f.get("hfov_solved_deg")
+        if pw is not None and hp is not None and hs is not None:
+            try:
+                if float(pw) >= 0.30:
+                    hfov_drift = abs(float(hs) - float(hp))
+                    if hfov_drift > 4.5:
+                        w_hfov = max(0.15, 1.0 / (1.0 + ((hfov_drift - 4.5) / 3.5) ** 2))
+            except Exception:
+                pass
+        w_scale_raw[i] = max(wq * w_tilt * w_hfov * w_fisher_scale / max(lm_rms, 1.15), 0.05)
+        w_shape_raw[i] = max(wq * w_hfov * math.sqrt(min(n_v, 14) / 9.0) / (lm_rms * lm_rms + 0.25 * sil_rms), 0.05)
 
     # Adaptive MAD outlier rejection + smooth Tukey biweight down-weighting when >= 3 scans exist
     inlier = np.ones(n, dtype=bool)
@@ -1482,41 +1576,24 @@ def _bake_vertex_colors(verts: np.ndarray, v_normals: np.ndarray,
 
 
 # --------------------------------------------------------------------------- Main Reconstruction Entry Point
-def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
-                            basis_path: str | Path | None = None,
-                            progress_cb: Callable[[str, int], None] | None = None) -> dict:
-    """Reconstruct a metric 3D face mesh from guided multi-view webcam keyframes + forehead card.
+_MIDFACE_ANCHOR_SPEC: tuple[tuple[int, float], ...] = (
+    (33, 1.40), (133, 1.50), (362, 1.50), (263, 1.40),
+    (168, 1.50), (6, 1.50), (197, 1.20), (195, 1.10),
+    (5, 1.00), (4, 0.90), (1, 0.90), (2, 1.00),
+    (98, 1.10), (327, 1.10), (205, 0.90), (425, 0.90),
+    (36, 1.00), (266, 1.00), (123, 0.80), (352, 0.80),
+    (93, 0.65), (323, 0.65),
+)
 
-    Writes `fused_face_native.ply`, `fused_face_preview.ply`, and `fusion_report.json`
-    into `out_dir`, returning the exact `fusion_report` dict expected by Steps 3 & 4!
-    """
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    resolved_bp = Path(basis_path) if basis_path else resolve_basis_path(payload.get("basis_model"))
-    bp_low = str(resolved_bp).lower()
-    basis_label = (
-        "Google GNM v4" if "gnm" in bp_low else ("FLAME 2023 Open" if "flame" in bp_low else "ICT-FaceKit")
-    )
-    if progress_cb:
-        progress_cb(f"Loading {basis_label} parametric basis...", 8)
 
-    n_modes = int(payload.get("n_modes", 45))
-    basis = load_ict_basis(resolved_bp, n_fit_modes=n_modes)
-    K = basis["K"]
-
-    img_w = int(payload["img_w"])
-    img_h = int(payload["img_h"])
-    cx, cy = 0.5 * float(img_w), 0.5 * float(img_h)
+def _resolve_session_intrinsics_prior(payload: dict, img_w: int, img_h: int) -> dict:
+    """Lookup webcam HFOV/k1 prior and apply multi-pass session focal-length sharing."""
     device_label = str(payload.get("device_label", ""))
-
-    # 1. Lookup webcam prior & optionally refine (f, k1) from multi-angle card tilt frames
     prior = lookup_webcam_prior(device_label, img_w, img_h)
     f_init = float(prior["f_px_prior"])
     k1_est = float(prior["k1_prior"])
     prior_w = float(prior["prior_weight"])
 
-    # Share/lock camera focal length across back-to-back passes on the same webcam & resolution
-    # so multi-pass sessions share consistent camera intrinsics without locking onto a noisy drifted pass.
     f_prior_hw = f_init
     hfov_prior_deg = float(prior.get("hfov_deg_prior", 70.0))
     session_f_vals: list[float] = []
@@ -1545,14 +1622,538 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
     if has_session_f_lock:
         f_med_sess = float(np.median(session_f_vals))
         hfov_sess_deg = math.degrees(2.0 * math.atan(0.5 * float(img_w) / max(f_med_sess, 100.0)))
-        if prior_w >= 0.30 and len(session_f_vals) == 1 and abs(hfov_sess_deg - hfov_prior_deg) > 3.5:
-            # Single pass drifted >3.5 deg from a known hardware webcam prior: damp toward prior without hard-locking!
-            f_init = 0.5 * (f_med_sess + f_prior_hw)
-            prior_w = max(prior_w, 0.55)
+        if prior_w >= 0.30 and abs(hfov_sess_deg - hfov_prior_deg) > 2.5:
+            # Known hardware webcam prior drifted >2.5 deg across previous pass(es): damp back toward hardware prior
+            # and never hard-lock subsequent passes away from the native lens focal length!
+            f_init = 0.35 * f_med_sess + 0.65 * f_prior_hw
+            prior_w = max(prior_w, 0.45)
             has_session_f_lock = False
         else:
             f_init = f_med_sess
             prior_w = max(prior_w, 0.85)
+
+    return dict(
+        device_label=device_label,
+        prior=prior,
+        f_init=f_init,
+        k1_est=k1_est,
+        prior_w=prior_w,
+        session_f_vals=session_f_vals,
+        has_session_f_lock=has_session_f_lock,
+    )
+
+
+def _extract_personal_midface_anchors(
+    basis: dict, beta_coarse: np.ndarray
+) -> list[list[float]] | None:
+    """Return 22 rigid un-occluded personal mid-face anchors centered at eye_mid (same format as MIDFACE_GNM_ANCHORS)."""
+    lm_ids = basis["lm_ids"]
+    id_to_pos = {int(mid): idx for idx, mid in enumerate(lm_ids)}
+    if any(mp_idx not in id_to_pos for mp_idx, _ in _MIDFACE_ANCHOR_SPEC):
+        return None
+    k_c = len(beta_coarse)
+    lm_neu = basis["lm_neutral"]
+    lm_bas = basis["lm_basis"][:k_c]
+    pL_c = basis["pupil_L_neutral"] + beta_coarse @ basis["pupil_L_basis"][:k_c]
+    pR_c = basis["pupil_R_neutral"] + beta_coarse @ basis["pupil_R_basis"][:k_c]
+    eye_mid_c = 0.5 * (pL_c + pR_c)
+    anchors: list[list[float]] = []
+    for mp_idx, wt in _MIDFACE_ANCHOR_SPEC:
+        pos = id_to_pos[mp_idx]
+        pt = lm_neu[pos] + beta_coarse @ lm_bas[:, pos, :] - eye_mid_c
+        anchors.append([
+            int(mp_idx),
+            round(float(pt[0]), 2),
+            round(float(pt[1]), 2),
+            round(float(pt[2]), 2),
+            float(wt),
+        ])
+    return anchors
+
+
+def _build_personal_forehead_dz_table(
+    basis: dict,
+    beta_coarse: np.ndarray,
+    dz_delta_lim: float = 6.5,
+    rms_norm_720: float = 2.0,
+    max_abs_yaw: float = 35.0,
+) -> dict:
+    """Build personal forehead-contact -> entrance-pupil depth table matching FOREHEAD_DZ_TABLE format.
+
+    Computes `dz(h, x) = z_forehead(h, x) - z_pupil_mid + ENTRANCE_PUPIL_DEPTH_OFFSET_MM` on the
+    exact `h = 0..70 mm (dh=2.5)`, `x = -20..20 mm (dx=5.0)` grid, regularized by posterior SNR and
+    bounded within `+/-dz_delta_lim` of the neutral surface.
+    """
+    hs = np.arange(0.0, 70.01, 2.5)
+    xs = np.arange(-20.0, 20.01, 5.0)
+    v0 = basis["neutral_verts"]
+    em0 = 0.5 * (basis["pupil_L_neutral"] + basis["pupil_R_neutral"])
+    strip = np.where(
+        (np.abs(v0[:, 0] - em0[0]) < 26.0)
+        & (v0[:, 1] > em0[1] - 6.0)
+        & (v0[:, 1] < em0[1] + 78.0)
+        & (v0[:, 2] > em0[2] - 25.0)
+    )[0]
+    k_c = len(beta_coarse)
+    dq = basis["deltas_q"][:k_c, strip, :].astype(np.float64) * float(basis["delta_scale"])
+    v_neu = v0[strip]
+    v_per = v_neu + np.tensordot(beta_coarse, dq, axes=(0, 0))
+    pL_c = basis["pupil_L_neutral"] + beta_coarse @ basis["pupil_L_basis"][:k_c]
+    pR_c = basis["pupil_R_neutral"] + beta_coarse @ basis["pupil_R_basis"][:k_c]
+    em_c = 0.5 * (pL_c + pR_c)
+    bnorm_c = float(np.linalg.norm(beta_coarse))
+
+    rel_neu = v_neu - em0[None, :]
+    rel_per = v_per - em_c[None, :]
+
+    grid = np.full((len(hs), len(xs)), np.nan, dtype=np.float64)
+    for ih, h in enumerate(hs):
+        mh_n = np.abs(rel_neu[:, 1] - h) < 2.2
+        mh_p = np.abs(rel_per[:, 1] - h) < 2.2
+        w_post_h, lim_h = _compute_personal_dz_shrinkage(rms_norm_720, max_abs_yaw, h_mm=float(h), beta_norm=bnorm_c)
+        eff_lim = min(float(dz_delta_lim), lim_h)
+        for ix, x in enumerate(xs):
+            mn = mh_n & (np.abs(rel_neu[:, 0] - x) < 2.2)
+            mp = mh_p & (np.abs(rel_per[:, 0] - x) < 2.2)
+            if mn.any() and mp.any():
+                dz_n = float(rel_neu[mn, 2].max()) + ENTRANCE_PUPIL_DEPTH_OFFSET_MM
+                dz_p = float(rel_per[mp, 2].max()) + ENTRANCE_PUPIL_DEPTH_OFFSET_MM
+                dz_clamped = dz_n + float(np.clip(w_post_h * (dz_p - dz_n), -eff_lim, eff_lim))
+                grid[ih, ix] = float(np.clip(dz_clamped, -12.0, 26.0))
+            elif mn.any():
+                grid[ih, ix] = float(np.clip(float(rel_neu[mn, 2].max()) + ENTRANCE_PUPIL_DEPTH_OFFSET_MM, -12.0, 26.0))
+
+    # Fill any sparse border cells from nearest valid neighbor in row/column
+    for ih in range(len(hs)):
+        valid_cols = np.where(np.isfinite(grid[ih]))[0]
+        if len(valid_cols) > 0 and len(valid_cols) < len(xs):
+            for ix in range(len(xs)):
+                if not np.isfinite(grid[ih, ix]):
+                    nearest = valid_cols[int(np.argmin(np.abs(valid_cols - ix)))]
+                    grid[ih, ix] = grid[ih, nearest]
+    for ix in range(len(xs)):
+        valid_rows = np.where(np.isfinite(grid[:, ix]))[0]
+        if len(valid_rows) > 0 and len(valid_rows) < len(hs):
+            for ih in range(len(hs)):
+                if not np.isfinite(grid[ih, ix]):
+                    nearest = valid_rows[int(np.argmin(np.abs(valid_rows - ih)))]
+                    grid[ih, ix] = grid[nearest, ix]
+    grid = np.where(np.isfinite(grid), grid, 10.0)
+
+    return dict(
+        h0=float(hs[0]),
+        dh=2.5,
+        x0=float(xs[0]),
+        dx=5.0,
+        nh=int(len(hs)),
+        nx=int(len(xs)),
+        mean=np.round(grid, 2).tolist(),
+    )
+
+
+def solve_coarse_shape_from_views(
+    payload: dict,
+    basis_path: str | Path | None = None,
+    progress_cb: Callable[[str, int], None] | None = None,
+) -> dict:
+    """Run scale-free coarse GNM shape + focal-length BA on head-turn views (s fixed to 1.0).
+
+    Designed to run in the background while the user picks up the Third Eye ball:
+      - Eliminates the (scale, tz) gauge nullspace by fixing s=1.0 during Pass 1.
+      - Recovers dimensionless personal shape `beta_coarse` (K_coarse = min(15, K)),
+        focal length `f_coarse_px` (and optional `k1_coarse`), and per-view 6-DoF poses.
+      - Exports personal 22-point mid-face anchors (`personal_midface_anchors`) and a
+        quality-bounded personal forehead depth table (`personal_forehead_dz_table`)
+        for immediate use during the subsequent metric-scale ball step.
+      - Keeps `_BASIS_CACHE` warm so the follow-up `reconstruct_webcam_face(..., coarse_state=...)`
+        call skips `.npz` reload and Pass 1 completely.
+    """
+    resolved_bp = Path(basis_path) if basis_path else resolve_basis_path(payload.get("basis_model"))
+    bp_low = str(resolved_bp).lower()
+    basis_key = "gnm" if "gnm" in bp_low else ("flame" if "flame" in bp_low else "ict")
+    if progress_cb:
+        progress_cb("Solving background coarse 3D face shape...", 12)
+
+    n_modes = int(payload.get("n_modes", 45))
+    basis = load_ict_basis(resolved_bp, n_fit_modes=n_modes)
+    K = basis["K"]
+    k_coarse = min(15, K)
+
+    img_w = int(payload["img_w"])
+    img_h = int(payload["img_h"])
+    cx, cy = 0.5 * float(img_w), 0.5 * float(img_h)
+    intr = _resolve_session_intrinsics_prior(payload, img_w, img_h)
+    device_label = intr["device_label"]
+    prior = intr["prior"]
+    f_init = intr["f_init"]
+    k1_est = intr["k1_est"]
+    prior_w = intr["prior_w"]
+    session_f_vals = intr["session_f_vals"]
+    has_session_f_lock = intr["has_session_f_lock"]
+
+    card_cal = payload.get("card_calibration") or {}
+    gaze_mode = str(payload.get("gaze_mode") or card_cal.get("gaze_mode", "lens")).strip().lower()
+    vergence_offset_mm = _effective_ba_vergence_offset_mm(gaze_mode)
+
+    lm_ids = basis["lm_ids"]
+    lm_wts = basis["lm_wts"]
+    L = len(lm_ids)
+    lm_neutral = basis["lm_neutral"]
+    lm_normals = basis["lm_normals"]
+    lm_basis = basis["lm_basis"]
+    pL_neu, pR_neu = basis["pupil_L_neutral"], basis["pupil_R_neutral"]
+    pL_bas, pR_bas = basis["pupil_L_basis"], basis["pupil_R_basis"]
+
+    raw_views = list(payload.get("views") or [])
+    if not raw_views:
+        raise ValueError("No webcam keyframes provided for coarse shape solve.")
+
+    parsed_views: list[dict] = []
+    for idx_v, v in enumerate(raw_views):
+        lm_px_all = _to_pixel_landmarks(v["landmarks_2d"], img_w, img_h)
+        if len(lm_px_all) < 468:
+            raise ValueError(f"View {idx_v} has only {len(lm_px_all)} landmarks (need >= 468).")
+        pL_px, pR_px = _extract_iris_pixels(lm_px_all)
+        sil_raw = v.get("silhouette_contour")
+        sil_px = _to_pixel_landmarks(sil_raw, img_w, img_h) if (sil_raw is not None and len(sil_raw) >= 6) else None
+        parsed_views.append(
+            dict(
+                pose_tag=str(v.get("pose_tag", f"view_{idx_v}")),
+                lm_px=lm_px_all[lm_ids],
+                pupil_L_px=pL_px,
+                pupil_R_px=pR_px,
+                sil_px=sil_px,
+            )
+        )
+
+    V = len(parsed_views)
+    rvecs0 = []
+    tvecs0 = []
+    for pv in parsed_views:
+        rv, tv = _init_head_pose_pnp(lm_neutral, pv["lm_px"], f_init, cx, cy, k1_est)
+        rvecs0.append(rv)
+        tvecs0.append(tv)
+
+    view_lm_weights = []
+    view_yaws = []
+    for i, pv in enumerate(parsed_views):
+        R_i = Rotation.from_rotvec(rvecs0[i]).as_matrix()
+        n_cam_z = lm_normals @ R_i[2, :]
+        w_vis = np.clip((-n_cam_z - 0.12) / 0.35, 0.0, 1.0)
+        view_lm_weights.append(np.sqrt(lm_wts) * w_vis)
+        view_yaws.append(_yaw_deg_from_rvec(rvecs0[i]))
+
+    upper_sil_m = basis["sil_neutral"][:, 1] >= -18.0
+    sil_neutral = basis["sil_neutral"][upper_sil_m]
+    sil_normals = basis["sil_normals"][upper_sil_m]
+    sil_basis = basis["sil_basis"][:k_coarse, upper_sil_m, :]
+    px_norm_720 = 1280.0 / max(float(img_w), 320.0)
+
+    sil_med_cap = 13.5 if prior_w >= 0.30 else 20.0
+    sil_views = []
+    for i, pv in enumerate(parsed_views):
+        if pv["sil_px"] is None or len(pv["sil_px"]) < 6 or abs(view_yaws[i]) < 22.0:
+            continue
+        s0 = _profile_silhouette_residual(
+            sil_neutral, sil_normals, rvecs0[i], tvecs0[i], f_init, cx, cy, k1_est, pv["sil_px"], view_yaws[i]
+        )
+        if prior_w >= 0.30:
+            keep_bins = (s0 == 0.0) | (np.abs(s0) * px_norm_720 <= 45.0)
+            if int(np.sum(keep_bins)) < 6:
+                continue
+            if not bool(np.all(keep_bins)):
+                pv["sil_px"] = pv["sil_px"][keep_bins]
+                s0 = s0[keep_bins]
+        nz = np.abs(s0[s0 != 0.0])
+        if len(nz) >= 6 and float(np.median(nz)) * px_norm_720 <= sil_med_cap:
+            if prior_w < 0.30 or float(np.percentile(nz, 90)) * px_norm_720 <= 38.0:
+                sil_views.append(i)
+    sil_views_set = set(sil_views)
+
+    opt_k1 = V >= 7 and float(prior.get("hfov_deg_prior", 70.0)) >= 82.0
+    n_glob_c = k_coarse + (2 if opt_k1 else 1)  # [beta_coarse, log_f, (optional k1)] -- scale fixed to 1.0!
+    long_dim = float(max(img_w, img_h))
+
+    f_prior_hw = float(prior["f_px_prior"])
+    hw_prior_w = float(prior["prior_weight"])
+    use_hw_f_barrier = hw_prior_w >= 0.30
+    hw_f_deadzone = 0.038 if hw_prior_w >= 0.35 else 0.060
+
+    w_f_base = 24.0 if prior_w >= 0.30 else 12.0
+    w_f_reg = 28.0 if has_session_f_lock else (w_f_base * math.sqrt(max(prior_w, 0.05)))
+    w_k1_reg = 18.0
+    w_iris = 3.5
+    w_sil = 0.90
+    w_beta_reg = 1.65 * (1.0 + 0.05 * np.arange(k_coarse, dtype=np.float64))
+
+    lm_b2d = lm_basis[:k_coarse].reshape(k_coarse, L * 3)
+    sil_b2d = sil_basis.reshape(k_coarse, len(sil_neutral) * 3) if sil_views else None
+    pL_b = pL_bas[:k_coarse]
+    pR_b = pR_bas[:k_coarse]
+
+    view_slices: list[tuple[int, int]] = []
+    view_iris_axes: list[tuple[np.ndarray, np.ndarray] | None] = []
+    cur_off = 0
+    for i, pv in enumerate(parsed_views):
+        v_start = cur_off
+        cur_off += 2 * L
+        use_iris_v = abs(view_yaws[i]) < 28.0 and pv["pupil_L_px"] is not None and pv["pupil_R_px"] is not None
+        if use_iris_v:
+            cur_off += 4
+            dp_obs = np.asarray(pv["pupil_L_px"], dtype=np.float64) - np.asarray(pv["pupil_R_px"], dtype=np.float64)
+            dn_obs = float(np.linalg.norm(dp_obs))
+            u_eye = (dp_obs / dn_obs) if dn_obs > 4.0 else np.array([1.0, 0.0], dtype=np.float64)
+            v_eye = np.array([-u_eye[1], u_eye[0]], dtype=np.float64)
+            view_iris_axes.append((u_eye, v_eye))
+        else:
+            view_iris_axes.append(None)
+        if i in sil_views_set:
+            cur_off += len(pv["sil_px"])
+        view_slices.append((v_start, cur_off))
+
+    eye_depth_head_vec = np.array([0.0, 0.0, ENTRANCE_PUPIL_DEPTH_OFFSET_MM + vergence_offset_mm], dtype=np.float64)
+
+    lb_c = np.full(n_glob_c + 6 * V, -np.inf)
+    ub_c = np.full_like(lb_c, np.inf)
+    lb_c[:k_coarse], ub_c[:k_coarse] = -2.5, 2.5
+    if has_session_f_lock:
+        f_tol = 0.020 if len(session_f_vals) >= 2 else 0.030
+        lb_c[k_coarse] = math.log(max(0.45 * long_dim, f_init * (1.0 - f_tol)))
+        ub_c[k_coarse] = math.log(min(2.25 * long_dim, f_init * (1.0 + f_tol)))
+    else:
+        lb_c[k_coarse], ub_c[k_coarse] = math.log(0.45 * long_dim), math.log(2.25 * long_dim)
+    if opt_k1:
+        lb_c[k_coarse + 1], ub_c[k_coarse + 1] = max(-0.26, k1_est - 0.16), min(0.10, k1_est + 0.12)
+
+    def residuals(x: np.ndarray) -> np.ndarray:
+        beta = x[:k_coarse]
+        f_cur = math.exp(x[k_coarse])
+        k1_cur = float(x[k_coarse + 1]) if opt_k1 else k1_est
+
+        lm_3d = lm_neutral + (beta @ lm_b2d).reshape(L, 3)
+        pL_3d = pL_neu + beta @ pL_b
+        pR_3d = pR_neu + beta @ pR_b
+        eyes_target = np.vstack([pL_3d - eye_depth_head_vec, pR_3d - eye_depth_head_vec])
+        sil_3d = (sil_neutral + (beta @ sil_b2d).reshape(-1, 3)) if sil_views_set else None
+
+        parts: list[np.ndarray] = []
+        for i, pv in enumerate(parsed_views):
+            off = n_glob_c + 6 * i
+            rv = x[off:off + 3]
+            tv = x[off + 3:off + 6]
+            R_i_cur = _rotvec_to_matrix(rv)
+            proj, _ = _project_points_R(lm_3d, R_i_cur, tv, f_cur, cx, cy, k1_cur)
+            diff = (proj - pv["lm_px"]) * (view_lm_weights[i][:, None] * px_norm_720)
+            parts.append(diff.ravel())
+
+            axes_i = view_iris_axes[i]
+            if axes_i is not None:
+                u_eye_i, v_eye_i = axes_i
+                w_par = (w_iris if abs(view_yaws[i]) < 16.0 else 2.2) * px_norm_720
+                w_perp = 0.15 * w_par
+                e_proj, _ = _project_points_R(eyes_target, R_i_cur, tv, f_cur, cx, cy, k1_cur)
+                dL = e_proj[0] - pv["pupil_L_px"]
+                dR = e_proj[1] - pv["pupil_R_px"]
+                parts.append(np.array([
+                    float(dL[0] * u_eye_i[0] + dL[1] * u_eye_i[1]) * w_par,
+                    float(dL[0] * v_eye_i[0] + dL[1] * v_eye_i[1]) * w_perp,
+                    float(dR[0] * u_eye_i[0] + dR[1] * u_eye_i[1]) * w_par,
+                    float(dR[0] * v_eye_i[0] + dR[1] * v_eye_i[1]) * w_perp,
+                ], dtype=np.float64))
+
+            if sil_3d is not None and i in sil_views_set:
+                s_res = _profile_silhouette_residual(
+                    sil_3d, sil_normals, rv, tv, f_cur, cx, cy, k1_cur, pv["sil_px"], view_yaws[i],
+                    R=R_i_cur,
+                )
+                if len(s_res) > 0:
+                    parts.append(s_res * (w_sil * px_norm_720))
+
+        parts.append(w_beta_reg * beta)
+        parts.append(np.full(8, w_f_reg * (x[k_coarse] - math.log(f_init)) / math.sqrt(8.0), dtype=np.float64))
+        if use_hw_f_barrier:
+            d_hw = x[k_coarse] - math.log(f_prior_hw)
+            exc = max(0.0, abs(d_hw) - hw_f_deadzone)
+            bar_val = math.copysign(850.0 * exc * exc, d_hw) if exc > 0.0 else 0.0
+            parts.append(np.full(64, bar_val, dtype=np.float64))
+        if opt_k1:
+            parts.append(np.full(4, w_k1_reg * (k1_cur - k1_est) / 2.0, dtype=np.float64))
+        return np.concatenate(parts)
+
+    res_cache: list = [None, None]
+
+    def residuals_cached(x: np.ndarray) -> np.ndarray:
+        r = residuals(x)
+        res_cache[0] = x.copy()
+        res_cache[1] = r
+        return r
+
+    def jac_block_fd(x: np.ndarray) -> np.ndarray:
+        r0 = res_cache[1] if (res_cache[0] is not None and np.array_equal(x, res_cache[0])) else residuals(x)
+        J = np.zeros((len(r0), len(x)), dtype=np.float64)
+        sign_x = np.where(x >= 0.0, 1.0, -1.0)
+        default_h = 1.4901161193847656e-8 * sign_x * np.maximum(1.0, np.abs(x))
+        h_vec = 3e-5 * sign_x * np.abs(x)
+        h_vec = np.where((x + h_vec) - x == 0.0, default_h, h_vec)
+        out_of_b = (x + h_vec > ub_c) | (x + h_vec < lb_c)
+        h_vec = np.where(out_of_b, -h_vec, h_vec)
+        x_work = x.copy()
+
+        for j in range(n_glob_c):
+            xj = float(x[j])
+            x_pert = xj + float(h_vec[j])
+            dx = x_pert - xj
+            x_work[j] = x_pert
+            J[:, j] = (residuals(x_work) - r0) / dx
+            x_work[j] = xj
+
+        for d in range(6):
+            dxs = np.empty(V, dtype=np.float64)
+            for i in range(V):
+                col = n_glob_c + 6 * i + d
+                xc = float(x[col])
+                x_pert = xc + float(h_vec[col])
+                dxs[i] = x_pert - xc
+                x_work[col] = x_pert
+            diff_r = residuals(x_work) - r0
+            for i in range(V):
+                col = n_glob_c + 6 * i + d
+                s0, s1 = view_slices[i]
+                J[s0:s1, col] = diff_r[s0:s1] / dxs[i]
+                x_work[col] = x[col]
+        return J
+
+    glob_init = [math.log(f_init)] + ([k1_est] if opt_k1 else [])
+    x0_parts = [np.zeros(k_coarse, dtype=np.float64), np.array(glob_init, dtype=np.float64)]
+    for i in range(V):
+        x0_parts.append(np.concatenate([rvecs0[i], tvecs0[i]]))
+    x0_c = np.concatenate(x0_parts)
+    x0_c[:n_glob_c] = np.clip(x0_c[:n_glob_c], lb_c[:n_glob_c] + 1e-5, ub_c[:n_glob_c] - 1e-5)
+
+    if progress_cb:
+        progress_cb("Running scale-free coarse GNM bundle adjustment...", 45)
+
+    sol_c = least_squares(
+        residuals_cached,
+        x0_c,
+        jac=jac_block_fd,
+        bounds=(lb_c, ub_c),
+        method="trf",
+        loss="soft_l1",
+        f_scale=2.2,
+        x_scale="jac",
+        xtol=1e-4,
+        ftol=1e-4,
+        max_nfev=25,
+    )
+
+    beta_c = sol_c.x[:k_coarse]
+    f_c = float(math.exp(sol_c.x[k_coarse]))
+    k1_c = float(sol_c.x[k_coarse + 1]) if opt_k1 else k1_est
+    hfov_c_deg = math.degrees(2.0 * math.atan(0.5 * float(img_w) / f_c))
+
+    lm_3d_c = lm_neutral + (beta_c @ lm_b2d).reshape(L, 3)
+    per_view_rms: list[float] = []
+    view_poses_out: list[dict] = []
+    for i, pv in enumerate(parsed_views):
+        off = n_glob_c + 6 * i
+        rv = sol_c.x[off:off + 3]
+        tv = sol_c.x[off + 3:off + 6]
+        proj, _ = _project_points(lm_3d_c, rv, tv, f_c, cx, cy, k1_c)
+        vis_m = view_lm_weights[i] > 0.25
+        if vis_m.any():
+            d2_px = np.sum((proj[vis_m] - pv["lm_px"][vis_m]) ** 2, axis=1)
+            w2 = view_lm_weights[i][vis_m] ** 2
+            per_view_rms.append(float(np.sqrt(np.sum(w2 * d2_px) / max(float(np.sum(w2)), 1e-9))))
+        view_poses_out.append(
+            dict(
+                pose_tag=pv["pose_tag"],
+                rvec=[round(float(v), 6) for v in rv],
+                tvec=[round(float(v), 4) for v in tv],
+                yaw_deg=round(float(_yaw_deg_from_rvec(rv)), 2),
+            )
+        )
+
+    lm_rms_px = round(float(np.mean(per_view_rms)) if per_view_rms else 0.0, 2)
+    rms_norm_720 = round(float(lm_rms_px * px_norm_720), 2)
+    max_abs_yaw = max((abs(vp["yaw_deg"]) for vp in view_poses_out), default=0.0)
+
+    _, dz_delta_lim = _compute_personal_dz_shrinkage(
+        rms_norm_720, max_abs_yaw, h_mm=34.0, beta_norm=float(np.linalg.norm(beta_c))
+    )
+
+    quality_ok = bool(max_abs_yaw >= 22.0 and rms_norm_720 <= 5.5)
+    personal_midface = _extract_personal_midface_anchors(basis, beta_c)
+    personal_dz_table = _build_personal_forehead_dz_table(
+        basis, beta_c, dz_delta_lim=dz_delta_lim, rms_norm_720=rms_norm_720, max_abs_yaw=max_abs_yaw
+    )
+
+    if progress_cb:
+        progress_cb("Coarse 3D face geometry ready for metric scale lock", 100)
+
+    return dict(
+        version="v3_coarse_1",
+        basis_key=basis_key,
+        img_w=int(img_w),
+        img_h=int(img_h),
+        device_label=device_label,
+        k_coarse=int(k_coarse),
+        K=int(K),
+        beta_coarse=[round(float(b), 6) for b in beta_c],
+        f_coarse_px=round(f_c, 3),
+        hfov_coarse_deg=round(hfov_c_deg, 2),
+        k1_coarse=round(k1_c, 6),
+        opt_k1=bool(opt_k1),
+        view_poses=view_poses_out,
+        landmark_rms_px=lm_rms_px,
+        landmark_rms_720p_px=rms_norm_720,
+        max_abs_yaw_deg=round(float(max_abs_yaw), 2),
+        n_views=int(V),
+        n_silhouette_views=int(len(sil_views)),
+        quality_ok=quality_ok,
+        dz_delta_lim_mm=round(float(dz_delta_lim), 2),
+        cam_intrinsics=dict(f=round(f_c, 3), cx=cx, cy=cy, k1=round(k1_c, 6)),
+        personal_midface_anchors=personal_midface,
+        personal_forehead_dz_table=personal_dz_table,
+    )
+
+
+def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
+                            basis_path: str | Path | None = None,
+                            progress_cb: Callable[[str, int], None] | None = None) -> dict:
+    """Reconstruct a metric 3D face mesh from guided multi-view webcam keyframes + forehead card.
+
+    Writes `fused_face_native.ply`, `fused_face_preview.ply`, and `fusion_report.json`
+    into `out_dir`, returning the exact `fusion_report` dict expected by Steps 3 & 4!
+    """
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    resolved_bp = Path(basis_path) if basis_path else resolve_basis_path(payload.get("basis_model"))
+    bp_low = str(resolved_bp).lower()
+    basis_label = (
+        "Google GNM v4" if "gnm" in bp_low else ("FLAME 2023 Open" if "flame" in bp_low else "ICT-FaceKit")
+    )
+    if progress_cb:
+        progress_cb(f"Loading {basis_label} parametric basis...", 8)
+
+    n_modes = int(payload.get("n_modes", 45))
+    basis = load_ict_basis(resolved_bp, n_fit_modes=n_modes)
+    K = basis["K"]
+
+    img_w = int(payload["img_w"])
+    img_h = int(payload["img_h"])
+    cx, cy = 0.5 * float(img_w), 0.5 * float(img_h)
+    basis_key = "gnm" if "gnm" in bp_low else ("flame" if "flame" in bp_low else "ict")
+
+    # 1. Lookup webcam prior & optionally refine (f, k1) from multi-angle card tilt frames
+    intr = _resolve_session_intrinsics_prior(payload, img_w, img_h)
+    device_label = intr["device_label"]
+    prior = intr["prior"]
+    f_init = intr["f_init"]
+    k1_est = intr["k1_est"]
+    prior_w = intr["prior_w"]
+    session_f_vals = intr["session_f_vals"]
+    has_session_f_lock = intr["has_session_f_lock"]
 
     card_cal = payload.get("card_calibration") or {}
     raw_ref_type = str(card_cal.get("ref_type", "card")).strip().lower()
@@ -1564,7 +2165,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
     card_shots_raw = card_cal.get("card_shots") or []
     extra_quads = card_cal.get("extra_card_quads_px") or []
     gaze_mode = str(card_cal.get("gaze_mode", "lens")).strip().lower()
-    vergence_offset_mm = 0.0 if gaze_mode == "far" else EYE_ROTATION_CENTER_OFFSET_MM
+    vergence_offset_mm = _effective_ba_vergence_offset_mm(gaze_mode)
     raw_card_samples = card_cal.get("card_ipd_samples_mm") or []
     card_ipd_samples_mm = [
         float(v) for v in raw_card_samples
@@ -1586,9 +2187,16 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
     pL_bas, pR_bas = basis["pupil_L_basis"], basis["pupil_R_basis"]
     fh_neu, fh_bas = basis["fh_neutral"], basis["fh_basis"]
 
-    # On card_calibration / sphere frames, forehead landmarks are occluded -> mask forehead/brow weights!
-    _FOREHEAD_BROW_IDS = {10, 151, 109, 67, 103, 54, 21, 108, 69, 104, 68, 338, 297, 332, 284, 251, 337, 299, 333, 298, 9, 8}
+    # On card_calibration / sphere frames, upper forehead + medial glabella landmarks (|X| <= 18 mm) are occluded
+    # by the 40 mm ball / ID-1 card and top-tab fingers, while outer lateral brows + mid/lower face remain visible
+    # and preserve the full ~115 mm vertical pitch baseline!
+    _FOREHEAD_BROW_IDS = {
+        10, 151, 109, 67, 103, 54, 21, 108, 69, 104, 68, 338, 297, 332, 284, 251, 337, 299, 333, 298, 9, 8,
+    }
+    if ref_type == "sphere" or (sphere_circle_top is not None and len(sphere_circle_top) >= 3):
+        _FOREHEAD_BROW_IDS = _FOREHEAD_BROW_IDS | {107, 336, 55, 285}
     is_fh_lm = np.array([int(i) in _FOREHEAD_BROW_IDS for i in lm_ids], dtype=bool)
+    cal_pnp_mask = ~is_fh_lm
 
     # Parse optional multi-shot multi-distance card OR sphere calibration frames (filtering excluded/invalid shots)
     parsed_card_shots: list[dict] = []
@@ -1758,7 +2366,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
             )
             if not sp.get("third_eye_exact") or sp.get("contact_mm") is None:
                 continue
-            rv_a, _ = _init_head_pose_pnp(lm_neutral[~is_fh_lm], sh["lm_px"][~is_fh_lm], f_init, cx, cy, k1_est)
+            rv_a, _ = _init_head_pose_pnp(lm_neutral[cal_pnp_mask], sh["lm_px"][cal_pnp_mask], f_init, cx, cy, k1_est)
             R_a = Rotation.from_rotvec(rv_a).as_matrix()
             # 3-iteration fixed-point solve for (x_h, h) + local forehead dz (removes +0.71 mm broad-patch h bias!)
             dz_it = float(np.clip((R_a @ (eye_mid_0 - fh_neu))[2] + ENTRANCE_PUPIL_DEPTH_OFFSET_MM, -6.0, 26.0))
@@ -1786,7 +2394,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                 contact_anchor_info = dict(contact_x_mm=round(x_med, 2), contact_h_mm=round(h_med, 2), n_shots=len(offs))
 
     if parsed_card_shots:
-        non_fh_mask = ~is_fh_lm
+        non_fh_mask = cal_pnp_mask
         card_shot_evals: list[dict] = []
         for sh in parsed_card_shots:
             rv_s, tv_s = _init_head_pose_pnp(
@@ -1808,7 +2416,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                 info_s = _estimate_sphere_far_ipd(
                     sh, cpose_s, R_s, f_init, dz_cam, pL_neu, pR_neu,
                     vergence_offset_mm=vergence_offset_mm,
-                    cx=cx, cy=cy, k1=k1_est,
+                    cx=cx, cy=cy, k1=k1_est, gaze_mode=gaze_mode,
                 )
             else:
                 cpose_s = solve_single_card_pose(sh["card_corners_px"], f_init, cx, cy, k1_est)
@@ -1822,7 +2430,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                 info_s = _estimate_card_far_ipd(
                     sh, cpose_s, R_s, f_init, dz_cam, pL_neu, pR_neu,
                     vergence_offset_mm=vergence_offset_mm,
-                    cx=cx, cy=cy, k1=k1_est,
+                    cx=cx, cy=cy, k1=k1_est, gaze_mode=gaze_mode,
                 )
             sh["rvec0"] = rv_s
             sh["tvec0"] = tv_s
@@ -1839,6 +2447,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
 
     # Include the forehead calibration frame itself as a view if its landmarks were passed separately
     card_view_idx: int | None = None
+    inserted_card_view = False
     for i, pv in enumerate(parsed_views):
         if pv["is_card_frame"] and (pv["card_corners_px"] is not None or pv.get("sphere_circle_px") is not None):
             card_view_idx = i
@@ -1867,6 +2476,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                 ),
             )
             card_view_idx = 0
+            inserted_card_view = True
         elif (has_card or has_sphere) and card_cal.get("landmarks_2d") is not None:
             lm_card_all = _to_pixel_landmarks(card_cal["landmarks_2d"], img_w, img_h)
             pL_c, pR_c = _extract_iris_pixels(lm_card_all)
@@ -1887,6 +2497,49 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                 ),
             )
             card_view_idx = 0
+            inserted_card_view = True
+
+    # Validate optional background coarse_state (v3 Head-Turn-First warm start)
+    raw_coarse = payload.get("coarse_state")
+    valid_coarse: dict | None = None
+    beta_warm_full: np.ndarray | None = None
+    f_warm: float | None = None
+    k1_warm: float | None = None
+    if isinstance(raw_coarse, dict) and raw_coarse.get("version") == "v3_coarse_1":
+        c_poses = raw_coarse.get("view_poses") or []
+        c_beta = raw_coarse.get("beta_coarse") or []
+        if (
+            raw_coarse.get("basis_key") == basis_key
+            and int(raw_coarse.get("img_w", 0)) == img_w
+            and int(raw_coarse.get("img_h", 0)) == img_h
+            and len(c_poses) == len(raw_views)
+            and len(c_beta) > 0
+            and all(
+                str(c_poses[j].get("pose_tag", "")) == str(raw_views[j].get("pose_tag", f"view_{j}"))
+                for j in range(len(raw_views))
+            )
+        ):
+            try:
+                b_arr = np.asarray(c_beta, dtype=np.float64)
+                f_c_val = float(raw_coarse["f_coarse_px"])
+                k1_c_val = float(raw_coarse.get("k1_coarse", k1_est))
+                if (
+                    np.all(np.isfinite(b_arr))
+                    and math.isfinite(f_c_val)
+                    and 0.45 * max(img_w, img_h) <= f_c_val <= 2.25 * max(img_w, img_h)
+                    and math.isfinite(k1_c_val)
+                ):
+                    beta_warm_full = np.zeros(K, dtype=np.float64)
+                    k_copy = min(K, len(b_arr))
+                    beta_warm_full[:k_copy] = np.clip(b_arr[:k_copy], -2.45, 2.45)
+                    f_warm = f_c_val
+                    k1_warm = k1_c_val
+                    valid_coarse = raw_coarse
+            except Exception:
+                valid_coarse = None
+                beta_warm_full = None
+                f_warm = None
+                k1_warm = None
 
     if not card_shots_raw:
         if card_view_idx is not None:
@@ -1902,16 +2555,29 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
     if progress_cb:
         progress_cb(f"Initializing 6-DoF head poses across {V} views...", 25)
 
-    # 3. Stage 1: Initial per-view PnP on neutral face
+    # 3. Stage 1: Initial per-view PnP on neutral face (or reuse converged coarse_state poses!)
     rvecs0 = []
     tvecs0 = []
+    coarse_view_offset = 1 if inserted_card_view else 0
+    lm_init_3d = (
+        (lm_neutral + (beta_warm_full @ lm_basis.reshape(K, L * 3)).reshape(L, 3))
+        if (valid_coarse is not None and beta_warm_full is not None)
+        else lm_neutral
+    )
+    f_pnp_init = f_warm if (valid_coarse is not None and f_warm is not None) else f_init
+    k1_pnp_init = k1_warm if (valid_coarse is not None and k1_warm is not None) else k1_est
     for i, pv in enumerate(parsed_views):
-        if pv.get("_pre_rvec0") is not None and pv.get("_pre_tvec0") is not None:
+        c_idx = i - coarse_view_offset
+        if valid_coarse is not None and not pv["is_card_frame"] and 0 <= c_idx < len(valid_coarse["view_poses"]):
+            vp_c = valid_coarse["view_poses"][c_idx]
+            rv = np.asarray(vp_c["rvec"], dtype=np.float64)
+            tv = np.asarray(vp_c["tvec"], dtype=np.float64)
+        elif pv.get("_pre_rvec0") is not None and pv.get("_pre_tvec0") is not None and valid_coarse is None:
             rv, tv = pv["_pre_rvec0"].copy(), pv["_pre_tvec0"].copy()
         else:
-            # Use non-occluded landmarks for initial PnP
-            use_m = ~is_fh_lm if pv["is_card_frame"] else np.ones(L, dtype=bool)
-            rv, tv = _init_head_pose_pnp(lm_neutral[use_m], pv["lm_px"][use_m], f_init, cx, cy, k1_est)
+            # Use non-occluded rigid mid-face landmarks for initial PnP on calibration frame
+            use_m = cal_pnp_mask if pv["is_card_frame"] else np.ones(L, dtype=bool)
+            rv, tv = _init_head_pose_pnp(lm_init_3d[use_m], pv["lm_px"][use_m], f_pnp_init, cx, cy, k1_pnp_init)
         rvecs0.append(rv)
         tvecs0.append(tv)
 
@@ -1942,9 +2608,14 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
             card_pose_init = solve_single_card_pose(
                 pv_c["card_corners_px"], f_init, cx, cy, k1_est
             )
-        # Distance ratio between true forehead contact depth and neutral-face PnP forehead depth
+        # Distance ratio between true forehead contact depth and PnP forehead depth
         R_c = Rotation.from_rotvec(rvecs0[card_view_idx]).as_matrix()
-        fh_cam_neutral = R_c @ fh_neu + tvecs0[card_view_idx]
+        fh_for_s0 = (
+            (fh_neu + np.clip(beta_warm_full @ fh_bas, -8.0, 8.0))
+            if (valid_coarse is not None and beta_warm_full is not None)
+            else fh_neu
+        )
+        fh_cam_neutral = R_c @ fh_for_s0 + tvecs0[card_view_idx]
         z_face_fh = float(fh_cam_neutral[2])
         if active_sphere_circle is not None:
             z_card = float(card_pose_init["card_z_mm"])  # already Z_center + R_sph = forehead plane!
@@ -1965,7 +2636,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
             card_ipd_info = _estimate_sphere_far_ipd(
                 pv_c, card_pose_init, R_c, f_init, brow_to_ep_dz0, pL_neu, pR_neu,
                 vergence_offset_mm=vergence_offset_mm,
-                cx=cx, cy=cy, k1=k1_est,
+                cx=cx, cy=cy, k1=k1_est, gaze_mode=gaze_mode,
             )
             if card_ipd_info is not None:
                 card_est_ipd_mm = card_ipd_info["far_ipd_mm"]
@@ -1982,7 +2653,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
             card_ipd_info = _estimate_card_far_ipd(
                 pv_c, card_pose_init, R_c, f_init, brow_to_cornea_dz0, pL_neu, pR_neu,
                 vergence_offset_mm=vergence_offset_mm,
-                cx=cx, cy=cy, k1=k1_est,
+                cx=cx, cy=cy, k1=k1_est, gaze_mode=gaze_mode,
             )
             if card_ipd_info is not None:
                 card_est_ipd_mm = card_ipd_info["far_ipd_mm"]
@@ -2024,16 +2695,30 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
 
     # Identify which views have usable, geometrically sane profile silhouettes
     # (filters out messy background segmentation masks in dim/backlit rooms automatically!)
+    sil_med_cap = 13.5 if prior_w >= 0.30 else 20.0
+    sil_init_3d = s_init * (
+        (sil_neutral + (beta_warm_full @ sil_basis.reshape(K, -1)).reshape(-1, 3))
+        if (valid_coarse is not None and beta_warm_full is not None)
+        else sil_neutral
+    )
     sil_views = []
     for i, pv in enumerate(parsed_views):
         if pv["sil_px"] is None or len(pv["sil_px"]) < 6 or abs(view_yaws[i]) < 22.0:
             continue
         s0 = _profile_silhouette_residual(
-            sil_neutral * s_init, sil_normals, rvecs0[i], tvecs0[i], f_init, cx, cy, k1_est, pv["sil_px"], view_yaws[i]
+            sil_init_3d, sil_normals, rvecs0[i], tvecs0[i], f_pnp_init, cx, cy, k1_pnp_init, pv["sil_px"], view_yaws[i]
         )
+        if prior_w >= 0.30:
+            keep_bins = (s0 == 0.0) | (np.abs(s0) * px_norm_720 <= 45.0)
+            if int(np.sum(keep_bins)) < 6:
+                continue
+            if not bool(np.all(keep_bins)):
+                pv["sil_px"] = pv["sil_px"][keep_bins]
+                s0 = s0[keep_bins]
         nz = np.abs(s0[s0 != 0.0])
-        if len(nz) >= 6 and float(np.median(nz)) * px_norm_720 <= 20.0:
-            sil_views.append(i)
+        if len(nz) >= 6 and float(np.median(nz)) * px_norm_720 <= sil_med_cap:
+            if prior_w < 0.30 or float(np.percentile(nz, 90)) * px_norm_720 <= 38.0:
+                sil_views.append(i)
 
     # Parameter vector: [beta (K_use), log_s (1), log_f (1), optional k1 (1 if V >= 7), poses (V * 6), optional card_pose (6)]
     has_sphere_opt = card_view_idx is not None and active_sphere_circle is not None and card_pose_init is not None
@@ -2042,22 +2727,33 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
     n_glob = K + (3 if opt_k1 else 2)
     long_dim = float(max(img_w, img_h))
 
+    # Smooth C1 deadzone barrier for matched hardware webcams when no 4-corner planar card homography
+    # anchors f (sphere / known-IPD / coarse solves): zero value & zero Jacobian inside +/-3.8% physical
+    # VCM autofocus-breathing tolerance; strongly prevents monocular 80-90 deg HFOV collapse.
+    f_prior_hw = float(prior["f_px_prior"])
+    hw_prior_w = float(prior["prior_weight"])
+    use_hw_f_barrier = (
+        (hw_prior_w >= 0.30)
+        and (not has_card_pose_opt)
+        and not (card_tilt_report and card_tilt_report.get("refined_from_card_tilt"))
+    )
+    hw_f_deadzone = 0.038 if hw_prior_w >= 0.35 else 0.060
+
     # Regularization weights (calibrated in 720p pixel-equivalent residual units)
     # Realistic MAP prior on PCA modes (beta ~ N(0, I)) prevents noisy views from chasing extreme modes
     w_scale_reg = 0.6
-    w_f_base = 20.0 if prior_w >= 0.30 else 12.0
-    w_f_reg = 24.0 if has_session_f_lock else (w_f_base * math.sqrt(max(prior_w, 0.05)))
+    w_f_base = (30.0 if has_sphere_opt else 20.0) if prior_w >= 0.30 else 12.0
+    w_f_reg = 28.0 if has_session_f_lock else (w_f_base * math.sqrt(max(prior_w, 0.05)))
     w_k1_reg = 24.0 if (card_tilt_report and card_tilt_report.get("refined_from_card_tilt")) else 18.0
     w_iris = 3.5
     w_sil = 0.90
     w_card_corners = 4.5  # Exact 4-corner card reprojection inside joint BA (smooth d/df!)
     w_card_plane = 3.5    # Soft forehead depth tie for 6-DoF free card pose
     # In sphere mode, card_z_mm has no separate 6-DoF pose variable and d(fh_cam[2])/d(log s_g) ~= 475 mm
-    # is 7.4x larger than d(IPD)/d(log s_g) ~= 64.5 mm; keep viewing-distance tie gentle so outer-cheek MP crop
-    # bias never overrides the calibrated 40 mm sphere + sub-pixel pupil IPD or drives f_cur drift!
-    w_sphere_plane = 0.35
+    # is 7.4x larger than d(IPD)/d(log s_g) ~= 64.5 mm; keep viewing-distance tie balanced with multi-view 3D cross-check.
+    w_sphere_plane = 0.65
     w_card_ipd = 0.0 if known_ipd_mm is not None else 7.5
-    w_sphere_ipd = 0.0 if known_ipd_mm is not None else 14.0
+    w_sphere_ipd = 0.0 if known_ipd_mm is not None else 11.0
     w_known_ipd = 12.0    # Replicated across 16 entries so explicit known IPD is strictly respected under soft_l1
 
     card_quad_ordered = card_pose_init["quad_ordered"] if has_card_pose_opt else None
@@ -2100,11 +2796,11 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
         (23 + card_tie_extra) if has_card_pose_opt else ((12 + card_tie_extra) if has_sphere_opt else 0)
     )
 
-    # Exact 3D eyeball rotation-center / entrance-pupil depth offset in GNM head space (+Z_head points forward):
-    # - Under camera-lens gaze (`gaze_mode != "far"`), the entrance pupil, 3D eyeball rotation center C_rot
-    #   (3.0537 + 10.4463 = 13.5000 mm behind cornea), and camera pinhole (0,0,0) are collinear across all yaws/pitches!
-    # - Under parallel far gaze (`gaze_mode == "far"`), entrance pupil sits 3.0537 mm behind corneal dome.
-    eye_depth_head_vec = np.array([0.0, 0.0, ENTRANCE_PUPIL_DEPTH_OFFSET_MM + vergence_offset_mm], dtype=np.float64)
+    z_ep_nom_ba = 460.0
+    if card_ipd_info is not None and card_ipd_info.get("card_dist_mm") is not None:
+        z_ep_nom_ba = float(card_ipd_info["card_dist_mm"]) + float(card_ipd_info.get("brow_to_cornea_dz_mm") or 11.6)
+    vergence_ba_mm = _effective_ba_vergence_offset_mm(gaze_mode, z_ep_nom_mm=z_ep_nom_ba)
+    eye_depth_head_vec = np.array([0.0, 0.0, ENTRANCE_PUPIL_DEPTH_OFFSET_MM + vergence_ba_mm], dtype=np.float64)
 
     target_ipd_ref = [card_est_ipd_mm]
 
@@ -2242,10 +2938,16 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                 parts.append(np.full(16, (cur_ipd - known_ipd_mm) * w_known_ipd / 4.0, dtype=np.float64))
 
             # E. Statistical priors (MAP regularization)
-            # Replicate focal-length & distortion priors so soft_l1 cannot cap them against 2,800 landmark residuals
+            # Replicate focal-length & distortion priors so soft_l1 stays quadratic across realistic lens shifts
             parts.append(w_beta_reg_u * beta)
             parts.append(np.array([w_scale_reg * x[k_use]], dtype=np.float64))
-            parts.append(np.full(8, w_f_reg * (x[k_use + 1] - math.log(f_init)) / math.sqrt(8.0), dtype=np.float64))
+            n_f_rep = 16 if has_sphere_opt else 8
+            parts.append(np.full(n_f_rep, w_f_reg * (x[k_use + 1] - math.log(f_init)) / math.sqrt(float(n_f_rep)), dtype=np.float64))
+            if use_hw_f_barrier:
+                d_hw = x[k_use + 1] - math.log(f_prior_hw)
+                exc = max(0.0, abs(d_hw) - hw_f_deadzone)
+                bar_val = math.copysign(850.0 * exc * exc, d_hw) if exc > 0.0 else 0.0
+                parts.append(np.full(64, bar_val, dtype=np.float64))
             if opt_k1:
                 parts.append(np.full(4, w_k1_reg * (k1_cur - k1_est) / 2.0, dtype=np.float64))
             return np.concatenate(parts)
@@ -2370,18 +3072,14 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                 p1_view_rms.append(float(np.sqrt(np.sum(wv2 * err2) / w_sum)) * px_norm_720)
         p1_rms_720 = float(np.mean(p1_view_rms)) if p1_view_rms else 4.0
         max_abs_yaw_p1 = max((abs(y) for y in view_yaws), default=0.0)
-        if max_abs_yaw_p1 >= 28.0:
-            q_frac = float(np.clip((5.5 - p1_rms_720) / (5.5 - 3.8), 0.0, 1.0))
-            dz_delta_lim = 2.5 + 4.0 * q_frac  # 6.5 mm when rms <= 3.8 px; ramps down to 2.5 mm at >= 5.5 px
-        elif max_abs_yaw_p1 >= 22.0:
-            q_frac = float(np.clip((5.0 - p1_rms_720) / (5.0 - 3.5), 0.0, 1.0))
-            dz_delta_lim = 2.5 + 2.0 * q_frac
-        else:
-            dz_delta_lim = 2.5
+        h_anc_mm = float(contact_anchor_info["contact_h_mm"]) if contact_anchor_info is not None else 34.0
+        w_dz_post, dz_delta_lim = _compute_personal_dz_shrinkage(
+            p1_rms_720, max_abs_yaw_p1, h_mm=h_anc_mm, beta_norm=float(np.linalg.norm(beta_p1_full))
+        )
 
         if inlier_card_shots:
             # Re-evaluate across ALL inlier card/sphere shots, each with its own camera-space head pitch R_s!
-            non_fh_mask = ~is_fh_lm
+            non_fh_mask = cal_pnp_mask
             lm_p1_nonfh = lm_3d_p1[non_fh_mask]
             primary_shot_idx = parsed_views[card_view_idx].get("_card_shot_index")
             p2_evals: list[dict] = []
@@ -2406,7 +3104,9 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                     dz_raw_s = float((R_s_p1 @ (eye_mid_p1 - fh_p1))[2])
                     dz_personal_s = float(
                         np.clip(
-                            dz_neu_s + np.clip(dz_raw_s - dz_neu_s, -dz_delta_lim, dz_delta_lim) + ENTRANCE_PUPIL_DEPTH_OFFSET_MM,
+                            dz_neu_s
+                            + np.clip(w_dz_post * (dz_raw_s - dz_neu_s), -dz_delta_lim, dz_delta_lim)
+                            + ENTRANCE_PUPIL_DEPTH_OFFSET_MM,
                             -6.0,
                             26.0,
                         )
@@ -2418,7 +3118,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                     info_s_p2 = _estimate_sphere_far_ipd(
                         sh, cpose_s_p1, R_s_p1, f_p1, dz_personal_s, pL_p1, pR_p1,
                         vergence_offset_mm=vergence_offset_mm,
-                        cx=cx, cy=cy, k1=k1_p1,
+                        cx=cx, cy=cy, k1=k1_p1, gaze_mode=gaze_mode,
                     )
                 else:
                     dz_personal_s = float(
@@ -2432,7 +3132,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                     info_s_p2 = _estimate_card_far_ipd(
                         sh, cpose_s_p1, R_s_p1, f_p1, dz_personal_s, pL_p1, pR_p1,
                         vergence_offset_mm=vergence_offset_mm,
-                        cx=cx, cy=cy, k1=k1_p1,
+                        cx=cx, cy=cy, k1=k1_p1, gaze_mode=gaze_mode,
                     )
                 p2_evals.append(dict(shot=sh, card_pose=cpose_s_p1, info=info_s_p2))
 
@@ -2473,7 +3173,9 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                 dz_raw_c = float((R_c_p1 @ (eye_mid_p1 - fh_p1))[2])
                 dz_personal = float(
                     np.clip(
-                        dz_neu_c + np.clip(dz_raw_c - dz_neu_c, -dz_delta_lim, dz_delta_lim) + ENTRANCE_PUPIL_DEPTH_OFFSET_MM,
+                        dz_neu_c
+                        + np.clip(w_dz_post * (dz_raw_c - dz_neu_c), -dz_delta_lim, dz_delta_lim)
+                        + ENTRANCE_PUPIL_DEPTH_OFFSET_MM,
                         -6.0,
                         26.0,
                     )
@@ -2485,7 +3187,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                 info_p2 = _estimate_sphere_far_ipd(
                     parsed_views[card_view_idx], card_pose_p1, R_c_p1, f_p1, dz_personal, pL_p1, pR_p1,
                     vergence_offset_mm=vergence_offset_mm,
-                    cx=cx, cy=cy, k1=k1_p1,
+                    cx=cx, cy=cy, k1=k1_p1, gaze_mode=gaze_mode,
                 )
             else:
                 dz_personal = float(
@@ -2501,7 +3203,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                 info_p2 = _estimate_card_far_ipd(
                     parsed_views[card_view_idx], card_pose_p1, R_c_p1, f_p1, dz_personal, pL_p1, pR_p1,
                     vergence_offset_mm=vergence_offset_mm,
-                    cx=cx, cy=cy, k1=k1_p1,
+                    cx=cx, cy=cy, k1=k1_p1, gaze_mode=gaze_mode,
                 )
             if info_p2 is not None and 48.0 <= info_p2["far_ipd_mm"] <= 82.0:
                 return info_p2["far_ipd_mm"], info_p2, None
@@ -2511,8 +3213,83 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
     # run Pass 1 on K_coarse = min(15, K) low-frequency PCA modes (max_nfev=25), re-anchor personal brow_dz,
     # then run a single full K=45 TRF solve (max_nfev=50) warm-started from Pass 1, plus an 8 ms post-solve
     # brow_dz guard (short max_nfev=15 polish ONLY if |delta_ipd_post| > 0.35 mm on extreme deep-brow anatomies).
+    # When `valid_coarse` is supplied (v3 Head-Turn-First background solve), skip Pass 1 completely and
+    # jump straight into personal brow_dz re-anchoring + warm-started full K=45 polish!
     need_pass2_reanchor = (has_card_pose_opt or has_sphere_opt) and known_ipd_mm is None and card_est_ipd_mm is not None
-    if need_pass2_reanchor and K > 15:
+    warm_started_from_coarse = False
+    if valid_coarse is not None and beta_warm_full is not None and f_warm is not None:
+        warm_started_from_coarse = True
+        res_f, jac_f, lb_f, ub_f, n_glob_f, res_cache_f = _make_ba_problem(K)
+        f_w_use = float(np.clip(f_warm, math.exp(lb_f[K + 1]) * 1.001, math.exp(ub_f[K + 1]) * 0.999))
+        k1_w_use = (
+            float(np.clip(k1_warm if k1_warm is not None else k1_est, lb_f[K + 2] + 1e-4, ub_f[K + 2] - 1e-4))
+            if opt_k1
+            else k1_est
+        )
+        glob_warm = [math.log(s_init), math.log(f_w_use)] + ([k1_w_use] if opt_k1 else [])
+        x0_parts_w = [beta_warm_full.copy(), np.array(glob_warm, dtype=np.float64)]
+        for i in range(V):
+            x0_parts_w.append(np.concatenate([rvecs0[i], tvecs0[i]]))
+        if has_card_pose_opt:
+            cpose_w = solve_single_card_pose(parsed_views[card_view_idx]["card_corners_px"], f_w_use, cx, cy, k1_w_use)
+            x0_parts_w.append(np.concatenate([cpose_w["rvec"], cpose_w["tvec"]]))
+        x0_f = np.concatenate(x0_parts_w)
+        x0_f[:n_glob_f] = np.clip(x0_f[:n_glob_f], lb_f[:n_glob_f] + 1e-5, ub_f[:n_glob_f] - 1e-5)
+
+        if need_pass2_reanchor:
+            next_ipd, next_info, spread_p2 = _compute_pass2_ipd(
+                beta_warm_full, s_init, f_w_use, k1_w_use, x0_f, n_glob_f
+            )
+            if next_ipd is not None:
+                card_ipd_info = next_info
+                card_est_ipd_mm = next_ipd
+                target_ipd_ref[0] = next_ipd
+                if spread_p2 is not None:
+                    card_ipd_spread_mm = spread_p2
+
+        sol = least_squares(
+            res_f,
+            x0_f,
+            jac=jac_f,
+            bounds=(lb_f, ub_f),
+            method="trf",
+            loss="soft_l1",
+            f_scale=2.2,
+            x_scale="jac",
+            xtol=1e-4,
+            ftol=1e-4,
+            max_nfev=50,
+        )
+
+        if need_pass2_reanchor:
+            beta_post = sol.x[:K]
+            s_post = float(math.exp(sol.x[K]))
+            f_post = float(math.exp(sol.x[K + 1]))
+            k1_post = float(sol.x[K + 2]) if opt_k1 else k1_est
+            post_ipd, post_info, spread_post = _compute_pass2_ipd(beta_post, s_post, f_post, k1_post, sol.x, n_glob_f)
+            if post_ipd is not None:
+                delta_post = abs(post_ipd - card_est_ipd_mm)
+                card_ipd_info = post_info
+                card_est_ipd_mm = post_ipd
+                target_ipd_ref[0] = post_ipd
+                if spread_post is not None:
+                    card_ipd_spread_mm = spread_post
+                if delta_post > 0.35:
+                    res_cache_f[0] = None
+                    sol = least_squares(
+                        res_f,
+                        sol.x,
+                        jac=jac_f,
+                        bounds=(lb_f, ub_f),
+                        method="trf",
+                        loss="soft_l1",
+                        f_scale=2.2,
+                        x_scale="jac",
+                        xtol=1e-4,
+                        ftol=1e-4,
+                        max_nfev=15,
+                    )
+    elif need_pass2_reanchor and K > 15:
         k_coarse = min(15, K)
         res_c, jac_c, lb_c, ub_c, n_glob_c, _ = _make_ba_problem(k_coarse)
         x0_c = _build_x0(k_coarse, lb_c, ub_c, n_glob_c)
@@ -2721,8 +3498,6 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
     else:
         quality_grade = "check_calibration"
 
-    basis_key = "gnm" if "gnm" in bp_low else ("flame" if "flame" in bp_low else "ict")
-
     # Compact ~400-byte anonymous fit record (NO images, NO landmarks!) for multi-scan averaging
     cur_fit = dict(
         basis_key=basis_key,
@@ -2736,6 +3511,8 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
         landmark_rms_720p_px=rms_norm_720,
         silhouette_rms_px=sil_rms_px,
         hfov_solved_deg=round(hfov_opt_deg, 2),
+        hfov_prior_deg=round(float(prior.get("hfov_deg_prior", 70.0)), 2),
+        prior_weight=round(float(prior.get("prior_weight", 0.12)), 2),
         f_solved_px=round(f_opt, 2),
         k1_solved=round(k1_opt, 5),
         img_w=int(img_w),
@@ -2837,6 +3614,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
         matched_prior=prior["matched_profile"],
         hfov_prior_deg=prior["hfov_deg_prior"],
         hfov_solved_deg=round(hfov_opt_deg, 2),
+        prior_weight=round(float(prior.get("prior_weight", 0.12)), 2),
         f_solved_px=round(f_opt, 2),
         k1_used=round(k1_opt, 5),
         card_tilt_calibration=card_tilt_report,
@@ -2866,6 +3644,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
         silhouette_rms_px=sil_rms_px,
         beta_norm=round(float(np.linalg.norm(beta_export)), 2),
         quality_grade=quality_grade,
+        warm_started_from_coarse=bool(warm_started_from_coarse),
         warnings=scale_warnings,
         fit_params=cur_fit,
         multi_scan=multi_scan_meta,

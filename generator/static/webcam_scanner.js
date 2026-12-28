@@ -19,7 +19,7 @@ import {
   undistortNorm,
   prewarmQRBasis,
   fuseStreamingThirdEyePoses,
-} from "./third_eye_solver.js?v=20261226c";
+} from "./third_eye_solver.js?v=20261227a";
 
 const MEDIAPIPE_VERSION = "0.10.18";
 // Exact pinned immutable upstream module (matches path-scoped CSP; no mutable +esm rebundle)
@@ -40,6 +40,40 @@ const SPHERE_ARC_SPAN_DEG = 360.0; // Full 360-deg 4-quadrant RANSAC (auto-ignor
 const IRIS_RING_POLAR_DEG = 27.0; // Concentric U-groove iris ring at 27.0 deg polar angle (major circle ~18.28 mm on 40.00 mm ball)
 const IRIS_RING_COS_POLAR = Math.cos((IRIS_RING_POLAR_DEG * Math.PI) / 180.0);
 const IRIS_RING_MID_CHORD_RATIO = 0.448; // 3D mid-groove chord / outer diameter ratio (~17.92 / 40.00 mm; ~0.464 apparent at 50 cm)
+
+// Gullstrand #1 exact schematic eye & monitor-preview gaze geometry (100% parity with webcam_reconstruct.py)
+const EYE_ROTATION_CENTER_OFFSET_MM = 10.4463;
+const CORNEAL_CURVATURE_ROT_OFFSET_MM = 5.8000;
+const CLINICAL_ANGLE_KAPPA_DEG = 5.0;
+const SCREEN_PREVIEW_VERTICAL_OFFSET_MM = 165.0;
+
+/**
+ * Convert 3D near dark-entrance-pupil baseline to Far VR IPD under the active gaze mode:
+ *   - "far": Parallel far gaze (0.0 mm vergence).
+ *   - "screen" / "auto": Monitor preview gaze (~165 mm below top-bezel webcam) with 3D slant distance,
+ *     downward gaze lever foreshortening cos(alpha), and Gullstrand #1 clinical Angle Kappa conversion
+ *     from dark anatomical pupil center to visual-axis / corneal-reflex Far IPD.
+ *   - "lens": Direct convergence onto the physical camera lens pinhole (10.4463 mm rotation-center offset).
+ */
+export function nearToFarIpdForGaze(nearIpdMm, zEpMm, gazeMode = "lens") {
+  const nearVal = Number(nearIpdMm);
+  if (!Number.isFinite(nearVal)) return null;
+  const mode = String(gazeMode || "lens").trim().toLowerCase();
+  if (mode === "far") return nearVal;
+  const zEp = Math.max(Number(zEpMm) || 450.0, 180.0);
+  if (mode === "screen" || mode === "auto") {
+    const dScreen = Math.hypot(zEp, SCREEN_PREVIEW_VERTICAL_OFFSET_MM);
+    const cosAlpha = zEp / dScreen;
+    const kappaRad = (CLINICAL_ANGLE_KAPPA_DEG * Math.PI) / 180.0;
+    const vergMult = 1.0 + (EYE_ROTATION_CENTER_OFFSET_MM * Math.cos(kappaRad)) / dScreen;
+    const kappaShiftMm =
+      2.0 *
+      Math.max(0.0, EYE_ROTATION_CENTER_OFFSET_MM * cosAlpha - CORNEAL_CURVATURE_ROT_OFFSET_MM) *
+      Math.sin(kappaRad);
+    return nearVal * vergMult - kappaShiftMm;
+  }
+  return nearVal * (1.0 + EYE_ROTATION_CENTER_OFFSET_MM / zEp);
+}
 
 // Guided 3-shot multi-distance Step 1 forehead calibration targets (narrow +-4% lean stops prevent AF/perspective drift)
 const CARD_SHOT_TARGETS = [
@@ -690,9 +724,7 @@ function evaluateCardQuadMetrics(rawCorners, lmPx, imgW = 1280, cardPose = null,
     const dEyeNorm = Math.hypot(xnOs - xnOd, ynOs - ynOd);
     const projDenom = computeOffAxisEyeBaselineDenom(xnOs, ynOs, xnOd, ynOd, effPose);
     nearIpdMm = estEpDistMm * (dEyeNorm / projDenom);
-    // Gullstrand #1 near->far vergence (+10.4463 mm entrance pupil -> eye rotation center, total 13.50 mm behind cornea)
-    const vergMult = gazeMode === "far" ? 1.0 : 1.0 + 10.4463 / estEpDistMm;
-    estIpdMm = nearIpdMm * vergMult;
+    estIpdMm = nearToFarIpdForGaze(nearIpdMm, estEpDistMm, gazeMode);
 
     // Monocular OD (Right) / OS (Left) projected along eye axis from rigid nasal bridge (lm[168] & lm[6])
     if (ipdPx > 8 && lmPx[168] && lmPx[6]) {
@@ -797,8 +829,7 @@ export function evaluateSphereMetrics(circle, diameterMm, lmPx, imgW = 1280, img
     const dEyeNorm = Math.hypot(xnOs - xnOd, ynOs - ynOd);
     const projDenom = computeOffAxisEyeBaselineDenom(xnOs, ynOs, xnOd, ynOd, effPose);
     nearIpdMm = zEp * (dEyeNorm / projDenom);
-    const vergMult = gazeMode === "far" ? 1.0 : 1.0 + 10.4463 / zEp;
-    estIpdMm = nearIpdMm * vergMult;
+    estIpdMm = nearToFarIpdForGaze(nearIpdMm, zEp, gazeMode);
 
     if (ipdPx > 8 && lmPx[168] && lmPx[6]) {
       const bridgeX = 0.5 * (lmPx[168][0] + lmPx[6][0]);
@@ -3227,8 +3258,8 @@ export class WebcamFaceScanner {
     this.cardCornersBeforeSnap = null;
     this.cardLmPx = null;
     this.cardPose = null;
-    this.cardGazeMode = "auto"; // "auto" (auto-detects Screen/Lens Near vs Far Parallel), "lens", or "far"
-    this.confirmedGazeMode = "lens"; // Resolved "lens" | "far" snapshotted on Step 1 confirm
+    this.cardGazeMode = "auto"; // "auto" (on-screen preview gaze), "lens" (physical camera lens), or "far"
+    this.confirmedGazeMode = "screen"; // Resolved "screen" | "lens" | "far" snapshotted on Step 1 confirm
     this.confirmedCardShots = []; // Compact post-confirm card shots (ZERO pixel buffers!)
     this.confirmedCardIpdSamples = []; // Inlier Far IPD values (mm) from confirmed Step 1 shots
     this._capturingCard = false;
@@ -3361,15 +3392,18 @@ export class WebcamFaceScanner {
   }
 
   _resolveEffectiveGazeMode() {
+    if (this.cardGazeMode === "screen") {
+      return { mode: "screen", isAuto: false, reason: "manual" };
+    }
     if (this.cardGazeMode === "lens") {
       return { mode: "lens", isAuto: false, reason: "manual" };
     }
     if (this.cardGazeMode === "far") {
       return { mode: "far", isAuto: false, reason: "manual" };
     }
-    // Never auto-flip `"lens"` -> `"far"` on noisy 3-shot spread (prevents -1.37 mm vergence drop!).
-    // Users looking at their physical camera lens or live preview at ~45-60 cm always require near-gaze vergence.
-    return { mode: "lens", isAuto: true, reason: "screen_or_lens_near" };
+    // Live UI instructs users to look at their eyes / Third Eye dot on the on-screen preview feed:
+    // uses Gullstrand #1 monitor-preview slant vergence + Angle Kappa visual-axis conversion.
+    return { mode: "screen", isAuto: true, reason: "screen_preview" };
   }
 
   _inferBaseCardEyeSpan() {
@@ -7167,18 +7201,20 @@ export class WebcamFaceScanner {
     const eff = this._resolveEffectiveGazeMode();
     const isNear = eff.mode !== "far";
     if (eff.isAuto) {
-      btn.textContent = isNear ? "👁 Gaze: Auto (Screen/Lens)" : "👁 Gaze: Auto (Far)";
+      btn.textContent = "👁 Gaze: Auto (Screen)";
+    } else if (eff.mode === "screen") {
+      btn.textContent = "👁 Gaze: Screen Preview";
+    } else if (eff.mode === "lens") {
+      btn.textContent = "👁 Gaze: Camera Lens";
     } else {
-      btn.textContent = isNear ? "👁 Gaze: Screen/Lens" : "👁 Gaze: Far (Parallel)";
+      btn.textContent = "👁 Gaze: Far (Parallel)";
     }
     btn.classList.toggle("active", isNear);
     btn.title = eff.isAuto
-      ? (isNear
-        ? "Auto-detected near focus (looking at screen preview or webcam ~55 cm -> applies Gullstrand vergence to Far VR IPD). Click to override."
-        : "Auto-detected parallel far gaze across multi-distance shots (no vergence offset). Click to override.")
-      : (isNear
-        ? "Manual Near focus (looking at screen preview or webcam -> applies Gullstrand vergence correction). Click to cycle."
-        : "Manual Parallel Far gaze (looking past monitor at distant wall -> no vergence offset). Click to cycle.");
+      ? "On-screen preview gaze (looking at your eyes or Third Eye dot on monitor -> Gullstrand screen vergence + Angle Kappa visual-axis Far IPD). Click to cycle."
+      : eff.mode === "lens"
+        ? "Direct camera-lens gaze (staring straight into the physical webcam lens). Click to cycle."
+        : "Parallel Far gaze (looking past monitor at distant wall -> zero vergence offset). Click to cycle.";
   }
 
   _syncCardBlurButton() {
@@ -8303,7 +8339,7 @@ export class WebcamFaceScanner {
       landmarks_2d: this.skipCardMode ? null : this.cardLmPx,
       extra_card_quads_px: this.skipCardMode || isSph ? [] : this.extraCardQuads,
       card_shots: this.skipCardMode ? [] : this.confirmedCardShots,
-      gaze_mode: this.confirmedGazeMode || "lens",
+      gaze_mode: this.confirmedGazeMode || "screen",
       card_ipd_samples_mm: this.skipCardMode ? [] : this.confirmedCardIpdSamples,
       known_ipd_mm: knownIpd,
     };

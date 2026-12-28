@@ -31,7 +31,7 @@ from .engine import (
 )
 from .face_fusion import compute_headset_transform, estimate_optimal_headset_pitch, fuse_face_scans, place_face_in_headset
 from .verify import audit_and_package, solve_tight_eye_relief, solve_verified_autofix
-from .webcam_reconstruct import reblend_webcam_scan, reconstruct_webcam_face
+from .webcam_reconstruct import reblend_webcam_scan, reconstruct_webcam_face, solve_coarse_shape_from_views
 
 
 def create_app(jobs_root: Path | None = None, valve_cad_override: Path | None = None) -> Flask:
@@ -123,6 +123,18 @@ def create_app(jobs_root: Path | None = None, valve_cad_override: Path | None = 
 
         threading.Thread(target=worker, daemon=True).start()
         return jsonify(scan_job_id=scan_id)
+
+    @app.route("/api/scans/webcam/coarse", methods=["POST"])
+    def api_scans_webcam_coarse():
+        payload = request.get_json(force=True) or {}
+        if not payload.get("views"):
+            return jsonify(error="No webcam keyframes received."), 400
+        try:
+            coarse_state = solve_coarse_shape_from_views(payload)
+            return jsonify(coarse_job_id=payload.get("coarse_job_id"), coarse_state=coarse_state)
+        except Exception as e:
+            traceback.print_exc()
+            return jsonify(error=str(e)), 400
 
     @app.route("/api/scans/webcam", methods=["POST"])
     def api_scans_webcam():

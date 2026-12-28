@@ -34,11 +34,13 @@ from generator.webcam_reconstruct import (
     ENTRANCE_PUPIL_DEPTH_OFFSET_MM,
     EYE_ROTATION_CENTER_OFFSET_MM,
     _bake_vertex_colors,
+    _extract_personal_midface_anchors,
     _project_points,
     default_basis_path,
     load_ict_basis,
     reconstruct_webcam_face,
     refine_intrinsics_from_card_quads,
+    solve_coarse_shape_from_views,
 )
 
 
@@ -489,6 +491,196 @@ def test_three_shot_multi_distance_and_double_pass() -> dict:
     )
 
 
+def test_head_turn_first_coarse_to_finalize_parity() -> dict:
+    """Verify v3 Head-Turn-First scale-free coarse solve -> warm-started finalize parity & personal geometry export."""
+    rng = np.random.default_rng(909)
+    basis = load_ict_basis(n_fit_modes=45)
+
+    # 1. Verify neutral personal midface anchors match canonical GNM neutral frame (22 points, centered at eye_mid)
+    neu_anchors = _extract_personal_midface_anchors(basis, np.zeros(15, dtype=np.float64))
+    assert neu_anchors is not None and len(neu_anchors) == 22, f"Expected 22 midface anchors, got {neu_anchors}"
+    assert neu_anchors[0][0] == 33 and abs(neu_anchors[0][1] - (-43.83)) < 0.15, (
+        f"Unexpected neutral anchor[0]: {neu_anchors[0]}"
+    )
+
+    img_w, img_h = 1280, 720
+    cx, cy = 0.5 * img_w, 0.5 * img_h
+    true_hfov_deg = 60.0  # Unknown generic laptop (wrong 70 deg prior) to stress focal-length recovery!
+    true_k1 = -0.02
+    scale_true = 1.05
+    f_true = 0.5 * img_w / math.tan(0.5 * math.radians(true_hfov_deg))
+
+    beta_true = np.zeros(45, dtype=np.float64)
+    beta_true[:30] = rng.normal(0.0, 1.15, size=30)
+    verts_gt, mp468_gt, eyes_gt, fh_gt = _synth_face_mesh(basis, beta_true, scale_true)
+    true_ipd_mm = float(np.linalg.norm(eyes_gt[0] - eyes_gt[1]))
+
+    ep_off = np.array([0.0, 0.0, ENTRANCE_PUPIL_DEPTH_OFFSET_MM], dtype=np.float64)
+    lm478_gt = np.zeros((478, 3), dtype=np.float64)
+    lm478_gt[:468] = mp468_gt
+    lm478_gt[468] = eyes_gt[1] - ep_off
+    lm478_gt[473] = eyes_gt[0] - ep_off
+
+    R_front = Rotation.from_rotvec(np.array([math.pi, 0.0, 0.0])).as_matrix()
+
+    def make_pose(yaw_deg: float, pitch_deg: float, roll_deg: float, z_mm: float):
+        R_head = Rotation.from_euler("yxz", [yaw_deg, pitch_deg, roll_deg], degrees=True).as_matrix() @ R_front
+        rvec = Rotation.from_matrix(R_head).as_rotvec()
+        tvec = np.array([rng.uniform(-16.0, 16.0), rng.uniform(-10.0, 10.0), z_mm], dtype=np.float64)
+        return rvec, tvec, R_head
+
+    pose_specs = [
+        ("front", 0.0, 0.0, 0.0, 540.0),
+        ("yaw_L25", 25.0, 0.0, 0.0, 545.0),
+        ("yaw_R25", -25.0, 0.0, 0.0, 535.0),
+        ("yaw_L50", 50.0, 0.0, 0.0, 550.0),
+        ("yaw_R50", -50.0, 0.0, 0.0, 550.0),
+        ("profile_L", 74.0, 0.0, 0.0, 555.0),
+        ("profile_R", -74.0, 0.0, 0.0, 555.0),
+        ("pitch_up", 0.0, -18.0, 0.0, 540.0),
+        ("pitch_down", 0.0, 18.0, 0.0, 540.0),
+    ]
+    sil_pts_gt = verts_gt[basis["sil_vidx"]]
+    views = []
+    for tag, yaw, pitch, roll, z_mm in pose_specs:
+        rv, tv, _ = make_pose(yaw, pitch, roll, z_mm)
+        lm_px, _ = _project_points(lm478_gt, rv, tv, f_true, cx, cy, true_k1)
+        lm_px += rng.normal(0.0, 1.1, size=lm_px.shape)
+        sil_contour = None
+        if abs(yaw) >= 45.0:
+            sc = _extract_true_profile_contour(
+                sil_pts_gt, basis["sil_normals"], rv, tv, f_true, cx, cy, true_k1, verts_gt[basis["nose_tip_vidx"]]
+            )
+            sc += rng.normal(0.0, 1.1, size=sc.shape)
+            sil_contour = sc.tolist()
+        views.append(dict(pose_tag=tag, landmarks_2d=lm_px.tolist(), silhouette_contour=sil_contour))
+
+    # Build a forehead calibration frame (captured AFTER head turn in v3 flow)
+    rv_c, tv_c, R_c = make_pose(2.0, -2.0, 1.0, 525.0)
+    fh_cam = R_c @ fh_gt + tv_c
+    R_card = Rotation.from_euler("xyz", [2.5, -2.0, 1.5], degrees=True).as_matrix() @ R_c
+    n_card_cam = R_card[:, 2]
+    if n_card_cam[2] > 0:
+        n_card_cam = -n_card_cam
+    t_card = fh_cam + CARD_THICKNESS_MM * n_card_cam
+    r_card = Rotation.from_matrix(R_card).as_rotvec()
+    card_quad_px, _ = _project_points(CARD_CORNERS_3D, r_card, t_card, f_true, cx, cy, true_k1)
+    card_quad_px += rng.normal(0.0, 0.30, size=card_quad_px.shape)
+    lm_card_px, _ = _project_points(lm478_gt, rv_c, tv_c, f_true, cx, cy, true_k1)
+    lm_card_px += rng.normal(0.0, 0.55, size=lm_card_px.shape)
+
+    coarse_payload = dict(
+        img_w=img_w,
+        img_h=img_h,
+        device_label="Integrated Camera",
+        gaze_mode="far",
+        views=views,
+    )
+    full_payload = dict(
+        img_w=img_w,
+        img_h=img_h,
+        device_label="Integrated Camera",
+        card_calibration=dict(
+            card_corners_px=card_quad_px.tolist(),
+            landmarks_2d=lm_card_px.tolist(),
+            gaze_mode="far",
+            known_ipd_mm=None,
+        ),
+        views=views,
+    )
+
+    # A. Monolithic v2.3 reference solve
+    t0_mono = time.perf_counter()
+    with tempfile.TemporaryDirectory() as td_m:
+        rep_mono = reconstruct_webcam_face(full_payload, Path(td_m))
+        dt_mono = time.perf_counter() - t0_mono
+
+    # B. Split v3 solve: Stage 1 background scale-free coarse -> Stage 2 warm-started finalize
+    t0_c = time.perf_counter()
+    coarse = solve_coarse_shape_from_views(coarse_payload)
+    dt_coarse = time.perf_counter() - t0_c
+
+    assert coarse["version"] == "v3_coarse_1"
+    assert coarse["quality_ok"] is True, f"Expected coarse quality_ok=True, got {coarse}"
+    assert len(coarse["personal_midface_anchors"]) == 22
+    dz_tab = coarse["personal_forehead_dz_table"]
+    assert dz_tab["nh"] == 29 and dz_tab["nx"] == 9
+    dz_mat = np.asarray(dz_tab["mean"], dtype=np.float64)
+    assert dz_mat.shape == (29, 9) and np.all(np.isfinite(dz_mat))
+    assert coarse["hfov_coarse_deg"] < 67.5, (
+        f"Expected scale-free coarse HFOV to move from 70 deg prior toward {true_hfov_deg} deg, got {coarse['hfov_coarse_deg']} deg"
+    )
+
+    t0_w = time.perf_counter()
+    with tempfile.TemporaryDirectory() as td_w:
+        out_w = Path(td_w)
+        rep_warm = reconstruct_webcam_face({**full_payload, "coarse_state": coarse}, out_w)
+        dt_warm = time.perf_counter() - t0_w
+        mesh_w = read_mesh(out_w / "fused_face_native.ply")
+        verts_w = np.asarray(mesh_w.vertices, dtype=np.float64)
+
+    # C. Known-IPD reuse of the exact same coarse_state (zero prop, zero re-capture)
+    kipd_payload = dict(
+        img_w=img_w,
+        img_h=img_h,
+        device_label="Integrated Camera",
+        card_calibration=dict(gaze_mode="far", known_ipd_mm=round(true_ipd_mm, 2)),
+        views=views,
+        coarse_state=coarse,
+    )
+    with tempfile.TemporaryDirectory() as td_k:
+        rep_kipd = reconstruct_webcam_face(kipd_payload, Path(td_k))
+
+    wm = rep_mono["webcam"]
+    ww = rep_warm["webcam"]
+    wk = rep_kipd["webcam"]
+    ipd_parity_mm = abs(float(ww["solved_ipd_mm"]) - float(wm["solved_ipd_mm"]))
+    ipd_err_warm_mm = abs(float(ww["solved_ipd_mm"]) - true_ipd_mm)
+    kipd_err_mm = abs(float(wk["solved_ipd_mm"]) - true_ipd_mm)
+
+    nose_gt = verts_gt[basis["nose_tip_vidx"]]
+    T_gt, _ = compute_headset_transform(eyes_gt[0], eyes_gt[1], nose_gt, eye_relief_mm=16.5)
+    lm_w = rep_warm["landmarks_auto"]
+    T_w, _ = compute_headset_transform(lm_w["pupil_L"], lm_w["pupil_R"], lm_w["nose_tip"], eye_relief_mm=16.5)
+    v_gt_h = (T_gt[:3, :3] @ verts_gt.T).T + T_gt[:3, 3]
+    v_w_h = (T_w[:3, :3] @ verts_w.T).T + T_w[:3, 3]
+    gasket_roi = (
+        (np.abs(v_gt_h[:, 0]) <= 76.0)
+        & (v_gt_h[:, 1] >= -42.0)
+        & (v_gt_h[:, 1] <= 58.0)
+        & (v_gt_h[:, 2] >= -55.0)
+    )
+    surf_err, _ = cKDTree(v_gt_h).query(v_w_h[:len(v_gt_h)][gasket_roi])
+    surf_rms_mm = float(np.sqrt(np.mean(surf_err ** 2)))
+
+    print("-" * 98)
+    print(
+        f"v3 Head-Turn-First Coarse -> Warm-Start Finalize Parity (60 deg Generic Camera, wrong 70 deg prior)\n"
+        f"  coarse={dt_coarse:.2f}s (HFOV={coarse['hfov_coarse_deg']:.1f} deg) | "
+        f"finalize={dt_warm:.2f}s vs mono={dt_mono:.2f}s\n"
+        f"  IPD: true={true_ipd_mm:.2f} mono={wm['solved_ipd_mm']:.2f} warm={ww['solved_ipd_mm']:.2f} "
+        f"(parity={ipd_parity_mm:.3f} mm, err={ipd_err_warm_mm:.2f} mm) | known_ipd_err={kipd_err_mm:.2f} mm\n"
+        f"  GASKET RING 3D ERROR: surface_RMS={surf_rms_mm:.2f} mm | grade={ww['quality_grade']}"
+    )
+    print("-" * 98)
+
+    assert wm["warm_started_from_coarse"] is False
+    assert ww["warm_started_from_coarse"] is True
+    assert wk["warm_started_from_coarse"] is True
+    assert ipd_parity_mm <= 0.15, f"Expected warm-start IPD parity <= 0.15 mm vs mono, got {ipd_parity_mm:.3f} mm"
+    assert ipd_err_warm_mm <= 0.65, f"Expected warm-start IPD error <= 0.65 mm, got {ipd_err_warm_mm:.3f} mm"
+    assert kipd_err_mm <= 0.25, f"Expected known-IPD warm-start error <= 0.25 mm, got {kipd_err_mm:.3f} mm"
+    assert surf_rms_mm <= 0.70, f"Expected gasket surface RMS <= 0.70 mm, got {surf_rms_mm:.3f} mm"
+    assert ww["quality_grade"] == "good", f"Expected quality_grade='good', got {ww['quality_grade']}"
+    return dict(
+        dt_coarse=round(dt_coarse, 2),
+        dt_warm=round(dt_warm, 2),
+        dt_mono=round(dt_mono, 2),
+        ipd_parity_mm=round(ipd_parity_mm, 3),
+        surf_rms_mm=round(surf_rms_mm, 2),
+    )
+
+
 def main() -> None:
     cases = [
         ("C920 (70.4° true, matched label, 1.04x head)", 42, 70.4, -0.03, 1.04, "HD Pro Webcam C920 (046d:082d)", False, 1.2, False),
@@ -517,7 +709,8 @@ def main() -> None:
     print("=" * 98)
     assert all_ok, "One or more benchmark cases exceeded accuracy thresholds!"
     test_three_shot_multi_distance_and_double_pass()
-    print("ALL BENCHMARK ACCURACY, MULTI-SHOT IPD, DOUBLE-PASS & CAD INTEGRATION GATES PASSED!")
+    test_head_turn_first_coarse_to_finalize_parity()
+    print("ALL BENCHMARK ACCURACY, MULTI-SHOT IPD, DOUBLE-PASS, V3 COARSE PARITY & CAD INTEGRATION GATES PASSED!")
 
 
 if __name__ == "__main__":

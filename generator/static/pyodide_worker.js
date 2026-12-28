@@ -622,6 +622,16 @@ def _solve_tight_fit(payload_json):
     gc.collect()
     return json.dumps(res)
 
+def _solve_webcam_coarse(payload_json, progress_fn):
+    from generator.webcam_reconstruct import solve_coarse_shape_from_views
+    payload = json.loads(payload_json)
+    rep = solve_coarse_shape_from_views(
+        payload,
+        progress_cb=lambda s, p: progress_fn(str(s), int(p)),
+    )
+    gc.collect()
+    return json.dumps(rep)
+
 def _reconstruct_webcam_scan(scan_id, payload_json, progress_fn):
     from generator.webcam_reconstruct import reconstruct_webcam_face
     _prune_old_scans(scan_id)
@@ -750,6 +760,24 @@ self.onmessage = async (ev) => {
       return;
     }
 
+    if (cmd === "solve_webcam_coarse") {
+      const coarseJobId = payload?.coarse_job_id ?? null;
+      const progressFn = (stage, pct) => {
+        self.postMessage({ type: "rpc_progress", id, stage, pct });
+      };
+      await ensureWebcamBasisMounted(payload?.basis_model || "gnm", progressFn);
+      const repJson = pyodide.globals.get("_solve_webcam_coarse")(
+        JSON.stringify(payload || {}),
+        progressFn,
+      );
+      self.postMessage({
+        id,
+        ok: true,
+        result: { coarse_job_id: coarseJobId, coarse_state: JSON.parse(repJson) },
+      });
+      return;
+    }
+
     if (cmd === "reconstruct_webcam_scan") {
       const scanId = Math.random().toString(16).slice(2, 12);
       const progressFn = (stage, pct) => {
@@ -761,18 +789,6 @@ self.onmessage = async (ev) => {
         scanId,
         JSON.stringify(payload || {}),
         progressFn,
-      );
-      self.postMessage({ id, ok: true, result: { scan_job_id: scanId, report: JSON.parse(repJson) } });
-      return;
-    }
-
-    if (cmd === "reblend_webcam_scan") {
-      const scanId = String(payload?.scan_job_id || "");
-      await ensureWebcamBasisMounted(payload?.basis_model || "gnm");
-      const repJson = pyodide.globals.get("_reblend_webcam_scan")(
-        scanId,
-        JSON.stringify(payload?.fits || []),
-        payload?.basis_model || "gnm",
       );
       self.postMessage({ id, ok: true, result: { scan_job_id: scanId, report: JSON.parse(repJson) } });
       return;

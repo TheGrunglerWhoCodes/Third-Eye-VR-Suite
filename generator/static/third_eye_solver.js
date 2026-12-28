@@ -1052,13 +1052,23 @@ function evalOneIndexFastNNLS(I, normI2, table, ir, useNNLS) {
 
   let projSq = 0;
   let stepC2 = 0;
+  const dcV = [0, 0, 0];
+  const a3V = [0, 0, 0];
   for (let c = 0; c < 3; c++) {
     const a3Use = clampPositiveDome && a3Arr[c] < 0 ? 0.0 : a3Arr[c];
     projSq += a0Arr[c] * a0Arr[c] + a1Arr[c] * a1Arr[c] + a2Arr[c] * a2Arr[c] + a3Use * a3Use;
     const dc = dc3Arr[c] + d3 * a3Use;
+    dcV[c] = dc;
+    a3V[c] = a3Use;
     stepC2 += dc * dc;
   }
-  return { sse: Math.max(0, normI2 - projSq), stepC: Math.sqrt(stepC2 / 3.0) };
+  // First-order Gauss-Newton shift factor from 4:2:0 2x2 chroma subsampling smoothing BT.601 Cb/Cr dome curvature
+  const a3Cb = -0.168736 * a3V[0] - 0.331264 * a3V[1] + 0.5 * a3V[2];
+  const a3Cr = 0.5 * a3V[0] - 0.418688 * a3V[1] - 0.081312 * a3V[2];
+  const chrDomeTerm = stepC2 > 36.0
+    ? ((1.772 * dcV[2] - 0.344136 * dcV[1]) * a3Cb + (1.402 * dcV[0] - 0.714136 * dcV[1]) * a3Cr) / stepC2
+    : 0.0;
+  return { sse: Math.max(0, normI2 - projSq), stepC: Math.sqrt(stepC2 / 3.0), chrDomeTerm };
 }
 
 function evalOneIndexWeightedNNLS(I, clipW, table, ir, useNNLS) {
@@ -1126,7 +1136,7 @@ function evalOneIndexWeightedNNLS(I, clipW, table, ir, useNNLS) {
       sse += clipW[k] * e * e;
     }
   }
-  return { sse, stepC: Math.sqrt(stepC2 / 3.0) };
+  return { sse, stepC: Math.sqrt(stepC2 / 3.0), chrDomeTerm: 0.0 };
 }
 
 function searchRayOnTable(ray, table, search, dRho, useNNLS) {
@@ -1182,7 +1192,12 @@ function searchRayOnTable(ray, table, search, dRho, useNNLS) {
       if (!best || e0 < best.sse) {
         const den = em - 2 * e0 + ep;
         const off = den > 1e-12 ? Math.max(-0.5, Math.min(0.5, (0.5 * (em - ep)) / den)) : 0;
-        best = { rho: ray.r0 - search + (ir + off) * dRho, sse: e0, stepC: getEv(ir).stepC };
+        best = {
+          rho: ray.r0 - search + (ir + off) * dRho,
+          sse: e0,
+          stepC: getEv(ir).stepC,
+          chrDomeTerm: getEv(ir).chrDomeTerm || 0.0,
+        };
       }
     }
   }
@@ -1214,6 +1229,7 @@ export function refineRimEdgeModel(imgData, center, rimPts, opts = {}) {
   const lockSigma = opts.lockSigma !== false;
   const useNNLS = opts.useNNLS !== false;
   const curvaturePsfCorr = opts.curvaturePsfCorr !== false;
+  const chromaDomePsfCorr = opts.chromaDomePsfCorr === true;
   const haloMode = opts.haloMode ?? "none";
 
   const half = clamp(Math.round((Number(opts.halfWin) || 6.0) * 4) / 4, 2.0, 16.0);
@@ -1226,6 +1242,8 @@ export function refineRimEdgeModel(imgData, center, rimPts, opts = {}) {
   const rawRays = [];
   const rawMax = new Uint8Array(nSm);
   const rawMin = new Uint8Array(nSm);
+  const rawLuma = new Float64Array(nSm);
+  const rawSpread = new Float64Array(nSm);
 
   for (const p of rimPts) {
     if (!p || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
@@ -1239,6 +1257,8 @@ export function refineRimEdgeModel(imgData, center, rimPts, opts = {}) {
     let rayPeakU8 = 0;
     let hasWhiteClip = false;
     let hasZeroClip = false;
+    let nWhiteClipIn = 0;
+    const midK = Math.floor(nSm * 0.5) + 1;
     const I = new Float64Array(nSm * 3);
 
     for (let k = 0; k < nSm; k++) {
@@ -1259,6 +1279,9 @@ export function refineRimEdgeModel(imgData, center, rimPts, opts = {}) {
       const p11 = p01 + 4;
       let kMax = 0;
       let kMin = 255;
+      let sR8 = 0;
+      let sG8 = 0;
+      let sB8 = 0;
       for (let c = 0; c < 3; c++) {
         const v00 = data[p00 + c];
         const v10 = data[p10 + c];
@@ -1268,15 +1291,25 @@ export function refineRimEdgeModel(imgData, center, rimPts, opts = {}) {
         const mn = Math.min(v00, v10, v01, v11);
         if (mx > kMax) kMax = mx;
         if (mn < kMin) kMin = mn;
+        const v8 = (1 - fx) * ((1 - fy) * v00 + fy * v01) + fx * ((1 - fy) * v10 + fy * v11);
+        if (c === 0) sR8 = v8;
+        else if (c === 1) sG8 = v8;
+        else sB8 = v8;
         I[c * nSm + k] =
           (1 - fx) * ((1 - fy) * lut[v00] + fy * lut[v01]) +
           fx * ((1 - fy) * lut[v10] + fy * lut[v11]);
       }
       rawMax[k] = kMax;
       rawMin[k] = kMin;
+      rawLuma[k] = 0.299 * sR8 + 0.587 * sG8 + 0.114 * sB8;
+      rawSpread[k] = Math.max(sR8, sG8, sB8) - Math.min(sR8, sG8, sB8);
       if (kMax > rayPeakU8) rayPeakU8 = kMax;
       if (kMax >= 253) hasWhiteClip = true;
       if (kMin === 0) hasZeroClip = true;
+      if (k <= midK) {
+        const lumaK = 0.299 * I[k] + 0.587 * I[nSm + k] + 0.114 * I[2 * nSm + k];
+        if (kMax >= 253 && lumaK >= (isLin ? 210.0 : 235.0)) nWhiteClipIn++;
+      }
     }
     if (!ok) continue;
 
@@ -1294,7 +1327,39 @@ export function refineRimEdgeModel(imgData, center, rimPts, opts = {}) {
       }
       if (nClip > 0 && nClip < nSm * 0.45) useClip = cw;
     }
-    rawRays.push({ r0, ux, uy, ang: Math.atan2(uy, ux), I, normI2, clipW: useClip });
+    // Detect gain-scaled / YUV-limited sensor-clipped highlight plateaus (e.g. clipped 255 scaled into [218..252]
+    // with flat radial slope and near-zero chroma spread), independent of whether linearize="srgb" is active.
+    let plateauClipFrac = 0.0;
+    if (nSm >= 15) {
+      const kOutP = Math.min(nSm - 2, midK + 5);
+      const lOutP = rawLuma[kOutP];
+      const minFlatSteps = Math.max(3, Math.min(4, Math.round(0.14 * r0)));
+      let flatRun = 0;
+      let maxFlatRun = 0;
+      let nPlat = 0;
+      let prevLP = -999;
+      for (let k = 1; k <= midK; k++) {
+        const lP = rawLuma[k];
+        if (lP >= 218.0 && rawSpread[k] <= 6.0 && lP - lOutP >= 22.0) {
+          nPlat++;
+          if (Math.abs(lP - prevLP) <= 1.25) {
+            flatRun++;
+            if (flatRun > maxFlatRun) maxFlatRun = flatRun;
+          } else {
+            flatRun = 1;
+          }
+          prevLP = lP;
+        } else {
+          flatRun = 0;
+          prevLP = -999;
+        }
+      }
+      if (maxFlatRun >= minFlatSteps) {
+        plateauClipFrac = nPlat / Math.max(1, midK + 1);
+      }
+    }
+    const whiteClipInFrac = Math.max(nWhiteClipIn / Math.max(1, midK + 1), plateauClipFrac);
+    rawRays.push({ r0, ux, uy, ang: Math.atan2(uy, ux), I, normI2, clipW: useClip, whiteClipInFrac });
   }
   if (!rawRays.length) return { rimPts: [], rimW: [], fits: [], medianStepC: 0, kUsm: 0 };
 
@@ -1304,7 +1369,7 @@ export function refineRimEdgeModel(imgData, center, rimPts, opts = {}) {
       const table = getOrderedBasisTable(half, ds, search, dRho, sg, kUsm, rUsm);
       const b = searchRayOnTable(ray, table, search, dRho, useNNLS);
       if (b && (!best || b.sse < best.sse)) {
-        best = { rho: b.rho, sse: b.sse, sigma: sg, stepC: b.stepC };
+        best = { rho: b.rho, sse: b.sse, sigma: sg, stepC: b.stepC, chrDomeTerm: b.chrDomeTerm || 0.0 };
       }
     }
     return best;
@@ -1436,13 +1501,25 @@ export function refineRimEdgeModel(imgData, center, rimPts, opts = {}) {
       const excVar = Math.max(0.0, best.sigma * best.sigma - 1.15 * 1.15);
       rhoUse += (0.55 * excVar) / Math.max(best.rho, 14.0);
     }
+    // Compensate 4:2:0 2x2 chroma-subsampling inward shift on opposing-color / concave-Cb sphere domes
+    if (chromaDomePsfCorr && !isLin && best.chrDomeTerm) {
+      const cdMag = Math.max(0.0, Math.abs(best.chrDomeTerm) - 0.020);
+      if (cdMag > 0.0) {
+        const cdEff = best.chrDomeTerm < 0 ? -cdMag : cdMag;
+        rhoUse += clamp(-0.75 * cdEff, -0.12, 0.24);
+      }
+    }
     const rms = Math.sqrt(best.sse / (3 * nSm));
     const cFactor = best.stepC / (best.stepC + cScale);
     const rmsRel = rms / Math.max(best.stepC, cScale * 0.35);
-    const wt = Math.max(0.05, cFactor / (1.0 + 3.0 * rmsRel));
+    // Physical sensor white-clipping bloom guard: when the inner limb saturates in luminance (raw clip or
+    // gain-scaled flat highlight plateau over >25% of the inner ray), the truncated upper plateau shifts the
+    // 50% edge outward by +0.4..0.8 px; gently down-weight bloomed rays relative to unclipped rays.
+    const satW = ray.whiteClipInFrac > 0.25 ? 1.0 / (1.0 + 3.5 * ray.whiteClipInFrac) : 1.0;
+    const wt = Math.max(0.05, (cFactor * satW) / (1.0 + 3.0 * rmsRel));
     out.push([center[0] + rhoUse * ray.ux, center[1] + rhoUse * ray.uy]);
     wOut.push(wt);
-    fits.push({ ...best, rho: rhoUse });
+    fits.push({ ...best, rho: rhoUse, whiteClipInFrac: ray.whiteClipInFrac });
   }
   const sc = fits.map((x) => x.stepC || 0).sort((a, b) => a - b);
   const medianStepC = sc.length ? sc[Math.floor(sc.length * 0.5)] : 0;
@@ -3976,7 +4053,7 @@ function applyTabAndShadowGuards(ref, cam, R, tab, stats, opts = {}) {
       for (let i = 0; i < ref.rimPts.length; i++) {
         const m = ref.meta[i];
         if (tab && tab.active && isTabAngleDegObj(m.angDeg, tab)) continue;
-        if (m.lumIn >= lumMed) {
+        if (m.lumIn >= lumMed && (m.whiteClipInFrac || 0) <= 0.25 && !(stats.illumAsym >= 0.31 && m.lumIn >= 228.0)) {
           bPts.push(ref.rimPts[i]);
           bW.push(wAdj[i]);
           bSteps.push(m.stepC);
@@ -5044,6 +5121,7 @@ function attachRayMeta(imgData, ctr, ref) {
       ux: dx / rr,
       uy: dy / rr,
       stepC: ref.fits[i] ? ref.fits[i].stepC || 0 : 0,
+      whiteClipInFrac: ref.fits[i] ? ref.fits[i].whiteClipInFrac || 0 : 0,
       lumIn: lumIn >= 0 ? lumIn : 0,
       rgbIn,
       rgbOut,
@@ -5284,17 +5362,50 @@ export function measureThirdEyeBall(imgData, circle, dot, cam, opts = {}) {
         nValid++;
       }
       if (nValid < 14) continue;
-      let bestScore = 4.2, bestJ = -1;
-      for (let j = 5; j < nValid - 6; j++) {
+      const lumP = new Float64Array(nValid);
+      const gP = new Float64Array(nValid);
+      const sgnP = new Float64Array(nValid);
+      for (let j = 0; j < nValid; j++) {
+        lumP[j] = 0.299 * prof[j * 3] + 0.587 * prof[j * 3 + 1] + 0.114 * prof[j * 3 + 2];
+      }
+      for (let j = 2; j < nValid - 2; j++) {
         const dr = 0.5 * (prof[(j + 2) * 3] - prof[(j - 2) * 3]);
         const dg = 0.5 * (prof[(j + 2) * 3 + 1] - prof[(j - 2) * 3 + 1]);
         const db = 0.5 * (prof[(j + 2) * 3 + 2] - prof[(j - 2) * 3 + 2]);
-        const g = Math.sqrt((dr * dr + dg * dg + db * db) / 3.0);
-        if (g < 4.2) continue;
-        // Compare inside `(j - 5 => -2.5 px)` vs outside `(j + 6 => +3.0 px)` distance to ball surface color `cIris`:
-        // At the inked 0.45R groove outer wall, `(j - 5)` is black ink and `(j + 6)` returns to ball color `cIris` (`dOut < dIn`) -> VETO!
+        gP[j] = Math.sqrt((dr * dr + dg * dg + db * db) / 3.0);
+        sgnP[j] = lumP[j + 2] - lumP[j - 2];
+      }
+      const rayPeaks = [];
+      for (let j = 5; j < nValid - 6; j++) {
+        const g = gP[j];
+        if (g < 3.4 || g < gP[j - 1] || g < gP[j + 1]) continue;
+        rayPeaks.push({ j, g, dark: sgnP[j] < 0 });
+      }
+      // Merge dark-to-bright grazing-shadow V-valley pairs to the valley minimum (matching harvestRimCandidates)
+      const candsJ = [];
+      for (let pi = 0; pi < rayPeaks.length; pi++) {
+        const a = rayPeaks[pi];
+        const b = rayPeaks[pi + 1];
+        if (a.dark && b && !b.dark && (b.j - a.j) * step <= 5.0) {
+          let jm = a.j;
+          for (let j = a.j; j <= b.j; j++) if (lumP[j] < lumP[jm]) jm = j;
+          const depth = Math.min(lumP[Math.max(0, a.j - 2)], lumP[Math.min(nValid - 1, b.j + 2)]) - lumP[jm];
+          if (depth >= 2.5) {
+            candsJ.push({ j: jm, g: Math.max(a.g, b.g) * 1.12, jOutRef: Math.min(nValid - 1, b.j + 4) });
+            pi++;
+            continue;
+          }
+        }
+        candsJ.push({ j: a.j, g: a.g, jOutRef: Math.min(nValid - 1, a.j + 6) });
+      }
+      let bestScore = 4.2, bestJ = -1;
+      for (const cj of candsJ) {
+        const j = cj.j;
+        if (cj.g < 4.2) continue;
+        // Compare inside (j - 5 => -2.5 px) vs outside (jOutRef) distance to ball surface color cIris:
+        // At the inked 0.45R groove outer wall, (j - 5) is black ink and outside returns to cIris (dOut < dIn) -> VETO!
         const jIn = Math.max(0, j - 5);
-        const jOut = Math.min(nValid - 1, j + 6);
+        const jOut = cj.jOutRef;
         const dIn = Math.sqrt(
           ((prof[jIn * 3] - cIris[0]) ** 2 + (prof[jIn * 3 + 1] - cIris[1]) ** 2 + (prof[jIn * 3 + 2] - cIris[2]) ** 2) / 3.0
         );
@@ -5302,8 +5413,8 @@ export function measureThirdEyeBall(imgData, circle, dot, cam, opts = {}) {
           ((prof[jOut * 3] - cIris[0]) ** 2 + (prof[jOut * 3 + 1] - cIris[1]) ** 2 + (prof[jOut * 3 + 2] - cIris[2]) ** 2) / 3.0
         );
         if (dOut + 4.0 < dIn) continue;
-        // Reward genuine ball-to-background departure `(dOut - dIn)` so outer sphere beats any faint interior shading
-        const score = g * (dOut > dIn + 6.0 ? 1.25 : 0.85);
+        // Reward genuine ball-to-background departure (dOut - dIn) so outer sphere beats any faint interior shading
+        const score = cj.g * (dOut > dIn + 6.0 ? 1.25 : 0.85);
         if (score >= bestScore) {
           bestScore = score;
           bestJ = j;
@@ -5524,18 +5635,24 @@ export function measureThirdEyeBall(imgData, circle, dot, cam, opts = {}) {
 
   const fitRoundQR = (ctr, seeds, rEst, search, sigOverride = null, useLockSigma = true, useGuards = false, tab = null, stats = null, usePinchGuard = false) => {
     const band = pickBandForR(rEst);
+    // On high-radiance directional side-lit spheres, evaluate guarded Stage-2B polish in linear sRGB radiance
+    // so Lambertian cosine shading and optical PSF convolution avoid upper-shoulder sRGB gamma outward bias.
+    const linMode =
+      useGuards && !opts.linearize && medLuma >= 125 && stats && stats.illumAsym >= 0.32 ? "srgb" : linearize;
+    const useCachedUsm = linMode === linearize ? cachedKUsm : 0.0;
     const refRaw = refineRimEdgeModel(imgData, ctr, seeds, {
-      linearize,
+      linearize: linMode,
       lockSigma: useLockSigma,
       clipMask: !lowSnr,
-      haloMode: cachedKUsm !== undefined ? (cachedKUsm > 0 ? "dog_global" : "none") : haloMode,
-      fixedKUsm: cachedKUsm,
+      chromaDomePsfCorr: useGuards && medLuma >= 145,
+      haloMode: useCachedUsm !== undefined ? (useCachedUsm > 0 ? "dog_global" : "none") : haloMode,
+      fixedKUsm: useCachedUsm,
       rUsm: rUsmScaled,
       halfWin: band.halfWin,
       sigmas: sigOverride || band.sigmas,
       search,
     });
-    if (cachedKUsm === undefined && useLockSigma && Number.isFinite(refRaw.kUsm)) {
+    if (linMode === linearize && cachedKUsm === undefined && useLockSigma && Number.isFinite(refRaw.kUsm)) {
       cachedKUsm = refRaw.kUsm;
     }
     if (refRaw.rimPts.length < 24) return null;
@@ -5621,26 +5738,28 @@ export function measureThirdEyeBall(imgData, circle, dot, cam, opts = {}) {
       if (dFrac > 0.62) dotPen = 1.0 + 12.0 * (dFrac - 0.62) ** 2;
     }
 
-    // Per-azimuth ball-dome boundary consistency (`domePen`):
-    // - `nFlatCross`: checks `||RGB(1.10 r) - RGB(0.90 r)||` (`0.90 r` stays outside any `0.45 R` inked groove while `±10%`
-    //   spans full `1080p` shadow blur + off-axis cone eccentricity) so half-inside dome circles cannot ride 0-contrast rays.
-    // - `nPreCliff`: samples `pMid` at `0.74 r` vs `0.90 r` so oversized hair-ring traps are cleanly penalized.
+    // Per-azimuth ball-dome boundary consistency (domePen) along the 3D perspective cone silhouette:
+    // - Samples (0.74, 0.90, 1.00, 1.10) along coneSilhouettePts(cam, pose.C, R, 24) so off-axis cone eccentricity
+    //   never misaligns the boundary probe, and accounts for genuine Lambertian grazing-shadow V-troughs at 1.00
+    //   while still penalizing half-inside flat circles and oversized hair-ring traps.
     let domePen = 1.0;
     if (!circle.manual && rApp >= 16.0) {
       const { data: dImg, width: wImg, height: hImg } = imgData;
-      const pMid = [0, 0, 0], pIn = [0, 0, 0], pOut = [0, 0, 0];
+      const sil24 = coneSilhouettePts(cam, pose.C, R, 24);
+      const pMid = [0, 0, 0], pIn = [0, 0, 0], pRim = [0, 0, 0], pOut = [0, 0, 0];
       let nValidAz = 0, nFlatCross = 0, nPreCliff = 0;
       const flatCrossLim = Math.max(5.5, 0.25 * stepC);
       const preCliffLim = Math.max(18.0, 0.72 * stepC);
       for (let k = 0; k < 24; k++) {
-        const deg = (k / 24) * 360.0;
+        const sx = sil24 ? sil24[k][0] - cProj[0] : rApp * Math.cos((k / 24) * TWO_PI);
+        const sy = sil24 ? sil24[k][1] - cProj[1] : rApp * Math.sin((k / 24) * TWO_PI);
+        const deg = ((Math.atan2(sy, sx) * DEG) + 360.0) % 360.0;
         if (deg >= 242 && deg <= 298) continue;
-        const a = deg * RAD;
-        const ca = Math.cos(a), sa = Math.sin(a);
         if (
-          !sampleRgbBilinOut(dImg, wImg, hImg, cProj[0] + 0.74 * rApp * ca, cProj[1] + 0.74 * rApp * sa, pMid) ||
-          !sampleRgbBilinOut(dImg, wImg, hImg, cProj[0] + 0.90 * rApp * ca, cProj[1] + 0.90 * rApp * sa, pIn) ||
-          !sampleRgbBilinOut(dImg, wImg, hImg, cProj[0] + 1.10 * rApp * ca, cProj[1] + 1.10 * rApp * sa, pOut)
+          !sampleRgbBilinOut(dImg, wImg, hImg, cProj[0] + 0.74 * sx, cProj[1] + 0.74 * sy, pMid) ||
+          !sampleRgbBilinOut(dImg, wImg, hImg, cProj[0] + 0.90 * sx, cProj[1] + 0.90 * sy, pIn) ||
+          !sampleRgbBilinOut(dImg, wImg, hImg, cProj[0] + 1.00 * sx, cProj[1] + 1.00 * sy, pRim) ||
+          !sampleRgbBilinOut(dImg, wImg, hImg, cProj[0] + 1.10 * sx, cProj[1] + 1.10 * sy, pOut)
         ) {
           continue;
         }
@@ -5648,9 +5767,21 @@ export function measureThirdEyeBall(imgData, circle, dot, cam, opts = {}) {
         const dPre = Math.sqrt(((pIn[0] - pMid[0]) ** 2 + (pIn[1] - pMid[1]) ** 2 + (pIn[2] - pMid[2]) ** 2) / 3.0);
         const dCross = Math.sqrt(((pOut[0] - pIn[0]) ** 2 + (pOut[1] - pIn[1]) ** 2 + (pOut[2] - pIn[2]) ** 2) / 3.0);
         const dOutMid = Math.sqrt(((pOut[0] - pMid[0]) ** 2 + (pOut[1] - pMid[1]) ** 2 + (pOut[2] - pMid[2]) ** 2) / 3.0);
+        const lumaMid = 0.299 * pMid[0] + 0.587 * pMid[1] + 0.114 * pMid[2];
+        const lumaIn = 0.299 * pIn[0] + 0.587 * pIn[1] + 0.114 * pIn[2];
+        const lumaRim = 0.299 * pRim[0] + 0.587 * pRim[1] + 0.114 * pRim[2];
         const lumaOut = 0.299 * pOut[0] + 0.587 * pOut[1] + 0.114 * pOut[2];
-        if (dCross < flatCrossLim && lumaOut >= 28.0) nFlatCross++;
-        if (dPre > preCliffLim && (dPre > 1.35 * dCross || dOutMid < 0.92 * dPre)) nPreCliff++;
+        const troughDepth = Math.min(lumaIn - lumaRim, lumaOut - lumaRim);
+        const dEdge = Math.max(dCross, troughDepth > 0 ? 1.8 * troughDepth : 0.0);
+        const monoLimbTrough = lumaMid > lumaIn && lumaIn > lumaRim + 1.5 && lumaOut > lumaRim + 1.5;
+        if (dEdge < flatCrossLim && lumaOut >= 28.0) nFlatCross++;
+        if (
+          dPre > preCliffLim &&
+          !monoLimbTrough &&
+          (dPre > 1.35 * dEdge || (dOutMid < 0.92 * dPre && dEdge < 0.85 * dPre))
+        ) {
+          nPreCliff++;
+        }
       }
       if (nValidAz >= 12) {
         const fracFlat = nFlatCross / nValidAz;
@@ -5986,11 +6117,13 @@ export function measureThirdEyeBall(imgData, circle, dot, cam, opts = {}) {
         };
         let rM5 = m5.fittedCircle.r;
         let rCurOuter = rOuter;
-        // If `poseOuter` undershot the 40 mm rim by >7.5% relative to the unoccluded inner iris ring (e.g. top-arc pinch/clip),
-        // re-seed ONE guarded outer-rim QR pass from `m5.C` so we snap onto the true 40 mm outer sphere silhouette!
+        // If poseOuter undershot the 40 mm rim relative to the unoccluded inner iris ring (either >6% pinch/clip
+        // or moderate shadow-terminator inward pull with elevated rim RMS), re-seed ONE guarded outer-rim QR pass
+        // from m5.C (tight 1.1 px window for <6% terminator pulls so rays cannot jump back onto the inner terminator).
         if (
           !circle.manual &&
-          rCurOuter < 0.940 * rM5 &&
+          rCurOuter < 0.992 * rM5 &&
+          (finalPose.robustRimRmsPx > 0.65 * resScale || rCurOuter < 0.945 * rM5) &&
           (!(expR > 8) || (rM5 >= 0.84 * refR && rM5 <= 1.26 * refR))
         ) {
           const silM5 = coneSilhouettePts(cam, m5.C, R, 96);
@@ -5999,7 +6132,7 @@ export function measureThirdEyeBall(imgData, circle, dot, cam, opts = {}) {
             const rAppM5 = apparentRadiusPx(m5, camPinhole, R);
             const tabM5 = detectGripTabAngle(imgData, ctrM5[0], ctrM5[1], rAppM5, { upperOnly: false, halfWidthDeg: 18.0 });
             const bgM5 = extractBallBgStats(imgData, ctrM5[0], ctrM5[1], rAppM5, tabM5);
-            const recM5 = fitRoundQR(ctrM5, silM5, rAppM5, 2.8, null, true, true, tabM5, bgM5, true);
+            const recM5 = fitRoundQR(ctrM5, silM5, rAppM5, rCurOuter < 0.940 * rM5 ? 2.4 : 1.1, null, true, true, tabM5, bgM5, true);
             if (recM5) {
               const pRe = solveThirdEyePoseExactV23(
                 { rimPts: recM5.ref.rimPts, rimW: recM5.rimW, dot: dotFinal },

@@ -270,6 +270,24 @@ export class StudioApiClient {
     );
   }
 
+  async solveWebcamCoarse(payload, onProgress) {
+    if (this.mode === "flask") {
+      if (onProgress) onProgress("Solving background coarse 3D face shape...", 25);
+      const res = await fetch("/api/scans/webcam/coarse", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Coarse webcam shape solve failed");
+      if (onProgress) onProgress("Coarse 3D face geometry ready", 100);
+      return data;
+    }
+
+    await this.ensureReady();
+    return this._rpc("solve_webcam_coarse", payload, { onProgress });
+  }
+
   async reconstructWebcamScan(payload, onProgress) {
     if (this.mode === "flask") {
       if (onProgress) onProgress("Reconstructing 3D face mesh from webcam keyframes...", 25);
