@@ -1,6 +1,6 @@
 import { CADViewer3D } from "./viewer3d.js?v=20261224bo";
-import { StudioApiClient } from "./api_client.js?v=20261227d";
-import { WebcamFaceScanner } from "./webcam_scanner.js?v=20261227d";
+import { StudioApiClient } from "./api_client.js?v=20261227e";
+import { WebcamFaceScanner } from "./webcam_scanner.js?v=20261227e";
 
 const $ = (id) => document.getElementById(id);
 const api = new StudioApiClient();

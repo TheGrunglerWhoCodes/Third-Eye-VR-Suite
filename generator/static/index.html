@@ -1323,7 +1323,7 @@
             <b>Gift / Library Card Mode:</b> Hold a standard ISO card (gift, loyalty, or library card - never an ID or payment card) flat against your forehead. The card interior is automatically blurred.
           </div>
           <div class="wc-hint hidden" id="wcNoRefNote">
-            <b>No Reference Mode:</b> Skips Step 1 and goes straight to the head-turn scan. Enter your exact <b>Known IPD</b> on the right if you know it, or leave blank to estimate roughly from iris size. <span class="setup-note-accent" id="setupNoteAccent">Good luck!</span>
+            <b>No Reference Mode:</b> Skips Step 2 (Scale) after the head-turn scan. Enter your exact <b>Known IPD</b> on the right if you know it, or leave blank to estimate roughly from iris size. <span class="setup-note-accent" id="setupNoteAccent">Good luck!</span>
           </div>
         </div>
 
@@ -1361,6 +1361,7 @@
     <div id="wcPanelCardLive" class="wc-panel hidden">
       <div class="wc-live-center-stack">
         <div class="wc-live-center-actions">
+          <button type="button" class="btn btn-sm" id="btnWcBackToPoses" title="Go back to Step 1 and redo the head-turn scan">← Redo Head Turn</button>
           <button type="button" class="btn btn-primary btn-ready-breathe" id="btnWcCaptureCard" disabled>Start 3-Shot Capture (Space)</button>
           <button type="button" class="btn btn-sm hidden" id="btnWcLiveResetShots" title="Clear captured shots and restart cleanly from Shot 1/3">↺ Restart</button>
         </div>
@@ -1385,13 +1386,12 @@
     <!-- Panel: Guided Multi-Pose Head Turn -->
     <div id="wcPanelPoses" class="wc-panel hidden">
       <div class="wc-hint">
-        <b>Step 2 - Head Turn:</b> Set your scale reference aside, relax your face (<b>neutral expression</b>), and follow the glowing arrows: slowly turn left, right, then tilt up and down.
+        <b>Step 1 - Head Turn:</b> Relax your face (<b>neutral expression</b>) and follow the glowing arrows: slowly turn left, right, then tilt up and down.
       </div>
-      <div class="wc-pose-chips" id="wcPoseChips"></div>
+      <div class="wc-pose-chips hidden" id="wcPoseChips"></div>
       <div class="wc-controls-row">
-        <button type="button" class="btn btn-sm" id="btnWcBackToScale" title="Go back to Step 1 and redo the 3-shot scale calibration (keeps any previously averaged scans)">← Redo Scale</button>
         <button type="button" class="btn btn-sm" id="btnWcRestartPoses">↺ Reset Poses</button>
-        <button type="button" class="btn btn-primary" id="btnWcFinishSolve" disabled>Reconstruct 3D Face</button>
+        <button type="button" class="btn btn-primary hidden" id="btnWcFinishSolve" disabled>Continue to Scale →</button>
       </div>
     </div>
 
@@ -1406,7 +1406,7 @@
       <div class="wc-review-head">
         <div>
           <div class="wc-review-title" id="wcReviewTitle">Scan #1 Complete</div>
-          <div class="wc-review-sub" id="wcReviewSub">Camera stopped. Review your metric scale or add another scan to average out small card/framing noise.</div>
+          <div class="wc-review-sub" id="wcReviewSub">Camera stopped. Review your solved IPD or add another scan to average out small framing noise.</div>
         </div>
         <div class="wc-review-ipd-badge">
           <span id="wcReviewIpdLabel">Solved IPD</span>
@@ -1472,6 +1472,6 @@
 </div>
 
 <div class="ui-tooltip" id="uiTooltip" role="tooltip"></div>
-<script type="module" src="./static/app.js?v=20261227d"></script>
+<script type="module" src="./static/app.js?v=20261227e"></script>
 </body>
 </html>

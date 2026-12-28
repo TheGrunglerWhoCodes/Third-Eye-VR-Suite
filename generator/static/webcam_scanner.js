@@ -3732,9 +3732,7 @@ export class WebcamFaceScanner {
 
     const posesHint = this._el("wcPanelPoses")?.querySelector(".wc-hint");
     if (posesHint) {
-      posesHint.innerHTML = isSph
-        ? `<b>Step 2 - Multi-Angle Capture:</b> Set the ball aside, relax your face (<b>neutral expression</b>), and follow the glowing arrows: slowly turn straight left, straight right, then tilt up and down.`
-        : `<b>Step 2 - Multi-Angle Capture:</b> Remove the card, relax your face (<b>neutral expression</b>), and follow the glowing arrows: slowly turn straight left, straight right, then tilt up and down.`;
+      posesHint.innerHTML = `<b>Step 1 - Head Turn:</b> Relax your face (<b>neutral expression</b>) and follow the glowing arrows: slowly turn straight left, straight right, then tilt up and down.`;
     }
 
     if (resetShots && changed) {
@@ -4181,19 +4179,12 @@ export class WebcamFaceScanner {
       }
     });
     this._el("btnWcCardSecondary")?.addEventListener("click", () => this._confirmCardAndStartPoses());
-    this._el("btnWcBackToScale")?.addEventListener("click", () => {
+    this._el("btnWcBackToPoses")?.addEventListener("click", () => {
       this._resetCardCalibrationState();
-      this._resetPoseState();
-      this.skipCardMode = false;
-      if (this.setupChoice === "none") {
-        if (this.rafId) { cancelAnimationFrame(this.rafId); this.rafId = 0; }
-        this._stopCamera();
-        this._wipeCanvasBuffers();
-        this._setPhase("setup");
-        return;
-      }
-      this._setPhase("card_live");
-      this._setStatus("Back to Step 1 - ready to redo your 3-shot scale capture.");
+      this._resetPoseState(true);
+      this._setPhase("poses");
+      this._setStatus("Step 1/2 (Head Turn): Relax your face and follow the glowing arrows.");
+      if (!this.rafId) this._startLoop();
     });
     this._el("btnWcRestartPoses")?.addEventListener("click", () => {
       this._resetPoseState();
@@ -6389,7 +6380,7 @@ export class WebcamFaceScanner {
     const isSph = this._isSphereMode();
     const hasHeadTurn = this.completedPosePasses.length > 0 || this.capturedViews.size >= 4;
     if (hasHeadTurn && consensus.trafficState === "green" && consensus.lockedFarIpdMm !== null) {
-      this._setStatus(`Scale locked cleanly (Δ${consensus.spreadMm.toFixed(1)} mm) - building 3D face scan...`);
+      this._setStatus("Scale locked - building 3D face scan...");
       this._drawFrozenCardAdjust();
       setTimeout(() => {
         if (this.phase === "card_adjust") this._confirmCardAndAdvance();
@@ -6397,7 +6388,7 @@ export class WebcamFaceScanner {
       return;
     }
     if (consensus.trafficState === "green" && consensus.lockedFarIpdMm !== null) {
-      this._setStatus(`Scale locked at ${consensus.lockedFarIpdMm.toFixed(1)} mm. Click Build 3D Face Scan or open Adjust to fine-tune.`);
+      this._setStatus("Scale locked. Click Build 3D Face Scan or open Adjust to fine-tune.");
     } else {
       this._setStatus(
         isSph
@@ -6945,8 +6936,7 @@ export class WebcamFaceScanner {
         this.cardAutoArmed = true;
         this.cardAutoHoldStart = 0;
         this.cardAutoFlashUntil = performance.now() + 950;
-        const ipdTxt = m.estIpdMm !== null ? `${m.estIpdMm.toFixed(3)} mm` : "captured";
-        this.cardAutoFlashText = `✓ Shot ${shotIdx + 1}/3: ${ipdTxt}`;
+        this.cardAutoFlashText = `✓ Shot ${shotIdx + 1}/3 captured`;
         this._renderCardStepPips();
         return;
       }
@@ -7006,7 +6996,6 @@ export class WebcamFaceScanner {
         }
         const sm = it.metrics;
         const noTool = it.outlierReason === "no_tool";
-        const ipdStr = noTool ? "No tool" : (sm.estIpdMm !== null ? `${sm.estIpdMm.toFixed(1)} mm` : "Err");
         let stateCls = "ok";
         let badge = "✓";
         if (noTool) {
@@ -7024,7 +7013,7 @@ export class WebcamFaceScanner {
           badge = "Check";
         }
         const cls = `wc-shot-tab${isActive ? " active" : ""} ${stateCls}`;
-        return `<button type="button" class="${cls}" role="tab" aria-selected="${isActive}" data-shot-idx="${idx}"><canvas class="wc-shot-thumb-canvas" width="108" height="54" data-thumb-idx="${idx}"></canvas><div class="wc-shot-tab-meta"><span>#${idx + 1} · ${ipdStr}</span><span class="wc-shot-tab-badge">${badge}</span></div></button>`;
+        return `<button type="button" class="${cls}" role="tab" aria-selected="${isActive}" data-shot-idx="${idx}"><canvas class="wc-shot-thumb-canvas" width="108" height="54" data-thumb-idx="${idx}"></canvas><div class="wc-shot-tab-meta"><span>Shot #${idx + 1}</span><span class="wc-shot-tab-badge">${badge}</span></div></button>`;
       }).join("");
       if (html !== this._lastShotTabsHtml) {
         tabsEl.innerHTML = html;
@@ -7036,34 +7025,10 @@ export class WebcamFaceScanner {
       }
     }
 
-    // 1b. Visual spread strip (#wcSpreadStrip) showing agreement across the 3 shots with zero math
+    // 1b. Keep preliminary mm spread strip hidden during Step 2 (surface final solved IPD once in Step 3 Review)
     const spreadEl = this._el("wcSpreadStrip");
     if (spreadEl) {
-      const plotted = consensus.items
-        .filter((it) => it && it.outlierReason !== "no_tool" && it.metrics?.estIpdMm !== null)
-        .map((it) => ({
-          idx: it.idx,
-          val: it.metrics.estIpdMm,
-          cls: it.excluded ? "outlier" : (consensus.trafficState === "red" ? "warn" : "ok"),
-        }));
-      if (plotted.length >= 2) {
-        const vals = plotted.map((p) => p.val);
-        const minV = Math.min(...vals);
-        const maxV = Math.max(...vals);
-        const span = Math.max(maxV - minV, 3.0);
-        const pad = span * 0.18;
-        const lo = minV - pad;
-        const hi = maxV + pad;
-        const toPct = (v) => Math.max(5, Math.min(95, ((v - lo) / Math.max(0.01, hi - lo)) * 100));
-        const inlierVals = plotted.filter((p) => p.cls !== "outlier").map((p) => p.val);
-        const bLo = inlierVals.length >= 2 ? toPct(Math.min(...inlierVals)) : toPct(minV);
-        const bHi = inlierVals.length >= 2 ? toPct(Math.max(...inlierVals)) : toPct(maxV);
-        const dotsHtml = plotted.map((p) => `<span class="wc-spread-dot ${p.cls}" style="left:${toPct(p.val).toFixed(1)}%" title="Shot #${p.idx + 1}: ${p.val.toFixed(1)} mm">${p.idx + 1}</span>`).join("");
-        spreadEl.innerHTML = `<div class="wc-spread-head"><span>${minV.toFixed(1)} mm</span><span>Shot spread: Δ${(maxV - minV).toFixed(1)} mm</span><span>${maxV.toFixed(1)} mm</span></div><div class="wc-spread-track"><div class="wc-spread-rail"></div><div class="wc-spread-band ${consensus.trafficState}" style="left:${bLo.toFixed(1)}%;width:${Math.max(2, bHi - bLo).toFixed(1)}%"></div>${dotsHtml}</div>`;
-        spreadEl.classList.remove("hidden");
-      } else {
-        spreadEl.classList.add("hidden");
-      }
+      spreadEl.classList.add("hidden");
     }
 
     // 2. Traffic-light Verdict Banner (#wcVerifyVerdict) ABOVE the primary button + Known IPD comparison
@@ -7086,12 +7051,7 @@ export class WebcamFaceScanner {
       verdictEl.classList.add(`is-${consensus.trafficState}`);
       let subMsg = "";
       if (consensus.trafficState === "green" && consensus.lockedFarIpdMm !== null) {
-        verdictText.textContent = `✓ Scale locked · ${consensus.lockedFarIpdMm.toFixed(1)} mm`;
-        if (hasKnownIpd) {
-          const delta = consensus.lockedFarIpdMm - knownIpdRaw;
-          const sign = delta >= 0 ? "+" : "";
-          subMsg = `Your known IPD is ${knownIpdRaw.toFixed(1)} mm and this scan measured ${consensus.lockedFarIpdMm.toFixed(1)} mm (${sign}${delta.toFixed(1)} mm).`;
-        }
+        verdictText.textContent = "✓ Scale locked (3/3 shots consistent)";
       } else if (consensus.trafficState === "yellow" && consensus.badShotIdx >= 0) {
         const badIt = consensus.items[consensus.badShotIdx];
         if (badIt?.outlierReason === "fit_low") {
@@ -7101,13 +7061,10 @@ export class WebcamFaceScanner {
         } else {
           verdictText.textContent = `Shot #${consensus.badShotIdx + 1} doesn't match the other two (${reasonText(badIt)}).`;
         }
-        if (consensus.lockedFarIpdMm !== null) {
-          subMsg = `The other 2 shots agree at ${consensus.lockedFarIpdMm.toFixed(1)} mm.`
-            + (hasKnownIpd ? ` (Known IPD: ${knownIpdRaw.toFixed(1)} mm)` : "");
-        }
+        subMsg = "The other 2 shots agree. Retake that shot or continue to build your scan.";
       } else if (consensus.trafficState === "yellow" && consensus.lockedFarIpdMm !== null) {
-        verdictText.textContent = `Moderate shot spread (Δ${consensus.spreadMm.toFixed(1)} mm) · median ${consensus.lockedFarIpdMm.toFixed(1)} mm`;
-        subMsg = "For sub-millimeter precision with the 40 mm ball, redo all 3 shots aiming for Δ0.9 mm or tighter, or continue with the median.";
+        verdictText.textContent = "Moderate shot spread across the 3 shots.";
+        subMsg = "Redo all 3 shots for tightest consistency, or continue to build your scan.";
       } else {
         const validItems = consensus.items.filter(Boolean);
         const noToolCount = validItems.filter((it) => it.outlierReason === "no_tool").length;
@@ -8132,18 +8089,20 @@ export class WebcamFaceScanner {
     const donePasses = this.completedPosePasses.length;
     const finishBtn = this._el("btnWcFinishSolve");
     if (finishBtn) {
+      const nextLabel = this.skipCardMode ? "Build 3D Face Scan →" : "Continue to Scale →";
       if (donePasses >= this.posePassTarget) {
         finishBtn.disabled = false;
-        finishBtn.textContent = `Solve & Average (${donePasses}/${this.posePassTarget} passes)`;
+        finishBtn.classList.remove("hidden");
+        finishBtn.textContent = nextLabel;
       } else if (donePasses >= 1) {
         finishBtn.disabled = false;
-        finishBtn.textContent = `Finish Early & Solve (${donePasses}/${this.posePassTarget} passes)`;
+        finishBtn.classList.remove("hidden");
+        finishBtn.textContent = `${nextLabel} (${donePasses}/${this.posePassTarget} passes)`;
       } else {
-        finishBtn.disabled = coreDone < 3 || this.capturedViews.size < 4;
-        finishBtn.textContent =
-          this.capturedViews.size >= POSE_TARGETS.length
-            ? "Reconstruct 3D Face (9/9)"
-            : `Finish Early (Pass 1: ${this.capturedViews.size}/${POSE_TARGETS.length})`;
+        const readyEarly = coreDone >= 3 && this.capturedViews.size >= 4;
+        finishBtn.disabled = !readyEarly;
+        finishBtn.classList.toggle("hidden", !readyEarly);
+        finishBtn.textContent = nextLabel;
       }
     }
   }
