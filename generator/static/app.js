@@ -1,4 +1,4 @@
-import { CADViewer3D } from "./viewer3d.js?v=20261224bo";
+import { CADViewer3D } from "./viewer3d.js?v=20261227a";
 import { StudioApiClient } from "./api_client.js?v=20261227g";
 import { WebcamFaceScanner } from "./webcam_scanner.js?v=20261227g";
 
@@ -31,6 +31,7 @@ const MAGNET_PRESETS = {
   "5x2": { d: 5.30, depth: 2.20 },
   "5x3": { d: 5.30, depth: 3.20 },
   "6x2": { d: 6.30, depth: 2.20 },
+  "6x3": { d: 6.30, depth: 3.20 },
   "7x2": { d: 7.30, depth: 2.25 },
 };
 
@@ -94,16 +95,21 @@ const HEADSET_UI = {
     brand: "valve",
     family: "valve",
     zipPrefix: "Custom Valve Index",
-    comingSoon: true,
+    comingSoon: false,
+    experimental: true,
     mountType: "magnetic",
     mountRigidity: "rigid_preferred",
     supportedModes: ["custom_1piece_tpu", "custom_face"],
     defaultMode: "custom_1piece_tpu",
-    previewAsset: null,
-    cadCredit: "Valve Index support coming soon.",
+    previewAsset: "index/index_gasket_preview.ply?v=1",
+    cadCredit: "Reference gasket frame & magnetic mounts derived from Valve's official ValveSoftware/IndexHardware CAD (CC BY-NC-SA 4.0); parametric canted lens reference (Experimental: physically untested).",
     defaultOpenNoseCutout: false,
     capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
-    sceneLayers: [],
+    sceneLayers: [
+      { id: "ref_headset", asset: "index/index_gasket_preview.ply?v=1", label: "Gasket Frame", color: [0.30, 0.34, 0.42], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: [], role: "headset" },
+      { id: "ref_lens_L", asset: "index/index_lens_L_preview.ply?v=1", label: "Lenses", swatch: "#38bdf8", color: [0.64, 0.84, 0.96], alpha: 1.0, visible: true, ipd_slide: "L", linked_ids: ["ref_lens_R"], role: "lens" },
+      { id: "ref_lens_R", asset: "index/index_lens_R_preview.ply?v=1", label: null, color: [0.64, 0.84, 0.96], alpha: 1.0, visible: true, ipd_slide: "R", role: "lens" },
+    ],
     defaultEr: 15.0,
     erMin: 8.0,
     erMax: 24.0,
@@ -304,21 +310,23 @@ const HEADSET_UI = {
     mountRigidity: "rigid_only",
     supportedModes: ["custom_face"],
     defaultMode: "custom_face",
-    previewAsset: "quest3/quest3_headset_preview.ply?v=11",
-    cadCredit: "Meta Quest 3 reference preview mesh (used with permission) & parametric 2-piece rigid clip-in interface (Experimental: physically untested; verify clip retention on a quick test print first).",
+    previewAsset: "quest3/quest3_headset_preview.ply?v=14",
+    cadCredit: "Meta Quest 3 reference preview mesh & parametric 2-piece magnetic clip-in interface (Experimental: physically untested; verify clip retention on a quick test print first).",
     defaultOpenNoseCutout: true,
     capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
     sceneLayers: [
-      { id: "ref_headset", asset: "quest3/quest3_headset_preview.ply?v=11", label: "Headset", color: [0.24, 0.28, 0.36], swatch: "#64748b", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: [], role: "headset" },
-      { id: "ref_clip_flange", asset: "quest3/quest3_clip_flange.stl?v=1", label: "Clip Flange", color: [0.0, 0.77, 0.63], swatch: "#00c5a0", alpha: 0.96, visible: true, linked_ids: [], role: "clip_flange" },
+      { id: "ref_headset", asset: "quest3/quest3_headset_preview.ply?v=14", label: "Headset", color: [0.24, 0.28, 0.36], swatch: "#64748b", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: [], role: "headset" },
+      { id: "ref_clip_flange", asset: "quest3/quest3_clip_flange.stl?v=8", label: "Clip Flange", color: [0.0, 0.77, 0.63], swatch: "#00c5a0", alpha: 0.96, visible: true, linked_ids: [], role: "clip_flange" },
     ],
-    defaultEr: 15.0,
-    erMin: 10.0,
+    defaultEr: 14.0,
+    erMin: 8.0,
     erMax: 24.0,
     spacerMin: 6.0,
     spacerDefault: 8.0,
     defaultMag: "5x3",
     defaultSpacerMag: "5x2",
+    defaultCushionMountType: "magnets",
+    defaultCushionMag: "5x3",
     nominalIpd: 64.0,
     magnetOptions: [],
   },
@@ -530,6 +538,8 @@ function hydrateHeadsetsFromBackend(profiles) {
       spacerDefault: Number(p.default_spacer_dz_mm ?? prev.spacerDefault ?? 6.0),
       defaultMag: p.default_magnet_preset || prev.defaultMag || "5x3",
       defaultSpacerMag: p.default_spacer_magnet_preset || prev.defaultSpacerMag || "5x2",
+      defaultCushionMountType: p.default_cushion_mount_type || prev.defaultCushionMountType || "pegs",
+      defaultCushionMag: p.default_cushion_magnet_preset || prev.defaultCushionMag || (p.family === "bsb" ? "3x2" : "5x2"),
       defaultOpenNoseCutout: Boolean(p.default_open_nose_cutout ?? prev.defaultOpenNoseCutout ?? false),
       nominalIpd: Number(p.nominal_ipd_mm ?? prev.nominalIpd ?? 64.0),
       ipdClampMm: Array.isArray(p.solver?.ipd_clamp_mm) && p.solver.ipd_clamp_mm.length === 2
@@ -1243,6 +1253,17 @@ async function setHeadset(headsetId, { reloadAssets = true, resyncDefaults = tru
       $("rearMagnetDepth").value = MAGNET_PRESETS[hs.defaultSpacerMag].depth.toFixed(2);
     }
   }
+  if (resyncDefaults) {
+    const defCmt = hs.defaultCushionMountType || "pegs";
+    const defCmag = hs.defaultCushionMag || (hs.family === "bsb" ? "3x2" : "5x2");
+    state.cushionMountType = defCmt === "magnets" ? "magnets" : "pegs";
+    setSegmented("segCushionMountType", state.cushionMountType);
+    if ($("cushionMagnetPreset")) $("cushionMagnetPreset").value = defCmag;
+    if (MAGNET_PRESETS[defCmag]) {
+      if ($("cushionMagnetD")) $("cushionMagnetD").value = MAGNET_PRESETS[defCmag].d.toFixed(2);
+      if ($("cushionMagnetDepth")) $("cushionMagnetDepth").value = MAGNET_PRESETS[defCmag].depth.toFixed(2);
+    }
+  }
 
   // Update Eye Relief & Spacer slider ranges / defaults
   const erEl = $("eyeRelief");
@@ -1635,15 +1656,16 @@ function syncConditionalControls() {
   if ($("wrapPrintTarget")) $("wrapPrintTarget").classList.toggle("hidden", is1Piece || !hsCap("mjf_hollow", hs));
   if ($("wrapMjfWall")) $("wrapMjfWall").classList.toggle("hidden", is1Piece || !hsCap("mjf_hollow", hs) || state.printTarget === "fdm");
   const isCushMag = state.cushionMountType === "magnets";
-  $("pegControls").classList.toggle("hidden", !is2Piece);
-  $("pegOptionsWrap").classList.toggle("hidden", !is2Piece || isCushMag);
-  $("customPegDimsWrap").classList.toggle("hidden", isCushMag || $("pegPreset").value !== "custom");
+  const showPegControls = is2Piece && (state.hwTinkerMode === "tinker" || hs.defaultCushionMountType === "magnets");
+  $("pegControls").classList.toggle("hidden", !showPegControls);
+  $("pegOptionsWrap").classList.toggle("hidden", !showPegControls || isCushMag);
+  $("customPegDimsWrap").classList.toggle("hidden", !showPegControls || isCushMag || $("pegPreset").value !== "custom");
   if ($("cushionMagnetWrap")) {
-    $("cushionMagnetWrap").classList.toggle("hidden", !is2Piece || !isCushMag);
+    $("cushionMagnetWrap").classList.toggle("hidden", !showPegControls || !isCushMag);
   }
   if ($("customCushionMagnetWrap")) {
-    const cmpVal = $("cushionMagnetPreset") ? $("cushionMagnetPreset").value : "5x2";
-    $("customCushionMagnetWrap").classList.toggle("hidden", !is2Piece || !isCushMag || cmpVal !== "custom");
+    const cmpVal = $("cushionMagnetPreset") ? $("cushionMagnetPreset").value : "5x3";
+    $("customCushionMagnetWrap").classList.toggle("hidden", !showPegControls || !isCushMag || cmpVal !== "custom");
   }
 
   const scanNextBtn = $("btnScanContinue");

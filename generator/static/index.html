@@ -57,7 +57,7 @@
         <div class="headset-seg" id="headsetSelector">
           <button type="button" class="headset-btn headset-family-btn active" data-family="valve">Steam | Valve</button>
           <button type="button" class="headset-btn headset-family-btn is-experimental" data-family="bsb">Bigscreen<span class="exp-dot" aria-hidden="true"></span></button>
-          <button type="button" class="headset-btn headset-family-btn is-experimental" data-family="meta">Meta<span class="exp-dot" aria-hidden="true"></span></button>
+          <button type="button" class="headset-btn headset-family-btn is-soon" data-family="meta">Meta<span class="soon-dot" aria-hidden="true"></span></button>
           <button type="button" class="headset-btn headset-family-btn is-soon" data-family="pico">Pico<span class="soon-dot" aria-hidden="true"></span></button>
         </div>
       </div>
@@ -65,7 +65,7 @@
         <span class="headset-picker-lbl">Model</span>
         <div class="headset-sub-seg headset-sub-seg-2" id="valveVariantSelector">
           <button type="button" class="headset-sub-btn headset-variant-btn active" data-headset="steam_frame">Steam Frame</button>
-          <button type="button" class="headset-sub-btn headset-variant-btn is-soon" data-headset="valve_index">Valve Index<span class="soon-dot" aria-hidden="true"></span></button>
+          <button type="button" class="headset-sub-btn headset-variant-btn is-experimental" data-headset="valve_index">Valve Index<span class="exp-dot" aria-hidden="true"></span></button>
         </div>
         <div class="headset-sub-seg hidden" id="bsbVariantSelector">
           <button type="button" class="headset-sub-btn headset-variant-btn is-experimental" data-headset="bsb1">Beyond 1<span class="exp-dot" aria-hidden="true"></span></button>
@@ -75,7 +75,7 @@
         <div class="headset-sub-seg headset-sub-seg-4 hidden" id="metaVariantSelector">
           <button type="button" class="headset-sub-btn headset-variant-btn is-soon" data-headset="quest1">Quest 1<span class="soon-dot" aria-hidden="true"></span></button>
           <button type="button" class="headset-sub-btn headset-variant-btn is-soon" data-headset="quest2">Quest 2<span class="soon-dot" aria-hidden="true"></span></button>
-          <button type="button" class="headset-sub-btn headset-variant-btn is-experimental" data-headset="quest3">Quest 3<span class="exp-dot" aria-hidden="true"></span></button>
+          <button type="button" class="headset-sub-btn headset-variant-btn is-soon" data-headset="quest3">Quest 3<span class="soon-dot" aria-hidden="true"></span></button>
           <button type="button" class="headset-sub-btn headset-variant-btn is-soon" data-headset="quest3s">Quest 3S<span class="soon-dot" aria-hidden="true"></span></button>
         </div>
         <div class="headset-sub-seg headset-sub-seg-4 hidden" id="picoVariantSelector">
@@ -282,6 +282,85 @@
           </div>
         </div>
 
+        <!-- Cushion Attachment (2-Piece modes: Retention Pegs or Coaxial Magnets; shown directly on clip-in headsets & in Tinker) -->
+        <div id="pegControls" class="sub-group hidden">
+          <div class="sub-label">Cushion Attachment</div>
+          <div class="seg-group" id="segCushionMountType" style="margin-bottom:8px;">
+            <button type="button" class="seg-btn active" data-val="pegs">Retention Pegs</button>
+            <button type="button" class="seg-btn" data-val="magnets">Magnets</button>
+          </div>
+          <div id="pegOptionsWrap">
+            <div class="row-2">
+              <div class="field">
+                <label>Peg Size (min 3.2 / 4.6)</label>
+                <select id="pegPreset">
+                  <option value="std" selected>Standard (3.2 / 4.6, Min)</option>
+                  <option value="fdm_strong">FDM Reinforced (3.8 / 5.4)</option>
+                  <option value="heavy">Heavy Duty (4.4 / 6.2)</option>
+                  <option value="custom">Custom Dims...</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Peg Count</label>
+                <select id="pegCount">
+                  <option value="8">8 (4L + 4R)</option>
+                  <option value="10">10 (5L + 5R)</option>
+                  <option value="12" selected>12 (6L + 6R)</option>
+                </select>
+              </div>
+            </div>
+            <div id="customPegDimsWrap" class="hidden" style="margin-top:6px;">
+              <div class="row-2">
+                <div class="field">
+                  <label>Neck Ø (≥ 3.2 mm)</label>
+                  <input type="number" id="pegNeckD" value="3.20" step="0.1" min="3.2" max="5.5" />
+                </div>
+                <div class="field">
+                  <label>Head Ø (≥ 4.6 mm)</label>
+                  <input type="number" id="pegHeadD" value="4.60" step="0.1" min="4.6" max="7.2" />
+                </div>
+              </div>
+              <div class="row-2">
+                <div class="field">
+                  <label>Neck Len (≥ 1.6 mm)</label>
+                  <input type="number" id="pegNeckLen" value="1.60" step="0.1" min="1.6" max="3.2" />
+                </div>
+                <div class="field">
+                  <label>Head Len (≥ 1.8 mm)</label>
+                  <input type="number" id="pegHeadLen" value="1.80" step="0.1" min="1.8" max="3.5" />
+                </div>
+              </div>
+            </div>
+          </div>
+          <div id="cushionMagnetWrap" class="hidden">
+            <div class="field">
+              <label>Cushion Magnet Size (carrier + cushion pockets)</label>
+              <select id="cushionMagnetPreset">
+                <option value="3x2">Ø3×2 mm (slim)</option>
+                <option value="4x2">Ø4×2 mm</option>
+                <option value="5x2">Ø5×2 mm (slim)</option>
+                <option value="5x3" selected>Ø5×3 mm (standard)</option>
+                <option value="6x2">Ø6×2 mm</option>
+                <option value="6x3">Ø6×3 mm (extra strong)</option>
+                <option value="custom">Custom Size...</option>
+              </select>
+            </div>
+            <div class="row-2 hidden" id="customCushionMagnetWrap" style="margin-bottom:8px;">
+              <div class="field">
+                <label>Pocket Ø (mm)</label>
+                <input type="number" id="cushionMagnetD" value="5.30" step="0.05" min="2.2" max="8.5" />
+              </div>
+              <div class="field">
+                <label>Depth (mm)</label>
+                <input type="number" id="cushionMagnetDepth" value="3.20" step="0.05" min="0.8" max="5.0" />
+              </div>
+            </div>
+            <div class="mesh-quality-note" style="margin-top:2px;">
+              Coaxial recessed magnet pockets on the rigid carrier and removable cushion, plus matching core pins in the 2-part silicone cast mold.
+            </div>
+          </div>
+        </div>
+
         <div id="hwTinkerWrap" class="hidden">
         <!-- Magnets -->
         <div class="field" id="wrapFrontMagnet">
@@ -372,84 +451,6 @@
           </div>
         </div>
         </details>
-
-        <!-- Cushion Attachment (ONLY in 2-Piece modes - Retention Pegs or Magnets) -->
-        <div id="pegControls" class="sub-group">
-          <div class="sub-label">Cushion Attachment</div>
-          <div class="seg-group" id="segCushionMountType" style="margin-bottom:8px;">
-            <button type="button" class="seg-btn active" data-val="pegs">Retention Pegs</button>
-            <button type="button" class="seg-btn" data-val="magnets">Magnets</button>
-          </div>
-          <div id="pegOptionsWrap">
-            <div class="row-2">
-              <div class="field">
-                <label>Peg Size (min 3.2 / 4.6)</label>
-                <select id="pegPreset">
-                  <option value="std" selected>Standard (3.2 / 4.6, Min)</option>
-                  <option value="fdm_strong">FDM Reinforced (3.8 / 5.4)</option>
-                  <option value="heavy">Heavy Duty (4.4 / 6.2)</option>
-                  <option value="custom">Custom Dims...</option>
-                </select>
-              </div>
-              <div class="field">
-                <label>Peg Count</label>
-                <select id="pegCount">
-                  <option value="8">8 (4L + 4R)</option>
-                  <option value="10">10 (5L + 5R)</option>
-                  <option value="12" selected>12 (6L + 6R)</option>
-                </select>
-              </div>
-            </div>
-            <div id="customPegDimsWrap" class="hidden" style="margin-top:6px;">
-              <div class="row-2">
-                <div class="field">
-                  <label>Neck Ø (≥ 3.2 mm)</label>
-                  <input type="number" id="pegNeckD" value="3.20" step="0.1" min="3.2" max="5.5" />
-                </div>
-                <div class="field">
-                  <label>Head Ø (≥ 4.6 mm)</label>
-                  <input type="number" id="pegHeadD" value="4.60" step="0.1" min="4.6" max="7.2" />
-                </div>
-              </div>
-              <div class="row-2">
-                <div class="field">
-                  <label>Neck Len (≥ 1.6 mm)</label>
-                  <input type="number" id="pegNeckLen" value="1.60" step="0.1" min="1.6" max="3.2" />
-                </div>
-                <div class="field">
-                  <label>Head Len (≥ 1.8 mm)</label>
-                  <input type="number" id="pegHeadLen" value="1.80" step="0.1" min="1.8" max="3.5" />
-                </div>
-              </div>
-            </div>
-          </div>
-          <div id="cushionMagnetWrap" class="hidden">
-            <div class="field">
-              <label>Cushion Magnet Size (carrier + cushion pockets)</label>
-              <select id="cushionMagnetPreset">
-                <option value="3x2">Ø3×2 mm (slim)</option>
-                <option value="4x2">Ø4×2 mm</option>
-                <option value="5x2" selected>Ø5×2 mm (recommended)</option>
-                <option value="5x3">Ø5×3 mm (strong)</option>
-                <option value="6x2">Ø6×2 mm</option>
-                <option value="custom">Custom Size...</option>
-              </select>
-            </div>
-            <div class="row-2 hidden" id="customCushionMagnetWrap" style="margin-bottom:8px;">
-              <div class="field">
-                <label>Pocket Ø (mm)</label>
-                <input type="number" id="cushionMagnetD" value="5.30" step="0.05" min="2.2" max="8.5" />
-              </div>
-              <div class="field">
-                <label>Depth (mm)</label>
-                <input type="number" id="cushionMagnetDepth" value="2.20" step="0.05" min="0.8" max="5.0" />
-              </div>
-            </div>
-            <div class="mesh-quality-note" style="margin-top:2px;">
-              Replaces retention pegs with coaxial recessed magnet pockets on the carrier and cushion, plus matching core pins in the 2-part silicone cast mold.
-            </div>
-          </div>
-        </div>
 
         <!-- Optional Extras (Fit-Check Ring, Custom Spacer, Brow Text) -->
         <div id="extrasGroup" class="sub-group">
@@ -1471,6 +1472,6 @@
 </div>
 
 <div class="ui-tooltip" id="uiTooltip" role="tooltip"></div>
-<script type="module" src="./static/app.js?v=20261227k"></script>
+<script type="module" src="./static/app.js?v=20261228c"></script>
 </body>
 </html>

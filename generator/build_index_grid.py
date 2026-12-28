@@ -410,5 +410,100 @@ def main():
     print(json.dumps(grid_stats, indent=2))
 
 
+def build_index_optics(out_dir: Path) -> dict:
+    """Build Valve Index 5-deg canted dual-element lens collider + IPD-sliding preview PLYs.
+
+    Valve's public IndexHardware STEP omits the middle optical body/lenses. This generates
+    100% original parametric Valve Index lens barrels matching Valve's published optical
+    specs (5 deg outward cant per eye, ~49 mm outer eye-tube OD, nominal IPD 64 mm, rear
+    lens plane Z = +10.0 mm at center):
+      - index_optic_L.stl         (watertight 1-shell collider for verify.py, mirrorable)
+      - index_lens_L_preview.ply  (matte charcoal barrel + domed icy-blue lens glass)
+      - index_lens_R_preview.ply  (X-mirrored right eye preview)
+    """
+    import manifold3d as mf
+
+    def _to_tm(m: mf.Manifold) -> trimesh.Trimesh:
+        mm = m.to_mesh()
+        tm = trimesh.Trimesh(
+            vertices=np.asarray(mm.vert_properties[:, :3], dtype=np.float64),
+            faces=np.asarray(mm.tri_verts, dtype=np.int64),
+            process=True,
+        )
+        tm.fix_normals()
+        return tm
+
+    def _color(tm: trimesh.Trimesh, rgba: tuple[int, int, int, int]) -> trimesh.Trimesh:
+        c = tm.copy()
+        c.visual = trimesh.visual.ColorVisuals(
+            mesh=c,
+            vertex_colors=np.tile(np.asarray(rgba, dtype=np.uint8), (len(c.vertices), 1)),
+        )
+        return c
+
+    cant_deg = 5.0  # +5 deg around +Y cants +X left eye outward (temporal side wraps rearward)
+    cx, cy, cz = 32.0, 0.0, 10.0
+
+    # 1. Watertight solid collider cylinder for verify.py (R_rear=24.5 mm -> R_front=26.0 mm, L=16 mm)
+    col_m = mf.Manifold.cylinder(16.0, 24.5, 26.0, 48, center=False)
+    col_m = col_m.rotate([0.0, cant_deg, 0.0]).translate([cx, cy, cz])
+    tm_col = _to_tm(col_m)
+    if not tm_col.is_watertight:
+        raise RuntimeError("index_optic_L.stl is not watertight!")
+    opt_p = out_dir / "index_optic_L.stl"
+    tm_col.export(str(opt_p))
+
+    # 2. Visual preview: dark charcoal tapered eye-tube barrel + subtle domed Fresnel glass
+    barrel_m = (
+        mf.Manifold.cylinder(15.5, 24.5, 26.0, 48, center=False)
+        - mf.Manifold.cylinder(17.0, 22.0, 22.0, 48, center=False).translate([0.0, 0.0, -0.5])
+    ).rotate([0.0, cant_deg, 0.0]).translate([cx, cy, cz])
+
+    r_sph = 155.0
+    glass_sph = mf.Manifold.sphere(r_sph, 48).translate([0.0, 0.0, r_sph - 1.3])
+    glass_cyl = mf.Manifold.cylinder(8.0, 22.3, 22.3, 48, center=False).translate([0.0, 0.0, -2.5])
+    glass_m = (glass_sph ^ glass_cyl).rotate([0.0, cant_deg, 0.0]).translate([cx, cy, cz])
+
+    tm_bar_L = _to_tm(barrel_m)
+    tm_gls_L = _to_tm(glass_m)
+
+    lens_L_p = out_dir / "index_lens_L_preview.ply"
+    m_L = trimesh.util.concatenate([
+        _color(tm_bar_L, (42, 48, 58, 255)),
+        _color(tm_gls_L, (162, 214, 245, 255)),
+    ])
+    m_L.fix_normals()
+    _ = m_L.vertex_normals
+    m_L.export(str(lens_L_p), file_type="ply")
+
+    tm_bar_R = tm_bar_L.copy()
+    tm_bar_R.vertices[:, 0] *= -1.0
+    tm_bar_R.invert()
+    tm_gls_R = tm_gls_L.copy()
+    tm_gls_R.vertices[:, 0] *= -1.0
+    tm_gls_R.invert()
+    lens_R_p = out_dir / "index_lens_R_preview.ply"
+    m_R = trimesh.util.concatenate([
+        _color(tm_bar_R, (42, 48, 58, 255)),
+        _color(tm_gls_R, (162, 214, 245, 255)),
+    ])
+    m_R.fix_normals()
+    _ = m_R.vertex_normals
+    m_R.export(str(lens_R_p), file_type="ply")
+
+    return {
+        "optic_L": {
+            "file": opt_p.name,
+            "kb": round(opt_p.stat().st_size / 1024.0, 2),
+            "tris": int(len(tm_col.faces)),
+            "watertight": bool(tm_col.is_watertight),
+            "bounds_min": np.round(tm_col.bounds[0], 2).tolist(),
+            "bounds_max": np.round(tm_col.bounds[1], 2).tolist(),
+        },
+        "lens_L_ply": lens_L_p.name,
+        "lens_R_ply": lens_R_p.name,
+    }
+
+
 if __name__ == "__main__":
     main()

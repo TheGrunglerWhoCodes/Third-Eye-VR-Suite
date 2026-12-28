@@ -782,7 +782,8 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
         "brand": "valve",
         "family": "valve",
         "engine": "conformal_closed_loop",
-        "coming_soon": True,
+        "coming_soon": False,
+        "experimental": True,
         "pack": "index_cad",
         "topology": "closed_loop",
         "mount_type": "magnetic",
@@ -790,9 +791,44 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
         "supported_modes": ["custom_1piece_tpu", "custom_face"],
         "default_mode": "custom_1piece_tpu",
         "zip_prefix": "Custom Valve Index",
-        "preview_asset": None,
-        "cad_credit": "Valve Index support coming soon.",
-        "scene_layers": [],
+        "preview_asset": "index/index_gasket_preview.ply?v=1",
+        "cad_credit": "Reference gasket frame & magnetic mounts derived from Valve's official ValveSoftware/IndexHardware CAD (CC BY-NC-SA 4.0); parametric canted lens reference (Experimental: physically untested).",
+        "scene_layers": [
+            {
+                "id": "ref_headset",
+                "asset": "index/index_gasket_preview.ply?v=1",
+                "label": "Gasket Frame",
+                "color": [0.30, 0.34, 0.42],
+                "swatch": "#475569",
+                "alpha": 1.0,
+                "visible": True,
+                "polygon_offset": True,
+                "linked_ids": [],
+                "role": "headset",
+            },
+            {
+                "id": "ref_lens_L",
+                "asset": "index/index_lens_L_preview.ply?v=1",
+                "label": "Lenses",
+                "swatch": "#38bdf8",
+                "color": [0.64, 0.84, 0.96],
+                "alpha": 1.0,
+                "visible": True,
+                "ipd_slide": "L",
+                "linked_ids": ["ref_lens_R"],
+                "role": "lens",
+            },
+            {
+                "id": "ref_lens_R",
+                "asset": "index/index_lens_R_preview.ply?v=1",
+                "label": None,
+                "color": [0.64, 0.84, 0.96],
+                "alpha": 1.0,
+                "visible": True,
+                "ipd_slide": "R",
+                "role": "lens",
+            },
+        ],
         "conformal_spec": {
             "grid_file": "index_mating_grid.npz",
             "z_front_mode": "grid",
@@ -813,7 +849,18 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
                 "rigid_split_follows_flare": True,
             },
         },
-        "obstacles": [],
+        "obstacles": [
+            {
+                "id": "optics",
+                "kind": "optics",
+                "label": "Valve Index Canted Lenses",
+                "asset_L": "index_optic_L.stl",
+                "mirror_R": True,
+                "ipd_slide": True,
+                "warn_clearance_mm": 2.5,
+                "fail_clearance_mm": 0.0,
+            },
+        ],
         "lens_plane_z": 10.0,
         "barrel_front_z": 10.0,
         "opt_y": 0.0,
@@ -1933,11 +1980,11 @@ def public_headset_profiles() -> dict[str, dict[str, Any]]:
         flare = (p.get("conformal_spec") or {}).get("carrier_flare_spec")
         if flare:
             d["carrier_flare_spec"] = flare
-        # Mark Bigscreen Beyond 1/2/2e and Meta Quest 3 as experimental (yellow) until physically tested
-        if d.get("brand") == "bsb" or hid == "quest3":
+        # Mark Bigscreen Beyond 1/2/2e and Valve Index as experimental (yellow) until physically tested
+        if d.get("brand") == "bsb" or hid == "valve_index":
             d["experimental"] = True
-        # Hold unreleased Meta (Quest 1/2/3S) & Pico as Coming Soon with preview meshes disabled
-        if (d.get("brand") in ("meta", "pico")) and hid != "quest3":
+        # Hold Meta & Pico as Coming Soon with preview meshes disabled while awaiting official models
+        if d.get("brand") in ("meta", "pico"):
             d["coming_soon"] = True
             d["experimental"] = False
             d["preview_asset"] = None
