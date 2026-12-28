@@ -6388,19 +6388,12 @@ export class WebcamFaceScanner {
     const consensus = this._computeCardShotsConsensus();
     const isSph = this._isSphereMode();
     const hasHeadTurn = this.completedPosePasses.length > 0 || this.capturedViews.size >= 4;
-    const isTightCleanLock =
-      hasHeadTurn &&
-      consensus.trafficState === "green" &&
-      consensus.lockedFarIpdMm !== null &&
-      consensus.inlierCount >= 3 &&
-      consensus.spreadMm !== null &&
-      consensus.spreadMm <= 0.45;
-    if (isTightCleanLock) {
+    if (hasHeadTurn && consensus.trafficState === "green" && consensus.lockedFarIpdMm !== null) {
       this._setStatus(`Scale locked cleanly (Δ${consensus.spreadMm.toFixed(1)} mm) - building 3D face scan...`);
       this._drawFrozenCardAdjust();
       setTimeout(() => {
         if (this.phase === "card_adjust") this._confirmCardAndAdvance();
-      }, 550);
+      }, 450);
       return;
     }
     if (consensus.trafficState === "green" && consensus.lockedFarIpdMm !== null) {
