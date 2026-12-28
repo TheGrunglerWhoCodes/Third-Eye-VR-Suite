@@ -252,7 +252,7 @@ async function ensureHeadsetPackMounted(headsetId, progressFn = null) {
   }
   if (progressFn) progressFn(`Loading ${pack.replace(/_cad$/, "").toUpperCase()} CAD reference pack...`, 6);
   const fs = pyodide.FS;
-  const bufs = await Promise.all(items.map((item) => fetchBytes(item.src, false)));
+  const bufs = await Promise.all(items.map((item) => fetchBytes(item.src, true)));
   for (let i = 0; i < items.length; i++) {
     const dst = `/app/${items[i].dst}`;
     ensureDir(fs, dst.slice(0, dst.lastIndexOf("/")));

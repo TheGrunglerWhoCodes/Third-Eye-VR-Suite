@@ -133,12 +133,25 @@ def derive_brow_cheek_refs_from_grid(
     return np.array(brow_pts, dtype=np.float64), np.array(cheek_pts, dtype=np.float64)
 
 
-# Valve Index mating references derived from official index_mating_grid.npz (fallback if pack absent)
+# Valve Index mating references derived from official index_mating_grid.npz (fallback if pack absent in WASM startup)
 _INDEX_BROW_REF, _INDEX_CHEEK_REF = derive_brow_cheek_refs_from_grid(
     GEN_ROOT / "assets" / "index_cad" / "index_mating_grid.npz"
 )
 if _INDEX_BROW_REF is None or _INDEX_CHEEK_REF is None:
-    _INDEX_BROW_REF, _INDEX_CHEEK_REF = _STEAM_FRAME_BROW_REF, _STEAM_FRAME_CHEEK_REF
+    _INDEX_BROW_REF = np.array([
+        [5.0, 42.5, 15.89], [-5.0, 42.5, 15.89],
+        [15.0, 42.5, 15.23], [-15.0, 42.5, 15.23],
+        [25.0, 42.5, 13.91], [-25.0, 42.5, 13.91],
+        [35.0, 42.5, 11.94], [-35.0, 42.5, 11.94],
+        [45.0, 42.0, 9.31], [-45.0, 42.0, 9.31],
+    ], dtype=np.float64)
+    _INDEX_CHEEK_REF = np.array([
+        [25.0, -38.5, 11.68], [-25.0, -38.5, 11.68],
+        [33.0, -38.5, 10.31], [-33.0, -38.5, 10.31],
+        [41.0, -38.5, 8.51], [-41.0, -38.5, 8.51],
+        [49.0, -38.5, 6.32], [-49.0, -38.5, 6.32],
+        [57.0, -38.0, 3.73], [-57.0, -38.0, 3.73],
+    ], dtype=np.float64)
 
 
 # Quest 3 mating references derived from quest3_mating_grid.npz (fallback if pack absent)
