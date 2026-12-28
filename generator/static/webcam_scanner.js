@@ -6769,18 +6769,21 @@ export class WebcamFaceScanner {
         };
       }
       // Latch personal coarse 3D geometry ONCE at Shot #1 start (never switch mid-run between Shot #1 and #2/#3!)
+      // Always feed personal 22-pt mid-face anchors + personal forehead dz table; only override (f, k1) with
+      // coarse camIntrinsics on unknown/low-prior webcams (matched C920/Brio hardware priors stay sharper in Step 2).
+      const priorShotPose = lookupWebcamPrior(this.deviceLabel, this.imgW || 1280, this.imgH || 720);
       if (shotIdx === 0 || !this.cardShots.some(Boolean)) {
         if (this._coarseState && this._coarseState.quality_ok) {
+          const useCoarseCam = !(priorShotPose.priorWeight >= 0.30);
           this._latchedPersonalGeo = {
             midfaceAnchors: this._coarseState.personal_midface_anchors || null,
             foreheadDzTable: this._coarseState.personal_forehead_dz_table || null,
-            camIntrinsics: this._coarseState.cam_intrinsics || null,
+            camIntrinsics: useCoarseCam ? (this._coarseState.cam_intrinsics || null) : null,
           };
         } else {
           this._latchedPersonalGeo = null;
         }
       }
-      const priorShotPose = lookupWebcamPrior(this.deviceLabel, this.imgW || 1280, this.imgH || 720);
       const cIntrShot = this._latchedPersonalGeo?.camIntrinsics;
       const midfaceShotPose = solveMidfaceHeadPose(
         baseLm,

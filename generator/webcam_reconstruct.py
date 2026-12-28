@@ -2723,7 +2723,15 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
     # Parameter vector: [beta (K_use), log_s (1), log_f (1), optional k1 (1 if V >= 7), poses (V * 6), optional card_pose (6)]
     has_sphere_opt = card_view_idx is not None and active_sphere_circle is not None and card_pose_init is not None
     has_card_pose_opt = card_view_idx is not None and (not has_sphere_opt) and card_pose_init is not None
-    opt_k1 = V >= 7 and float(prior.get("hfov_deg_prior", 70.0)) >= 82.0
+    coarse_hfov_deg = float(valid_coarse.get("hfov_coarse_deg", 0.0)) if valid_coarse is not None else 0.0
+    detected_wide_lens = (prior_w < 0.30) and (coarse_hfov_deg >= 78.0)
+    if detected_wide_lens and abs(k1_est) < 0.01:
+        # Unmatched wide-angle UVC lenses (>=78 deg HFOV) typically carry ~-0.04..-0.06 barrel distortion;
+        # center the MAP prior at -0.045 with a firm regularizer so (f, k1) stay well-conditioned.
+        k1_est = -0.045
+        if k1_warm is not None and abs(k1_warm) < 0.01:
+            k1_warm = -0.045
+    opt_k1 = V >= 7 and (float(prior.get("hfov_deg_prior", 70.0)) >= 80.0 or detected_wide_lens)
     n_glob = K + (3 if opt_k1 else 2)
     long_dim = float(max(img_w, img_h))
 
@@ -2744,7 +2752,11 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
     w_scale_reg = 0.6
     w_f_base = (30.0 if has_sphere_opt else 20.0) if prior_w >= 0.30 else 12.0
     w_f_reg = 28.0 if has_session_f_lock else (w_f_base * math.sqrt(max(prior_w, 0.05)))
-    w_k1_reg = 24.0 if (card_tilt_report and card_tilt_report.get("refined_from_card_tilt")) else 18.0
+    w_k1_reg = (
+        24.0
+        if (card_tilt_report and card_tilt_report.get("refined_from_card_tilt"))
+        else (22.0 if detected_wide_lens else 18.0)
+    )
     w_iris = 3.5
     w_sil = 0.90
     w_card_corners = 4.5  # Exact 4-corner card reprojection inside joint BA (smooth d/df!)
