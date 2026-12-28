@@ -442,7 +442,7 @@ def build_index_optics(out_dir: Path) -> dict:
         return c
 
     cant_deg = 5.0  # +5 deg around +Y cants +X left eye outward (temporal side wraps rearward)
-    cx, cy, cz = 32.0, 0.0, 14.0
+    cx, cy, cz = 32.0, 3.5, 14.0
 
     # 1. Watertight solid collider cylinder for verify.py (R_rear=22.5 mm -> R_front=24.8 mm, L=16 mm)
     col_m = mf.Manifold.cylinder(16.0, 22.5, 24.8, 48, center=False)
