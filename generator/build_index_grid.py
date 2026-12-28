@@ -491,6 +491,26 @@ def build_index_optics(out_dir: Path) -> dict:
     _ = m_R.vertex_normals
     m_R.export(str(lens_R_p), file_type="ply")
 
+    # 3. Clean 4x stepped magnetic mounting posts preview (replaces stock gasket shell so
+    #    cheeks/nose never clip through the stock gasket that the user is replacing!)
+    mag_specs = [
+        (23.0, 38.0, 14.657, 22.420),
+        (-23.0, 38.0, 14.657, 22.420),
+        (44.0, -40.5, 6.657, 14.420),
+        (-44.0, -40.5, 6.657, 14.420),
+    ]
+    mount_parts = []
+    for mx, my, z0, z1 in mag_specs:
+        post = mf.Manifold.cylinder(z1 - z0, 2.38, 2.38, 28, center=False).translate([mx, my, z0])
+        collar = mf.Manifold.cylinder(1.6, 4.2, 4.2, 28, center=False).translate([mx, my, z1 - 0.8])
+        mount_parts.append(_color(_to_tm(post), (188, 198, 212, 255)))
+        mount_parts.append(_color(_to_tm(collar), (72, 82, 98, 255)))
+    mounts_p = out_dir / "index_mounts_preview.ply"
+    m_mounts = trimesh.util.concatenate(mount_parts)
+    m_mounts.fix_normals()
+    _ = m_mounts.vertex_normals
+    m_mounts.export(str(mounts_p), file_type="ply")
+
     return {
         "optic_L": {
             "file": opt_p.name,
@@ -502,6 +522,7 @@ def build_index_optics(out_dir: Path) -> dict:
         },
         "lens_L_ply": lens_L_p.name,
         "lens_R_ply": lens_R_p.name,
+        "mounts_ply": mounts_p.name,
     }
 
 

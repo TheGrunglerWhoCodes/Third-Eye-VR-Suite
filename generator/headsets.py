@@ -133,6 +133,14 @@ def derive_brow_cheek_refs_from_grid(
     return np.array(brow_pts, dtype=np.float64), np.array(cheek_pts, dtype=np.float64)
 
 
+# Valve Index mating references derived from official index_mating_grid.npz (fallback if pack absent)
+_INDEX_BROW_REF, _INDEX_CHEEK_REF = derive_brow_cheek_refs_from_grid(
+    GEN_ROOT / "assets" / "index_cad" / "index_mating_grid.npz"
+)
+if _INDEX_BROW_REF is None or _INDEX_CHEEK_REF is None:
+    _INDEX_BROW_REF, _INDEX_CHEEK_REF = _STEAM_FRAME_BROW_REF, _STEAM_FRAME_CHEEK_REF
+
+
 # Quest 3 mating references derived from quest3_mating_grid.npz (fallback if pack absent)
 _Q3_BROW_REF, _Q3_CHEEK_REF = derive_brow_cheek_refs_from_grid(
     GEN_ROOT / "assets" / "quest3_cad" / "quest3_mating_grid.npz"
@@ -791,15 +799,15 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
         "supported_modes": ["custom_1piece_tpu", "custom_face"],
         "default_mode": "custom_1piece_tpu",
         "zip_prefix": "Custom Valve Index",
-        "preview_asset": "index/index_gasket_preview.ply?v=1",
-        "cad_credit": "Reference gasket frame & magnetic mounts derived from Valve's official ValveSoftware/IndexHardware CAD (CC BY-NC-SA 4.0); parametric canted lens reference (Experimental: physically untested).",
+        "preview_asset": "index/index_mounts_preview.ply?v=1",
+        "cad_credit": "Magnetic mount coordinates derived from Valve's official ValveSoftware/IndexHardware CAD (CC BY-NC-SA 4.0); parametric canted lens reference (Experimental: physically untested).",
         "scene_layers": [
             {
                 "id": "ref_headset",
-                "asset": "index/index_gasket_preview.ply?v=1",
-                "label": "Gasket Frame",
-                "color": [0.30, 0.34, 0.42],
-                "swatch": "#475569",
+                "asset": "index/index_mounts_preview.ply?v=1",
+                "label": "Magnet Mounts",
+                "color": [0.74, 0.78, 0.83],
+                "swatch": "#94a3b8",
                 "alpha": 1.0,
                 "visible": True,
                 "polygon_offset": True,
@@ -895,8 +903,8 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
             "wide_forehead_carrier": True,
         },
         "sweet_spot": {
-            "brow_ref": _STEAM_FRAME_BROW_REF,
-            "cheek_ref": _STEAM_FRAME_CHEEK_REF,
+            "brow_ref": _INDEX_BROW_REF,
+            "cheek_ref": _INDEX_CHEEK_REF,
             "brow_y_band": (25.0, 55.0),
             "cheek_y_band": (-47.0, -17.0),
             "target_diff_mm": -2.0,
