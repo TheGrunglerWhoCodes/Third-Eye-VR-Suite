@@ -447,15 +447,15 @@ def build_colliders(preview_stl: Path, out_dir: Path) -> dict:
     m_hi = (rl <= 26.0) & (v[:, 1] > 10.0) & (v[:, 2] > 4.0) & (v[:, 2] < 20.0)
     z_low = float(np.percentile(v[m_low, 2], 5)) if np.any(m_low) else 6.25
     z_mid = float(np.percentile(v[m_mid, 2], 10)) if np.any(m_mid) else 8.40
-    z_hi = float(np.percentile(v[m_hi, 2], 10)) if np.any(m_hi) else 10.80
-    # Build tilted pancake lens frustum (r_rear=24.0 mm, r_front=26.0 mm, rear tilted Z_low..Z_hi)
-    opt_c = mf.Manifold.cylinder(12.0, 24.0, 26.0, 48, center=False)
-    # Match lower-to-upper Z tilt (~5.0 deg around X) so lower lens barrel sits at exact z_low
-    tilt_rad = float(np.arctan2(z_hi - z_low, 44.0))
-    opt_c = opt_c.rotate([-float(np.rad2deg(tilt_rad)), 0.0, 0.0]).translate([32.0, 0.0, z_mid])
-    # Trim rear face to an exact tilted plane anchored safely at z_low on bottom rim
-    tm_opt = _manifold_to_clean_trimesh(opt_c)
+    z_hi = float(np.percentile(v[m_hi, 2], 10)) if np.any(m_hi) else 12.17
+    # Build tilted pancake lens frustum (r_rear=21.5 mm, r_front=23.0 mm, rear tilted Z_low..Z_hi)
+    opt_c = mf.Manifold.cylinder(12.0, 21.5, 23.0, 48, center=False)
+    # Positive X rotation maps +Y -> +Z (top forward, bottom closer to face), matching real Q3 lenses;
+    # slight -3.5 deg Y cant matches the ~2 mm nasal-to-temporal lens cant.
+    tilt_rad = float(np.arctan2(z_hi - z_low, 36.0))
+    opt_c = opt_c.rotate([+float(np.rad2deg(tilt_rad)), -3.5, 0.0]).translate([32.0, 0.0, z_mid])
     # Shift Z so bottom rim matches exact measured z_low (conservative rear-most glass/barrel)
+    tm_opt = _manifold_to_clean_trimesh(opt_c)
     dz_opt = z_low - float(tm_opt.bounds[0, 2])
     opt_c = opt_c.translate([0.0, 0.0, dz_opt])
     tm_opt = _manifold_to_clean_trimesh(opt_c)

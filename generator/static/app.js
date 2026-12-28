@@ -311,8 +311,8 @@ const HEADSET_UI = {
     sceneLayers: [
       { id: "ref_headset", asset: "quest3/quest3_headset_preview.ply?v=9", label: "Headset", color: [0.24, 0.28, 0.36], swatch: "#64748b", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: [], role: "headset" },
       { id: "ref_clip_flange", asset: "quest3/quest3_clip_flange.stl?v=1", label: "Clip Flange", color: [0.0, 0.77, 0.63], swatch: "#00c5a0", alpha: 0.96, visible: true, linked_ids: [], role: "clip_flange" },
-      { id: "ref_lens_L", asset: "quest3/quest3_optic_L.stl?v=1", label: "Lenses", swatch: "#38bdf8", color: [0.22, 0.74, 0.97], alpha: 0.92, visible: true, ipd_slide: "L", linked_ids: ["ref_lens_R"], role: "lens" },
-      { id: "ref_lens_R", asset: "quest3/quest3_optic_R.stl?v=1", label: null, color: [0.22, 0.74, 0.97], alpha: 0.92, visible: true, ipd_slide: "R", role: "lens" },
+      { id: "ref_lens_L", asset: "quest3/quest3_optic_L.stl?v=2", label: "Lenses", swatch: "#38bdf8", color: [0.22, 0.74, 0.97], alpha: 0.92, visible: true, ipd_slide: "L", linked_ids: ["ref_lens_R"], role: "lens" },
+      { id: "ref_lens_R", asset: "quest3/quest3_optic_R.stl?v=2", label: null, color: [0.22, 0.74, 0.97], alpha: 0.92, visible: true, ipd_slide: "R", role: "lens" },
     ],
     defaultEr: 15.0,
     erMin: 10.0,

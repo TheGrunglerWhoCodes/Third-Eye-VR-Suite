@@ -1141,7 +1141,7 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
             },
             {
                 "id": "ref_lens_L",
-                "asset": "quest3/quest3_optic_L.stl?v=1",
+                "asset": "quest3/quest3_optic_L.stl?v=2",
                 "label": "Lenses",
                 "swatch": "#38bdf8",
                 "color": [0.22, 0.74, 0.97],
@@ -1153,7 +1153,7 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
             },
             {
                 "id": "ref_lens_R",
-                "asset": "quest3/quest3_optic_R.stl?v=1",
+                "asset": "quest3/quest3_optic_R.stl?v=2",
                 "label": None,
                 "color": [0.22, 0.74, 0.97],
                 "alpha": 0.92,
