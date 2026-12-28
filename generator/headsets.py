@@ -1955,11 +1955,11 @@ def public_headset_profiles() -> dict[str, dict[str, Any]]:
         flare = (p.get("conformal_spec") or {}).get("carrier_flare_spec")
         if flare:
             d["carrier_flare_spec"] = flare
-        # Mark Bigscreen Beyond 1/2/2e as experimental (yellow) until physically tested by community testers
-        if d.get("brand") == "bsb":
+        # Mark Bigscreen Beyond 1/2/2e and Meta Quest 3 as experimental (yellow) until physically tested
+        if d.get("brand") == "bsb" or hid == "quest3":
             d["experimental"] = True
-        # Hold Meta & Pico as Coming Soon with preview meshes disabled while CAD assets stay staged for later
-        if d.get("brand") in ("meta", "pico"):
+        # Hold unreleased Meta (Quest 1/2/3S) & Pico as Coming Soon with preview meshes disabled
+        if (d.get("brand") in ("meta", "pico")) and hid != "quest3":
             d["coming_soon"] = True
             d["experimental"] = False
             d["preview_asset"] = None
