@@ -108,8 +108,8 @@ def build_static_site(out_dir: Path) -> dict:
             })
 
     # 4b. Auto-discover lazy-loaded released/experimental headset CAD packs under `generator/assets/*_cad/`
-    #     Skip unreleased/unverified coming-soon packs (Quest/Pico/Index) from the public static bundle.
-    skip_unreleased_packs = {"quest1_cad", "quest2_cad", "quest3_cad", "pico4_cad", "pico_neo3_cad", "index_cad"}
+    #     Skip unreleased/unverified coming-soon packs (Quest 1/2, Pico, Index) from the static bundle.
+    skip_unreleased_packs = {"quest1_cad", "quest2_cad", "pico4_cad", "pico_neo3_cad", "index_cad"}
     headset_packs: dict[str, list[dict[str, str]]] = {}
     assets_dir = GEN_ROOT / "assets"
     for pack_dir in sorted(assets_dir.glob("*_cad")):

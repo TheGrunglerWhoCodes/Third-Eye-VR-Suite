@@ -461,6 +461,11 @@ def build_colliders(preview_stl: Path, out_dir: Path) -> dict:
     tm_opt = _manifold_to_clean_trimesh(opt_c)
     opt_p = out_dir / "quest3_optic_L.stl"
     tm_opt.export(str(opt_p))
+    # Also export X-mirrored right lens preview mesh for 3D scene Lenses toggle
+    tm_opt_r = tm_opt.copy()
+    tm_opt_r.vertices[:, 0] *= -1.0
+    tm_opt_r.invert()
+    tm_opt_r.export(str(out_dir / "quest3_optic_R.stl"))
 
     # 2. Anterior hard visor & inner nose-bridge chassis collider (conservative measured shell)
     # Build curved front face hull from measured inner nose bridge (|X|<12) + front bezel

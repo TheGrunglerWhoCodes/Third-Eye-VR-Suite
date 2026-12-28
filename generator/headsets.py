@@ -1114,7 +1114,7 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
         "default_mode": "custom_face",
         "zip_prefix": "Custom Quest 3",
         "preview_asset": "quest3/quest3_headset_preview.ply?v=9",
-        "cad_credit": "Temporary local Quest 3 reference preview mesh (pending source credit verification). Custom 2-piece rigid clip-in interface generator coming soon.",
+        "cad_credit": "Meta Quest 3 parametric 2-piece rigid clip-in interface (Experimental: physically untested; verify clip retention on a quick test print first).",
         "scene_layers": [
             {
                 "id": "ref_headset",
@@ -1138,6 +1138,28 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
                 "visible": True,
                 "linked_ids": [],
                 "role": "clip_flange",
+            },
+            {
+                "id": "ref_lens_L",
+                "asset": "quest3/quest3_optic_L.stl?v=1",
+                "label": "Lenses",
+                "swatch": "#38bdf8",
+                "color": [0.22, 0.74, 0.97],
+                "alpha": 0.92,
+                "visible": True,
+                "ipd_slide": "L",
+                "linked_ids": ["ref_lens_R"],
+                "role": "lens",
+            },
+            {
+                "id": "ref_lens_R",
+                "asset": "quest3/quest3_optic_R.stl?v=1",
+                "label": None,
+                "color": [0.22, 0.74, 0.97],
+                "alpha": 0.92,
+                "visible": True,
+                "ipd_slide": "R",
+                "role": "lens",
             },
         ],
         "conformal_spec": {
