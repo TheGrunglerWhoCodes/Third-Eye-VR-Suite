@@ -526,5 +526,69 @@ def build_index_optics(out_dir: Path) -> dict:
     }
 
 
+def clean_index_mating_grid(grid_path: Path) -> dict:
+    """Strip magnet-pin volcanoes and thin injection-molded inner light-seal ribs from index_mating_grid.npz.
+
+    The raw STEP raycast (`take="max"`) captures Valve's 4 tall stepped magnet pins (+10..18 mm
+    cliffs) and thin vertical inner light-seal fins along the brow/cheek rim. Because
+    `conformal_engine.py` already extrudes clean 36-segment cylindrical magnet bosses up to
+    exact `z_face` from `INDEX_FACTORY_MAGNETS`, baking pins/fins into `z_front` causes
+    faceted volcano cones and double-trough print artifacts.
+    """
+    d = dict(np.load(str(grid_path)))
+    xs = np.asarray(d["xs"], dtype=np.float64)
+    ys = np.asarray(d["ys"], dtype=np.float64)
+    zf_orig = np.asarray(d["z_front"], dtype=np.float64)
+    osdf = np.asarray(d["outer_sdf"], dtype=np.float64)
+    esdf = np.asarray(d["eye_sdf"], dtype=np.float64)
+    gx, gy = np.meshgrid(xs, ys)
+    ring = (osdf <= 0.0) & (esdf >= 0.0)
+
+    # 1. Mask out the 4 magnet pin footprints (r < 9.0 mm)
+    mag_mask = np.zeros_like(ring, dtype=bool)
+    for mx, my in ((23.0, 38.0), (-23.0, 38.0), (44.0, -40.5), (-44.0, -40.5)):
+        mag_mask |= ((gx - mx) ** 2 + (gy - my) ** 2) < (9.0 ** 2)
+
+    # 2. Mask out Valve's thin forward-jutting inner light-seal ribs along brow & lower cheeks
+    #    (where z_front spikes sharply above the smooth outer gasket body!)
+    #    Keep the nose bridge (|X| < 18, Y < -10) smoothly intact while stripping sharp ridges.
+    opened = ndimage.grey_opening(zf_orig, size=(15, 15))
+    spike_mask = (zf_orig - opened) > 1.8
+    # Also strip the thin brow vent trough (|X| < 32, Y in [30, 41]) and cheek inner flange (|X| in [24, 62], Y in [-36, -24])
+    brow_rib = (np.abs(gx) <= 32.0) & (gy >= 30.0) & (gy <= 40.5)
+    cheek_rib = (np.abs(gx) >= 24.0) & (np.abs(gx) <= 64.0) & (gy >= -36.5) & (gy <= -24.0)
+
+    bad_mask = mag_mask | spike_mask | brow_rib | cheek_rib
+    clean_support = ring & (~bad_mask)
+    if not np.any(clean_support):
+        raise RuntimeError("No clean support pixels remaining in index_mating_grid.npz!")
+
+    # Nearest-neighbor fill from clean gasket body, then smooth harmonic relaxation across masked regions
+    _, idx = ndimage.distance_transform_edt(~clean_support, return_indices=True)
+    zf = zf_orig[idx[0], idx[1]].copy()
+
+    # Smooth iteratively while pinning clean_support pixels softly to the real gasket curvature
+    for _ in range(18):
+        zf_blur = ndimage.gaussian_filter(zf, sigma=2.2)
+        zf = np.where(clean_support, 0.72 * zf_orig + 0.28 * zf_blur, zf_blur)
+    # Final gentle polish + exact left-right symmetry
+    zf = ndimage.gaussian_filter(zf, sigma=1.4)
+    zf = 0.5 * (zf + zf[:, ::-1])
+
+    # Compute before/after max gradient inside ring
+    gy0, gx0 = np.gradient(zf_orig, ys[1] - ys[0], xs[1] - xs[0])
+    gy1, gx1 = np.gradient(zf, ys[1] - ys[0], xs[1] - xs[0])
+    g0_max = float(np.hypot(gx0, gy0)[ring].max())
+    g1_max = float(np.hypot(gx1, gy1)[ring].max())
+
+    d["z_front"] = zf.astype(np.float32)
+    np.savez_compressed(str(grid_path), **d)
+    return {
+        "masked_ring_pct": round(100.0 * float((ring & bad_mask).sum()) / float(ring.sum()), 1),
+        "max_grad_before": round(g0_max, 2),
+        "max_grad_after": round(g1_max, 2),
+    }
+
+
 if __name__ == "__main__":
     main()
