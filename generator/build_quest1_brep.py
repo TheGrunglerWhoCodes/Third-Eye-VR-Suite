@@ -56,7 +56,7 @@ import build123d as bd
 
 ROOT = Path(__file__).resolve().parent
 ASSET_DIR = ROOT / "assets" / "quest1_cad"
-DEFAULT_REF_STL = Path("/home/treepdx/Downloads/Faceplate_Curved.stl")
+DEFAULT_REF_STL = Path.home() / "Downloads" / "Faceplate_Curved.stl"
 
 
 @dataclass

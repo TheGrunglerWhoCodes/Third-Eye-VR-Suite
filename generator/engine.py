@@ -54,9 +54,13 @@ MAGNET_PRESETS = {
     "3x1": dict(magnet_d=3.25, magnet_depth=1.20),
     "3x2": dict(magnet_d=3.25, magnet_depth=2.20),
     "4x2": dict(magnet_d=4.25, magnet_depth=2.20),
+    "4x3_stack": dict(magnet_d=4.25, magnet_depth=6.20),
+    "4x2_stack": dict(magnet_d=4.25, magnet_depth=6.20),
+    "3_16_oem": dict(magnet_d=5.00, magnet_depth=7.80),
     "5x2": dict(magnet_d=5.30, magnet_depth=2.20),
     "5x3": dict(magnet_d=5.30, magnet_depth=3.20),
     "6x2": dict(magnet_d=6.30, magnet_depth=2.20),
+    "6x3": dict(magnet_d=6.30, magnet_depth=3.20),
     "7x2": dict(magnet_d=7.30, magnet_depth=2.25),
 }
 
@@ -101,7 +105,8 @@ def default_config(mode: str = "custom_face", headset: str = "steam_frame") -> d
     def_mp = prof["default_spacer_magnet_preset"] if is_spacer else prof["default_magnet_preset"]
     def_md = MAGNET_PRESETS[def_mp]["magnet_d"]
     def_mdep = MAGNET_PRESETS[def_mp]["magnet_depth"]
-    def_cmp = "3x2" if prof.get("family") == "bsb" else "5x2"
+    def_cmt = str(prof.get("default_cushion_mount_type") or "pegs")
+    def_cmp = str(prof.get("default_cushion_magnet_preset") or ("3x2" if prof.get("family") == "bsb" else "5x2"))
     def_cmd = MAGNET_PRESETS[def_cmp]["magnet_d"]
     def_cmdep = MAGNET_PRESETS[def_cmp]["magnet_depth"]
     return dict(
@@ -129,7 +134,7 @@ def default_config(mode: str = "custom_face", headset: str = "steam_frame") -> d
         spacer_dz_mm=float(prof["default_spacer_dz_mm"]),
         receiver_xy_clearance_mm=0.22,
         # Peg / cushion attachment configuration (2-piece modes)
-        cushion_mount_type="pegs",  # "pegs" | "magnets"
+        cushion_mount_type=def_cmt,  # "pegs" | "magnets"
         cushion_magnet_preset=def_cmp,
         cushion_magnet_d=def_cmd,
         cushion_magnet_depth=def_cmdep,
@@ -212,32 +217,38 @@ def normalize_config(raw: dict | None) -> dict:
     if mode == "bsb1_ipd_plates":
         headset = "bsb1"
     cfg = default_config(mode, headset=headset)
+    def_md = cfg["magnet_d"]
+    def_mdep = cfg["magnet_depth"]
+    def_rmd = cfg["rear_magnet_d"]
+    def_rmdep = cfg["rear_magnet_depth"]
+    def_cmd = cfg["cushion_magnet_d"]
+    def_cmdep = cfg["cushion_magnet_depth"]
     if raw:
         for k, v in raw.items():
             if v is not None:
                 cfg[k] = copy.deepcopy(v)
     cfg["headset"] = headset
 
-    # Apply magnet preset unless custom
+    # Apply magnet preset unless custom (also resolves when caller mutates magnet_preset on a default_config dict)
     mp = cfg.get("magnet_preset", "custom")
-    if mp in MAGNET_PRESETS and (raw is None or "magnet_d" not in raw):
+    if mp in MAGNET_PRESETS and (raw is None or "magnet_d" not in raw or raw.get("magnet_d") == def_md):
         cfg["magnet_d"] = MAGNET_PRESETS[mp]["magnet_d"]
-    if mp in MAGNET_PRESETS and (raw is None or "magnet_depth" not in raw):
+    if mp in MAGNET_PRESETS and (raw is None or "magnet_depth" not in raw or raw.get("magnet_depth") == def_mdep):
         cfg["magnet_depth"] = MAGNET_PRESETS[mp]["magnet_depth"]
 
     rmp = cfg.get("rear_magnet_preset", "custom")
-    if rmp in MAGNET_PRESETS and (raw is None or "rear_magnet_d" not in raw):
+    if rmp in MAGNET_PRESETS and (raw is None or "rear_magnet_d" not in raw or raw.get("rear_magnet_d") == def_rmd):
         cfg["rear_magnet_d"] = MAGNET_PRESETS[rmp]["magnet_d"]
-    if rmp in MAGNET_PRESETS and (raw is None or "rear_magnet_depth" not in raw):
+    if rmp in MAGNET_PRESETS and (raw is None or "rear_magnet_depth" not in raw or raw.get("rear_magnet_depth") == def_rmdep):
         cfg["rear_magnet_depth"] = MAGNET_PRESETS[rmp]["magnet_depth"]
 
     # Resolve 2-piece cushion attachment mode ("pegs" | "magnets") & magnet preset
     cmt = str(cfg.get("cushion_mount_type", "pegs")).lower()
     cfg["cushion_mount_type"] = "magnets" if cmt == "magnets" else "pegs"
     cmp = cfg.get("cushion_magnet_preset", "custom")
-    if cmp in MAGNET_PRESETS and (raw is None or "cushion_magnet_d" not in raw):
+    if cmp in MAGNET_PRESETS and (raw is None or "cushion_magnet_d" not in raw or raw.get("cushion_magnet_d") == def_cmd):
         cfg["cushion_magnet_d"] = MAGNET_PRESETS[cmp]["magnet_d"]
-    if cmp in MAGNET_PRESETS and (raw is None or "cushion_magnet_depth" not in raw):
+    if cmp in MAGNET_PRESETS and (raw is None or "cushion_magnet_depth" not in raw or raw.get("cushion_magnet_depth") == def_cmdep):
         cfg["cushion_magnet_depth"] = MAGNET_PRESETS[cmp]["magnet_depth"]
     cfg["cushion_magnet_d"] = float(np.clip(float(cfg.get("cushion_magnet_d", 5.30)), 2.20, 8.50))
     cfg["cushion_magnet_depth"] = float(np.clip(float(cfg.get("cushion_magnet_depth", 2.20)), 0.80, 5.00))
@@ -415,6 +426,47 @@ def _has_float32_nonmanifold_edges(v32: np.ndarray, f32: np.ndarray) -> bool:
     return bool(np.any(keys[0::2] != keys[1::2]) or np.any(keys[1:-1:2] == keys[2::2]))
 
 
+def _de_pinch_indexed_float32(v_in: np.ndarray, f_in: np.ndarray) -> np.ndarray:
+    """Separate distinct topological vertices that share a float32 / 1e-5 mm cell by ~0.3 um inward.
+
+    Manifold3D represents pinched vertices/edges as distinct indexed vertices with identical coordinates
+    (valid 2-manifold in indexed form), which binary STL triangle soup would otherwise weld back together.
+    """
+    v = np.asarray(v_in, dtype=np.float64).copy()
+    f = np.asarray(f_in, dtype=np.int64)
+    for step_mm in (3.0e-4, 8.0e-4, 2.0e-3):
+        v32 = v.astype(np.float32)
+        q = np.round(v32.astype(np.float64) * 1e5).astype(np.int64)
+        _, inv, cnts = np.unique(q, axis=0, return_inverse=True, return_counts=True)
+        colliding = np.where(cnts[inv] > 1)[0]
+        if len(colliding) == 0:
+            break
+        t0, t1, t2 = v[f[:, 0]], v[f[:, 1]], v[f[:, 2]]
+        fn = np.cross(t1 - t0, t2 - t0)
+        fc = (t0 + t1 + t2) / 3.0
+        vn = np.zeros_like(v)
+        vc_sum = np.zeros_like(v)
+        deg = np.zeros(len(v), dtype=np.float64)
+        for k in range(3):
+            np.add.at(vn, f[:, k], fn)
+            np.add.at(vc_sum, f[:, k], fc)
+            np.add.at(deg, f[:, k], 1.0)
+        for vi in colliding:
+            n = vn[vi]
+            nl = float(np.linalg.norm(n))
+            pull = (vc_sum[vi] / max(deg[vi], 1.0)) - v[vi]
+            pl = float(np.linalg.norm(pull))
+            d_vec = np.zeros(3, dtype=np.float64)
+            if nl > 1e-18:
+                d_vec -= (n / nl) * 0.7
+            if pl > 1e-18:
+                d_vec += (pull / pl) * 0.7
+            dl = float(np.linalg.norm(d_vec))
+            if dl > 1e-12:
+                v[vi] += (d_vec / dl) * step_mm
+    return np.ascontiguousarray(v, dtype=np.float32)
+
+
 def export_verified_stl(man: mf.Manifold, path: Path, name: str, simplify_eps: float = 2.5e-3) -> dict:
     """Float32-roundtrip clean export guaranteeing 1 watertight 2-manifold shell with minimal peak RAM."""
     if simplify_eps > 0:
@@ -443,33 +495,41 @@ def export_verified_stl(man: mf.Manifold, path: Path, name: str, simplify_eps: f
     del comps2
 
     m2 = man2.to_mesh64()
-    v_out = np.ascontiguousarray(np.asarray(m2.vert_properties, dtype=np.float32)[:, :3])
+    v64 = np.asarray(m2.vert_properties, dtype=np.float64)[:, :3]
+    v_out = np.ascontiguousarray(v64, dtype=np.float32)
     f_out = np.ascontiguousarray(np.asarray(m2.tri_verts, dtype=np.int32))
     del m2
 
     # Rare float32-quantization pinched-edge guard (< 2 ms when clean; eliminates slicer non-manifold warnings!)
     if _has_float32_nonmanifold_edges(v_out, f_out):
-        for eps_fix in (max(simplify_eps, 2.5e-3), 6.0e-3, 1.5e-2):
-            mm_fix = mf.Mesh(vert_properties=v_out, tri_verts=np.ascontiguousarray(f_out, dtype=np.uint32))
-            if hasattr(mm_fix, "merge"):
-                mm_fix.merge()
-            cand = mf.Manifold(mm_fix).simplify(eps_fix)
-            if cand.status() != mf.Error.NoError or cand.is_empty():
-                continue
-            cc = cand.decompose()
-            if len(cc) > 1:
-                cand = cc[int(np.argmax([c.volume() for c in cc]))]
-            mc = cand.to_mesh64()
-            vc = np.ascontiguousarray(np.asarray(mc.vert_properties, dtype=np.float32)[:, :3])
-            fc = np.ascontiguousarray(np.asarray(mc.tri_verts, dtype=np.int32))
-            if not _has_float32_nonmanifold_edges(vc, fc):
+        v_dp = _de_pinch_indexed_float32(v64, f_out)
+        if not _has_float32_nonmanifold_edges(v_dp, f_out):
+            v_out = v_dp
+        else:
+            for eps_fix in (max(simplify_eps, 2.5e-3), 6.0e-3, 1.5e-2):
+                mm_fix = mf.Mesh(vert_properties=v_out, tri_verts=np.ascontiguousarray(f_out, dtype=np.uint32))
+                if hasattr(mm_fix, "merge"):
+                    mm_fix.merge()
+                cand = mf.Manifold(mm_fix).simplify(eps_fix)
+                if cand.status() != mf.Error.NoError or cand.is_empty():
+                    continue
+                cc = cand.decompose()
+                if len(cc) > 1:
+                    cand = cc[int(np.argmax([c.volume() for c in cc]))]
+                mc = cand.to_mesh64()
+                vc64 = np.asarray(mc.vert_properties, dtype=np.float64)[:, :3]
+                fc = np.ascontiguousarray(np.asarray(mc.tri_verts, dtype=np.int32))
+                vc = _de_pinch_indexed_float32(vc64, fc)
+                if not _has_float32_nonmanifold_edges(vc, fc):
+                    man2, v_out, f_out, shells = cand, vc, fc, 1
+                    break
                 man2, v_out, f_out, shells = cand, vc, fc, 1
-                break
-            man2, v_out, f_out, shells = cand, vc, fc, 1
+    del v64
 
+    has_nm = _has_float32_nonmanifold_edges(v_out, f_out)
     _write_binary_stl_fast(path, v_out, f_out)
     vol_mm3 = float(man2.volume())
-    is_valid = (man2.status() == mf.Error.NoError) and (not man2.is_empty()) and (vol_mm3 > 0.0)
+    is_valid = (man2.status() == mf.Error.NoError) and (not man2.is_empty()) and (vol_mm3 > 0.0) and (not has_nm)
     bmin = v_out.min(axis=0).astype(float) if len(v_out) else np.zeros(3)
     bmax = v_out.max(axis=0).astype(float) if len(v_out) else np.zeros(3)
     extents = bmax - bmin
@@ -482,7 +542,7 @@ def export_verified_stl(man: mf.Manifold, path: Path, name: str, simplify_eps: f
         path=str(path),
         watertight=bool(is_valid),
         shells=int(shells),
-        non_manifold_edges=0 if is_valid else 1,
+        non_manifold_edges=1 if has_nm else 0,
         tris=n_faces,
         volume_cm3=round(vol_mm3 / 1000.0, 3),
         bbox_mm=[np.round(bmin, 2).tolist(), np.round(bmax, 2).tolist()],
@@ -1384,7 +1444,7 @@ def hollow_box_beam_sdf(man: mf.Manifold, peg_pts: np.ndarray, mag_pts: np.ndarr
         ("temple", 62.0, (12.0, 32.0), 1.60, None),
         ("cheek", 58.0, (-32.0, -10.0), 1.55, None),
     ]
-    for p in cav_all.split(only_watertight=False):
+    for p in cav_all.split(only_watertight=False, repair=False):
         if not p.is_watertight or abs(p.volume) < 400.0:
             continue
         p.fix_normals()
@@ -3272,7 +3332,7 @@ def _get_cached_valve_base(valve_cad_override: str | Path | None = None):
         return vc, hit[0], hit[1], hit[2]
     sg8 = trimesh.load(str(vc["head_strap"] / "SOFT_GOODS__08.stl"), process=True)
     sg7_raw = trimesh.load(str(vc["head_strap"] / "SOFT_GOODS__07.stl"), process=True)
-    sg7 = max(sg7_raw.split(only_watertight=False), key=lambda m: len(m.faces))
+    sg7 = max(sg7_raw.split(only_watertight=False, repair=False), key=lambda m: len(m.faces))
     mags = json.load(open(vc["magnets_json"]))
     with _SG08_CACHE_LOCK:
         _VALVE_MESH_CACHE[key] = (sg8, sg7, mags)

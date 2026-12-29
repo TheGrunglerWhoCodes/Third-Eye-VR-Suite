@@ -288,7 +288,7 @@ function parsePLY(buffer) {
   const lines = headerStr.split(/\r?\n/);
   let format = "ascii", nVerts = 0, nFaces = 0, curElem = "";
   const vertProps = [];
-  let faceCountType = "uchar", faceIdxType = "int";
+  const faceProps = [];
   for (const raw of lines) {
     const p = raw.trim().split(/\s+/);
     if (p[0] === "format") format = p[1];
@@ -298,9 +298,12 @@ function parsePLY(buffer) {
       if (curElem === "face") nFaces = parseInt(p[2], 10);
     } else if (p[0] === "property" && curElem === "vertex") {
       vertProps.push({ type: p[1], name: p[2] });
-    } else if (p[0] === "property" && curElem === "face" && p[1] === "list") {
-      faceCountType = p[2];
-      faceIdxType = p[3];
+    } else if (p[0] === "property" && curElem === "face") {
+      if (p[1] === "list") {
+        faceProps.push({ isList: true, countType: p[2], itemType: p[3], name: p[4] || "" });
+      } else {
+        faceProps.push({ isList: false, type: p[1], name: p[2] || "" });
+      }
     }
   }
   const typeSize = (t) => ({ char:1, uchar:1, int8:1, uint8:1, short:2, ushort:2, int16:2, uint16:2, int:4, uint:4, int32:4, uint32:4, float:4, float32:4, double:8, float64:8 }[t] || 4);
@@ -341,13 +344,29 @@ function parsePLY(buffer) {
         else if (pr.name === "blue" || pr.name === "b") vb[i] = (pr.type === "uchar" || pr.type === "uint8") ? v / 255 : v;
       }
     }
-    const cSz = typeSize(faceCountType), iSz = typeSize(faceIdxType);
+    const fProps = faceProps.length
+      ? faceProps
+      : [{ isList: true, countType: "uchar", itemType: "int", name: "vertex_indices" }];
     for (let f = 0; f < nFaces; f++) {
-      const cnt = readVal(dv, off, faceCountType);
-      off += cSz;
-      const fIdx = [];
-      for (let j = 0; j < cnt; j++) { fIdx.push(readVal(dv, off, faceIdxType)); off += iSz; }
-      for (let j = 1; j < cnt - 1; j++) idx.push(fIdx[0], fIdx[j], fIdx[j + 1]);
+      let fIdx = null;
+      for (const fp of fProps) {
+        if (fp.isList) {
+          const cnt = readVal(dv, off, fp.countType);
+          off += typeSize(fp.countType);
+          const itemSz = typeSize(fp.itemType);
+          if (fIdx === null && (fp.name === "vertex_indices" || fp.name === "vertex_index" || fp.name === "")) {
+            fIdx = [];
+            for (let j = 0; j < cnt; j++) { fIdx.push(readVal(dv, off, fp.itemType)); off += itemSz; }
+          } else {
+            off += cnt * itemSz;
+          }
+        } else {
+          off += typeSize(fp.type);
+        }
+      }
+      if (fIdx) {
+        for (let j = 1; j < fIdx.length - 1; j++) idx.push(fIdx[0], fIdx[j], fIdx[j + 1]);
+      }
     }
   } else {
     const body = new TextDecoder().decode(bytes.subarray(headerEnd)).trim().split(/\r?\n/);
@@ -640,23 +659,24 @@ export class CADViewer3D {
         vec3 lit = vColor * (hemi + diff) + vec3(spec);
         vec3 col = mix(lit, vColor * 1.25, uEmissive);
         // True 3D view-independent Fit Heatmap baked onto cushion vertices (signed distance in mm):
-        // zero swimming, zero ray artifacts, and natural hardware depth occlusion!
-        if (uShowFitHm > 0.5 && vFitPen > -0.60) {
-          if (vFitPen < 0.15) {
-            float rim = 1.0 - smoothstep(0.05, 0.38, abs(vFitPen + 0.18));
-            vec3 seamCol = mix(vec3(0.20, 0.98, 1.0), vec3(1.0, 1.0, 1.0), rim);
-            col = mix(col, seamCol, 0.85);
+        // Deep teal-slate light-contact edge -> yellow -> orange -> red/magenta (hits first).
+        if (uShowFitHm > 0.5 && vFitPen > -0.45) {
+          float blend = smoothstep(-0.45, -0.10, vFitPen);
+          vec3 colEdge  = vec3(0.04, 0.44, 0.42);
+          vec3 colLight = vec3(1.00, 0.90, 0.15);
+          vec3 colFirm  = vec3(1.00, 0.48, 0.05);
+          vec3 colDeep  = vec3(1.00, 0.08, 0.38);
+          vec3 hmCol;
+          if (vFitPen < 0.30) {
+            hmCol = mix(colEdge, colLight, smoothstep(-0.20, 0.30, vFitPen));
+          } else if (vFitPen < 1.00) {
+            hmCol = mix(colLight, colFirm, smoothstep(0.30, 1.00, vFitPen));
           } else {
-            vec3 colLight = vec3(1.00, 0.90, 0.15);
-            vec3 colFirm  = vec3(1.00, 0.48, 0.05);
-            vec3 colDeep  = vec3(1.00, 0.08, 0.38);
-            vec3 hmCol = (vFitPen < 0.85)
-              ? mix(colLight, colFirm, smoothstep(0.15, 0.85, vFitPen))
-              : mix(colFirm, colDeep, smoothstep(0.85, 2.10, vFitPen));
-            // Keep gentle studio shading cue so 3D curvature stays readable!
-            float shade = 0.68 + 0.32 * max(dot(N, L1), 0.0);
-            col = mix(col, hmCol * shade, 0.88);
+            hmCol = mix(colFirm, colDeep, smoothstep(1.00, 2.15, vFitPen));
           }
+          // Keep gentle studio shading cue so 3D curvature stays readable!
+          float shade = 0.68 + 0.32 * max(dot(N, L1), 0.0);
+          col = mix(col, hmCol * shade, 0.90 * blend);
         }
         outColor = vec4(col, uAlpha);
       }`;

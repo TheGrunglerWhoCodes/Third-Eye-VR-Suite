@@ -1113,7 +1113,7 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
             vol_cm3 = float(pinfo.get("volume_cm3", 0.0))
         else:
             tm_p = trimesh.load(str(p), process=True)
-            sh = len(tm_p.split(only_watertight=False))
+            sh = len(tm_p.split(only_watertight=False, repair=False))
             _, cnts = np.unique(tm_p.edges_sorted, axis=0, return_counts=True)
             nm = int((cnts != 2).sum())
             wt = bool(tm_p.is_watertight)
