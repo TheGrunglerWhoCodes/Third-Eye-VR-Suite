@@ -945,16 +945,18 @@ def _project_points_R(pts_3d: np.ndarray, R: np.ndarray, tvec: np.ndarray,
     """Project 3D points using a precomputed 3x3 rotation matrix R (avoids duplicate rotvec calls)."""
     pc = pts_3d @ R.T + tvec[None, :]
     z = np.maximum(pc[:, 2], 1.0)
-    xn = pc[:, 0] / z
-    yn = pc[:, 1] / z
+    inv_z = 1.0 / z
+    xn = pc[:, 0] * inv_z
+    yn = pc[:, 1] * inv_z
     if abs(k1) > 1e-7:
         r2 = xn * xn + yn * yn
         d = 1.0 + k1 * r2
         xn = xn * d
         yn = yn * d
-    u = cx + f * xn
-    v = cy + f * yn
-    return np.column_stack([u, v]), pc
+    out = np.empty((len(xn), 2), dtype=np.float64)
+    out[:, 0] = cx + f * xn
+    out[:, 1] = cy + f * yn
+    return out, pc
 
 
 def _project_points(pts_3d: np.ndarray, rvec: np.ndarray, tvec: np.ndarray,
@@ -1216,7 +1218,8 @@ def _profile_silhouette_residual(sil_pts_3d: np.ndarray, sil_nrm_3d: np.ndarray,
                                  rvec: np.ndarray, tvec: np.ndarray,
                                  f: float, cx: float, cy: float, k1: float,
                                  contour_px: np.ndarray, yaw_deg: float,
-                                 R: np.ndarray | None = None) -> np.ndarray:
+                                 R: np.ndarray | None = None,
+                                 precomp: dict | None = None) -> np.ndarray:
     """Vectorized profile/3/4 outer silhouette contour residual (pixels, ALWAYS fixed length len(contour_px)).
 
     For a head turned left or right (|yaw| >= 22 deg), the front facial profile
@@ -1231,20 +1234,31 @@ def _profile_silhouette_residual(sil_pts_3d: np.ndarray, sil_nrm_3d: np.ndarray,
 
     if R is None:
         R = Rotation.from_rotvec(rvec).as_matrix()
-    proj, _ = _project_points_R(sil_pts_3d, R, tvec, f, cx, cy, k1)
-    # Keep vertices on the front/grazing hemisphere (exclude far-back skull)
-    n_cam_z = sil_nrm_3d @ R[2, :]
-    keep = n_cam_z <= 0.35
-    if keep.sum() < 40:
-        return np.zeros(n_c, dtype=np.float64)
-    pu = proj[keep, 0]
-    pv = proj[keep, 1]
+    if precomp is not None and "keep" in precomp:
+        keep = precomp["keep"]
+        if precomp["keep_count"] < 40:
+            return np.zeros(n_c, dtype=np.float64)
+        proj_k, _ = _project_points_R(sil_pts_3d[keep], R, tvec, f, cx, cy, k1)
+        pu = proj_k[:, 0]
+        pv = proj_k[:, 1]
+    else:
+        n_cam_z = sil_nrm_3d @ R[2, :]
+        keep = n_cam_z <= 0.35
+        if int(keep.sum()) < 40:
+            return np.zeros(n_c, dtype=np.float64)
+        proj_k, _ = _project_points_R(sil_pts_3d[keep], R, tvec, f, cx, cy, k1)
+        pu = proj_k[:, 0]
+        pv = proj_k[:, 1]
 
     # For each measured contour point (u_c, v_c), find the extremal model u within a narrow vertical band |pv - v_c| <= dv
-    v_span = max(float(contour_px[:, 1].max() - contour_px[:, 1].min()), 30.0)
-    dv = max(v_span / 24.0, 5.5)
-    # Determine side directly from projected geometry (immune to Euler/yaw sign conventions!)
-    nose_right = float(np.median(contour_px[:, 0])) > float(np.median(pu))
+    if precomp is not None and "dv" in precomp:
+        dv = precomp["dv"]
+        nose_right = precomp["nose_right"]
+    else:
+        v_span = max(float(contour_px[:, 1].max() - contour_px[:, 1].min()), 30.0)
+        dv = max(v_span / 24.0, 5.5)
+        # Determine side directly from projected geometry (immune to Euler/yaw sign conventions!)
+        nose_right = float(np.median(contour_px[:, 0])) > float(np.median(pu))
     # Ignore any contour rows that fall outside the projected upper-face vertical span
     pv_lo, pv_hi = float(pv.min()) - 2.0, float(pv.max()) + 2.0
     in_v_span = (contour_px[:, 1] >= pv_lo) & (contour_px[:, 1] <= pv_hi)
@@ -1925,23 +1939,31 @@ def solve_coarse_shape_from_views(
     if opt_k1:
         lb_c[k_coarse + 1], ub_c[k_coarse + 1] = max(-0.26, k1_est - 0.16), min(0.10, k1_est + 0.12)
 
-    def residuals(x: np.ndarray) -> np.ndarray:
+    def residuals(x: np.ndarray, _ctx: dict | None = None) -> np.ndarray:
         beta = x[:k_coarse]
         f_cur = math.exp(x[k_coarse])
         k1_cur = float(x[k_coarse + 1]) if opt_k1 else k1_est
 
-        lm_3d = lm_neutral + (beta @ lm_b2d).reshape(L, 3)
-        pL_3d = pL_neu + beta @ pL_b
-        pR_3d = pR_neu + beta @ pR_b
+        if _ctx is not None and "lm_3d" in _ctx:
+            lm_3d = _ctx["lm_3d"]
+            pL_3d = _ctx["pL_3d"]
+            pR_3d = _ctx["pR_3d"]
+            sil_3d = _ctx["sil_3d"]
+        else:
+            lm_3d = lm_neutral + (beta @ lm_b2d).reshape(L, 3)
+            pL_3d = pL_neu + beta @ pL_b
+            pR_3d = pR_neu + beta @ pR_b
+            sil_3d = (sil_neutral + (beta @ sil_b2d).reshape(-1, 3)) if sil_views_set else None
         eyes_target = np.vstack([pL_3d - eye_depth_head_vec, pR_3d - eye_depth_head_vec])
-        sil_3d = (sil_neutral + (beta @ sil_b2d).reshape(-1, 3)) if sil_views_set else None
+        R_cache = _ctx.get("R_list") if _ctx is not None else None
+        sil_pre_map = _ctx.get("sil_pre") if _ctx is not None else None
 
         parts: list[np.ndarray] = []
         for i, pv in enumerate(parsed_views):
             off = n_glob_c + 6 * i
             rv = x[off:off + 3]
             tv = x[off + 3:off + 6]
-            R_i_cur = _rotvec_to_matrix(rv)
+            R_i_cur = R_cache[i] if R_cache is not None else _rotvec_to_matrix(rv)
             proj, _ = _project_points_R(lm_3d, R_i_cur, tv, f_cur, cx, cy, k1_cur)
             diff = (proj - pv["lm_px"]) * (view_lm_weights[i][:, None] * px_norm_720)
             parts.append(diff.ravel())
@@ -1965,6 +1987,7 @@ def solve_coarse_shape_from_views(
                 s_res = _profile_silhouette_residual(
                     sil_3d, sil_normals, rv, tv, f_cur, cx, cy, k1_cur, pv["sil_px"], view_yaws[i],
                     R=R_i_cur,
+                    precomp=sil_pre_map.get(i) if sil_pre_map is not None else None,
                 )
                 if len(s_res) > 0:
                     parts.append(s_res * (w_sil * px_norm_720))
@@ -1999,12 +2022,58 @@ def solve_coarse_shape_from_views(
         h_vec = np.where(out_of_b, -h_vec, h_vec)
         x_work = x.copy()
 
+        beta0 = x[:k_coarse]
+        f0 = math.exp(x[k_coarse])
+        k1_0 = float(x[k_coarse + 1]) if opt_k1 else k1_est
+        lm_3d_0 = lm_neutral + (beta0 @ lm_b2d).reshape(L, 3)
+        pL_3d_0 = pL_neu + beta0 @ pL_b
+        pR_3d_0 = pR_neu + beta0 @ pR_b
+        sil_3d_0 = (sil_neutral + (beta0 @ sil_b2d).reshape(-1, 3)) if sil_views_set else None
+        R_list0 = [_rotvec_to_matrix(x[n_glob_c + 6 * i:n_glob_c + 6 * i + 3]) for i in range(V)]
+        sil_pre0: dict[int, dict] = {}
+        if sil_3d_0 is not None:
+            for i in sil_views_set:
+                pv = parsed_views[i]
+                c_px = pv["sil_px"]
+                if c_px is None or len(c_px) < 6 or abs(view_yaws[i]) < 22.0:
+                    continue
+                off_i = n_glob_c + 6 * i
+                R_i = R_list0[i]
+                keep_i = (sil_normals @ R_i[2, :]) <= 0.35
+                k_cnt = int(keep_i.sum())
+                v_span_i = max(float(c_px[:, 1].max() - c_px[:, 1].min()), 30.0)
+                dv_i = max(v_span_i / 24.0, 5.5)
+                if k_cnt >= 40:
+                    pk_i, _ = _project_points_R(sil_3d_0[keep_i], R_i, x[off_i + 3:off_i + 6], f0, cx, cy, k1_0)
+                    nr_i = float(np.median(c_px[:, 0])) > float(np.median(pk_i[:, 0]))
+                else:
+                    nr_i = False
+                sil_pre0[i] = {"keep": keep_i, "keep_count": k_cnt, "dv": dv_i, "nose_right": nr_i}
+
         for j in range(n_glob_c):
             xj = float(x[j])
             x_pert = xj + float(h_vec[j])
             dx = x_pert - xj
             x_work[j] = x_pert
-            J[:, j] = (residuals(x_work) - r0) / dx
+            if j < k_coarse:
+                ctx_j = {
+                    "lm_3d": lm_3d_0 + dx * lm_b2d[j].reshape(L, 3),
+                    "pL_3d": pL_3d_0 + dx * pL_b[j],
+                    "pR_3d": pR_3d_0 + dx * pR_b[j],
+                    "sil_3d": (sil_3d_0 + dx * sil_b2d[j].reshape(-1, 3)) if sil_3d_0 is not None else None,
+                    "R_list": R_list0,
+                    "sil_pre": sil_pre0,
+                }
+            else:
+                ctx_j = {
+                    "lm_3d": lm_3d_0,
+                    "pL_3d": pL_3d_0,
+                    "pR_3d": pR_3d_0,
+                    "sil_3d": sil_3d_0,
+                    "R_list": R_list0,
+                    "sil_pre": sil_pre0,
+                }
+            J[:, j] = (residuals(x_work, ctx_j) - r0) / dx
             x_work[j] = xj
 
         for d in range(6):
@@ -2015,7 +2084,16 @@ def solve_coarse_shape_from_views(
                 x_pert = xc + float(h_vec[col])
                 dxs[i] = x_pert - xc
                 x_work[col] = x_pert
-            diff_r = residuals(x_work) - r0
+            ctx_d = {
+                "lm_3d": lm_3d_0,
+                "pL_3d": pL_3d_0,
+                "pR_3d": pR_3d_0,
+                "sil_3d": sil_3d_0,
+            }
+            if d >= 3:
+                ctx_d["R_list"] = R_list0
+                ctx_d["sil_pre"] = sil_pre0
+            diff_r = residuals(x_work, ctx_d) - r0
             for i in range(V):
                 col = n_glob_c + 6 * i + d
                 s0, s1 = view_slices[i]
@@ -2840,31 +2918,35 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
         if opt_k1:
             lb_u[k_use + 2], ub_u[k_use + 2] = max(-0.26, k1_est - 0.16), min(0.10, k1_est + 0.12)
 
-        def residuals(x: np.ndarray) -> np.ndarray:
+        def residuals(x: np.ndarray, _ctx: dict | None = None) -> np.ndarray:
             beta = x[:k_use]
             s_g = math.exp(x[k_use])
             f_cur = math.exp(x[k_use + 1])
             k1_cur = float(x[k_use + 2]) if opt_k1 else k1_est
 
-            lm_3d = s_g * (lm_neutral + (beta @ lm_b2d).reshape(L, 3))
-            pL_3d = s_g * (pL_neu + beta @ pL_b)
-            pR_3d = s_g * (pR_neu + beta @ pR_b)
-            eyes_target = np.vstack([pL_3d - eye_depth_head_vec, pR_3d - eye_depth_head_vec])
-
-            if sil_views_set:
-                sil_3d = s_g * (sil_neutral + (beta @ sil_b2d).reshape(-1, 3))
+            if _ctx is not None and "lm_3d" in _ctx:
+                lm_3d = _ctx["lm_3d"]
+                pL_3d = _ctx["pL_3d"]
+                pR_3d = _ctx["pR_3d"]
+                sil_3d = _ctx["sil_3d"]
             else:
-                sil_3d = None
+                lm_3d = s_g * (lm_neutral + (beta @ lm_b2d).reshape(L, 3))
+                pL_3d = s_g * (pL_neu + beta @ pL_b)
+                pR_3d = s_g * (pR_neu + beta @ pR_b)
+                sil_3d = s_g * (sil_neutral + (beta @ sil_b2d).reshape(-1, 3)) if sil_views_set else None
+            eyes_target = np.vstack([pL_3d - eye_depth_head_vec, pR_3d - eye_depth_head_vec])
 
             parts: list[np.ndarray] = []
             R_card_view = None
+            R_cache = _ctx.get("R_list") if _ctx is not None else None
+            sil_pre_map = _ctx.get("sil_pre") if _ctx is not None else None
 
             # A. Multi-view landmark + iris reprojection residuals
             for i, pv in enumerate(parsed_views):
                 off = n_glob_u + 6 * i
                 rv = x[off:off + 3]
                 tv = x[off + 3:off + 6]
-                R_i_cur = _rotvec_to_matrix(rv)
+                R_i_cur = R_cache[i] if R_cache is not None else _rotvec_to_matrix(rv)
                 if i == card_view_idx:
                     R_card_view = R_i_cur
                 proj, _ = _project_points_R(lm_3d, R_i_cur, tv, f_cur, cx, cy, k1_cur)
@@ -2894,6 +2976,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                     s_res = _profile_silhouette_residual(
                         sil_3d, sil_normals, rv, tv, f_cur, cx, cy, k1_cur, pv["sil_px"], view_yaws[i],
                         R=R_i_cur,
+                        precomp=sil_pre_map.get(i) if sil_pre_map is not None else None,
                     )
                     if len(s_res) > 0:
                         parts.append(s_res * (w_sil * px_norm_720))
@@ -2929,7 +3012,7 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                     parts.append(np.full(16, (cur_ipd - float(t_ipd)) * w_card_ipd / 4.0, dtype=np.float64))
             elif has_sphere_opt:
                 # C-Sphere: Gentle forehead-contact viewing-distance tie + dominant calibrated sphere IPD anchor
-                sph_pose_cur = solve_single_sphere_pose(
+                sph_pose_cur = _ctx.get("sph_pose") if (_ctx is not None and "sph_pose" in _ctx) else solve_single_sphere_pose(
                     active_sphere_circle, active_sphere_diam, f_cur, cx, cy, k1_cur,
                     rim_weights=active_sphere_rim_weights,
                 )
@@ -2987,13 +3070,90 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
             h_vec = np.where(out_of_b, -h_vec, h_vec)
             x_work = x.copy()
 
-            # 1. Global shape, scale, focal length (and optional k1) columns (n_glob_u)
+            # Precompute pose-constant quantities once per Jacobian evaluation (mathematically identical to ~1e-15!)
+            beta0 = x[:k_use]
+            s_g0 = math.exp(x[k_use])
+            f0 = math.exp(x[k_use + 1])
+            k1_0 = float(x[k_use + 2]) if opt_k1 else k1_est
+            lm_base0 = lm_neutral + (beta0 @ lm_b2d).reshape(L, 3)
+            pL_base0 = pL_neu + beta0 @ pL_b
+            pR_base0 = pR_neu + beta0 @ pR_b
+            lm_3d_0 = s_g0 * lm_base0
+            pL_3d_0 = s_g0 * pL_base0
+            pR_3d_0 = s_g0 * pR_base0
+            sil_base0 = (sil_neutral + (beta0 @ sil_b2d).reshape(-1, 3)) if sil_views_set else None
+            sil_3d_0 = (s_g0 * sil_base0) if sil_base0 is not None else None
+            R_list0 = [_rotvec_to_matrix(x[n_glob_u + 6 * i:n_glob_u + 6 * i + 3]) for i in range(V)]
+            sil_pre0: dict[int, dict] = {}
+            if sil_3d_0 is not None:
+                for i in sil_views_set:
+                    pv = parsed_views[i]
+                    c_px = pv["sil_px"]
+                    if c_px is None or len(c_px) < 6 or abs(view_yaws[i]) < 22.0:
+                        continue
+                    off_i = n_glob_u + 6 * i
+                    R_i = R_list0[i]
+                    keep_i = (sil_normals @ R_i[2, :]) <= 0.35
+                    k_cnt = int(keep_i.sum())
+                    v_span_i = max(float(c_px[:, 1].max() - c_px[:, 1].min()), 30.0)
+                    dv_i = max(v_span_i / 24.0, 5.5)
+                    if k_cnt >= 40:
+                        pk_i, _ = _project_points_R(sil_3d_0[keep_i], R_i, x[off_i + 3:off_i + 6], f0, cx, cy, k1_0)
+                        nr_i = float(np.median(c_px[:, 0])) > float(np.median(pk_i[:, 0]))
+                    else:
+                        nr_i = False
+                    sil_pre0[i] = {"keep": keep_i, "keep_count": k_cnt, "dv": dv_i, "nose_right": nr_i}
+            sph_pose0 = (
+                solve_single_sphere_pose(
+                    active_sphere_circle, active_sphere_diam, f0, cx, cy, k1_0,
+                    rim_weights=active_sphere_rim_weights,
+                )
+                if has_sphere_opt
+                else None
+            )
+
+            # 1. Global shape (rank-1 updates + cached R/silhouette/sphere), scale, focal length (and optional k1)
             for j in range(n_glob_u):
                 xj = float(x[j])
                 x_pert = xj + float(h_vec[j])
                 dx = x_pert - xj
                 x_work[j] = x_pert
-                J[:, j] = (residuals(x_work) - r0) / dx
+                if j < k_use:
+                    ds = dx * s_g0
+                    ctx_j = {
+                        "lm_3d": lm_3d_0 + ds * lm_b2d[j].reshape(L, 3),
+                        "pL_3d": pL_3d_0 + ds * pL_b[j],
+                        "pR_3d": pR_3d_0 + ds * pR_b[j],
+                        "sil_3d": (sil_3d_0 + ds * sil_b2d[j].reshape(-1, 3)) if sil_3d_0 is not None else None,
+                        "R_list": R_list0,
+                        "sil_pre": sil_pre0,
+                    }
+                    if has_sphere_opt:
+                        ctx_j["sph_pose"] = sph_pose0
+                    J[:, j] = (residuals(x_work, ctx_j) - r0) / dx
+                elif j == k_use:
+                    s_p = math.exp(x_pert)
+                    ctx_j = {
+                        "lm_3d": s_p * lm_base0,
+                        "pL_3d": s_p * pL_base0,
+                        "pR_3d": s_p * pR_base0,
+                        "sil_3d": (s_p * sil_base0) if sil_base0 is not None else None,
+                        "R_list": R_list0,
+                        "sil_pre": sil_pre0,
+                    }
+                    if has_sphere_opt:
+                        ctx_j["sph_pose"] = sph_pose0
+                    J[:, j] = (residuals(x_work, ctx_j) - r0) / dx
+                else:
+                    ctx_j = {
+                        "lm_3d": lm_3d_0,
+                        "pL_3d": pL_3d_0,
+                        "pR_3d": pR_3d_0,
+                        "sil_3d": sil_3d_0,
+                        "R_list": R_list0,
+                        "sil_pre": sil_pre0,
+                    }
+                    J[:, j] = (residuals(x_work, ctx_j) - r0) / dx
                 x_work[j] = xj
 
             # 2. Block-colored per-view 6-DoF poses (all V views in 6 calls instead of 6*V)
@@ -3005,7 +3165,18 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                     x_pert = xc + float(h_vec[col])
                     dxs[i] = x_pert - xc
                     x_work[col] = x_pert
-                diff_r = residuals(x_work) - r0
+                ctx_d = {
+                    "lm_3d": lm_3d_0,
+                    "pL_3d": pL_3d_0,
+                    "pR_3d": pR_3d_0,
+                    "sil_3d": sil_3d_0,
+                }
+                if d >= 3:
+                    ctx_d["R_list"] = R_list0
+                    ctx_d["sil_pre"] = sil_pre0
+                if has_sphere_opt:
+                    ctx_d["sph_pose"] = sph_pose0
+                diff_r = residuals(x_work, ctx_d) - r0
                 for i in range(V):
                     col = n_glob_u + 6 * i + d
                     s0, s1 = view_slices[i]
@@ -3019,13 +3190,21 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
 
             # 3. Optional 6-DoF card pose
             if has_card_pose_opt:
+                ctx_card = {
+                    "lm_3d": lm_3d_0,
+                    "pL_3d": pL_3d_0,
+                    "pR_3d": pR_3d_0,
+                    "sil_3d": sil_3d_0,
+                    "R_list": R_list0,
+                    "sil_pre": sil_pre0,
+                }
                 for d in range(6):
                     col = card_off_u + d
                     xc = float(x[col])
                     x_pert = xc + float(h_vec[col])
                     dx = x_pert - xc
                     x_work[col] = x_pert
-                    r_pert = residuals(x_work)
+                    r_pert = residuals(x_work, ctx_card)
                     J[card_slice_start:card_pose_slice_end, col] = (
                         r_pert[card_slice_start:card_pose_slice_end] - r0[card_slice_start:card_pose_slice_end]
                     ) / dx
@@ -3258,6 +3437,21 @@ def reconstruct_webcam_face(payload: dict, out_dir: str | Path,
                 target_ipd_ref[0] = next_ipd
                 if spread_p2 is not None:
                     card_ipd_spread_mm = spread_p2
+                # Projection-invariant scale alignment: start TRF at exact next_ipd scale (tvec *= s_warm / s_init)
+                ipd_warm_cur = float(np.linalg.norm(
+                    (pL_neu + beta_warm_full @ pL_bas) - (pR_neu + beta_warm_full @ pR_bas)
+                )) * s_init
+                if ipd_warm_cur > 20.0:
+                    s_warm_aligned = float(np.clip(
+                        s_init * (next_ipd / ipd_warm_cur),
+                        math.exp(lb_f[K]) * 1.001,
+                        math.exp(ub_f[K]) * 0.999,
+                    ))
+                    eff_ratio = s_warm_aligned / max(s_init, 1e-6)
+                    x0_f[K] = math.log(s_warm_aligned)
+                    for i in range(V):
+                        off_i = n_glob_f + 6 * i
+                        x0_f[off_i + 3:off_i + 6] *= eff_ratio
 
         sol = least_squares(
             res_f,
