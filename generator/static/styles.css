@@ -1279,8 +1279,8 @@ body.is-rainbow-party .brand-info-btn {
   color: #ffffff;
 }
 .live-heatmap-pill.active {
-  background: linear-gradient(90deg, #38f9ff 0%, #ffe626 36%, #ff7a0d 70%, #ff1461 100%);
-  border-color: rgba(255, 255, 255, 0.85);
+  background: linear-gradient(90deg, #00c5a0 0%, #fde047 38%, #ff7a0d 72%, #ff1461 100%);
+  border-color: rgba(255, 255, 255, 0.72);
   color: #091824;
   text-shadow: 0 0 2px rgba(255, 255, 255, 0.35);
   box-shadow: 0 0 10px rgba(255, 122, 13, 0.35);
@@ -4825,7 +4825,7 @@ body.is-third-eye-glow .brand-banner-img {
   height: 5px;
   width: 100%;
   border-radius: 999px;
-  background: linear-gradient(to right, #d8f3ff 0%, #00e5c0 24%, #fde047 52%, #ff6b10 78%, #ef4444 100%);
+  background: linear-gradient(to right, #00c5a0 0%, #fde047 38%, #ff7a0d 72%, #ff1461 100%);
   border: 1px solid rgba(255, 255, 255, 0.14);
 }
 .layers-heatmap-labels {

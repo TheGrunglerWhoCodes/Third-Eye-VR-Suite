@@ -1,4 +1,4 @@
-import { CADViewer3D } from "./viewer3d.js?v=20261227a";
+import { CADViewer3D } from "./viewer3d.js?v=20261228k";
 import { StudioApiClient } from "./api_client.js?v=20261227g";
 import { WebcamFaceScanner } from "./webcam_scanner.js?v=20261228j";
 
