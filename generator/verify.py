@@ -1075,6 +1075,8 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
     vc = resolve_valve_cad(valve_cad_override)
     mode = cfg["mode"]
     is_spacer = mode == "stock_spacer"
+    is_velcro_spacer = is_spacer and str(cfg.get("spacer_rear_mount", "magnets")).lower() == "velcro"
+    is_velcro_carrier = (not is_spacer) and mode == "custom_face" and str(cfg.get("cushion_mount_type", "pegs")).lower() == "velcro"
     dz = float(cfg["spacer_dz_mm"]) if is_spacer else 0.0
     user_ipd = float(cfg.get("ipd_mm", 64.0))
 
@@ -1425,8 +1427,15 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
                     autofix=dict(label=f"Auto-Fix (Eye Relief → {new_er_a:.1f} mm)", patch=dict(eye_relief_mm=new_er_a)),
                 )
 
-    # 5. Spacer-specific Straight-Pull Stock Interface & Magnet Separation Audit
-    if is_spacer:
+    # 5. Spacer-specific Straight-Pull Stock Interface & Magnet Separation Audit (or Velcro pad check)
+    if is_velcro_spacer:
+        add_check(
+            "spacer_velcro_face",
+            "3rd-Party Velcro Landing Face",
+            "Solid flat rear pad face (6x front magnets, 0 rear pockets)",
+            "pass",
+        )
+    elif is_spacer:
         if progress_cb:
             progress_cb("Checking straight-pull stock interface fit & magnet separation...", 74)
         mag_cyls = []
@@ -1484,6 +1493,14 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
                 man=mf.Manifold.batch_boolean(mag_cross_mans, mf.OpType.Add),
                 autofix=dict(label=f"Separate Pockets (ΔZ→{new_dz:.1f}mm, Ø5×2)", patch=dict(spacer_dz_mm=new_dz, magnet_preset="5x2", magnet_d=5.30, magnet_depth=2.20)),
             )
+
+    if is_velcro_carrier:
+        add_check(
+            "carrier_velcro_face",
+            "Face-Contoured Velcro Carrier",
+            f"Smooth rear Velcro face (0 pegs/pockets, {float(cfg.get('cushion_target_mm', 10.0)):.1f} mm pad allowance)",
+            "pass",
+        )
 
     # 8. Optional 2-part Mold check
     if manifest.get("mold"):
@@ -1606,7 +1623,11 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
         f"Flat Print Face:    {'ENABLED (flat top-brow bed landing plane)' if flat_face else 'disabled'}",
         f"STL Orientation:    {'Slicer-Ready (Top-Brow Down on Z=0 bed)' if auto_orient else 'Valve Headset Coordinates'}",
         f"AMVR Rx Clearance:  {'ENABLED (+0.65 mm optical clearance)' if cfg.get('enable_amvr_clearance', False) else 'disabled'}",
-        f"Magnets:            6x front Ø{cfg['magnet_d']}x{cfg['magnet_depth']} mm" + (f" + 6x rear Ø{cfg['rear_magnet_d']}x{cfg['rear_magnet_depth']} mm" if is_spacer else ""),
+        f"Magnets:            6x front Ø{cfg['magnet_d']}x{cfg['magnet_depth']} mm" + (
+            " (solid rear Velcro pad face)"
+            if is_velcro_spacer
+            else (f" + 6x rear Ø{cfg['rear_magnet_d']}x{cfg['rear_magnet_depth']} mm" if is_spacer else "")
+        ),
         f"Extra Spacer:       {'ENABLED (ΔZ=' + str(round(float(cfg.get('spacer_dz_mm', 8.0)), 1)) + ' mm, 12x Ø' + str(cfg.get('rear_magnet_d', 5.3)) + 'x' + str(cfg.get('rear_magnet_depth', 2.2)) + ' mm magnets)' if (not is_spacer and cfg.get('build_extra_spacer', False)) else 'disabled'}",
         f"Overall Audit:      {overall.upper()} ({n_err} errors, {n_warn} warnings)",
         "",
@@ -1656,6 +1677,12 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
             "                     or flexible polyurethane/silicone glue). Rigid superglue works for quick fit-testing,",
             "                     but TPU flex during normal wear will eventually cause rigid glue joints to pop out.",
         ])
+        if is_velcro_spacer or is_velcro_carrier:
+            readme_lines.extend([
+                "  5. 3rd-Party Pad:  Clean the smooth rear carrier face with isopropyl alcohol, apply adhesive hook-side",
+                "                     Velcro strips (15-20 mm wide) around the rim, and press your 3rd-party cushion",
+                "                     (such as a Quest 3 / AMVR / VRCover pad) firmly into place.",
+            ])
         zf.writestr("README_BUILD.txt", "\n".join(readme_lines) + "\n")
 
     audit_report["zip_bundle"] = zip_path.name

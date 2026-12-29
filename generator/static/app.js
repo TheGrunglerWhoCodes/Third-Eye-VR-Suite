@@ -1,4 +1,4 @@
-import { CADViewer3D } from "./viewer3d.js?v=20261228m";
+import { CADViewer3D } from "./viewer3d.js?v=20261229a";
 import { StudioApiClient } from "./api_client.js?v=20261227g";
 import { WebcamFaceScanner } from "./webcam_scanner.js?v=20261228j";
 
@@ -613,6 +613,7 @@ const state = {
   printTarget: "fdm",
   pegMode: "pegged",
   cushionMountType: "pegs",
+  spacerRearMount: "magnets",
   fitTolerance: "standard",
   meshQuality: "standard",
   view: "result",
@@ -1260,8 +1261,10 @@ async function setHeadset(headsetId, { reloadAssets = true, resyncDefaults = tru
   if (resyncDefaults) {
     const defCmt = hs.defaultCushionMountType || "pegs";
     const defCmag = hs.defaultCushionMag || (hs.family === "bsb" ? "3x2" : "5x2");
-    state.cushionMountType = defCmt === "magnets" ? "magnets" : "pegs";
+    state.cushionMountType = defCmt === "magnets" ? "magnets" : (defCmt === "velcro" && hs.id === "steam_frame" ? "velcro" : "pegs");
     setSegmented("segCushionMountType", state.cushionMountType);
+    state.spacerRearMount = "magnets";
+    setSegmented("segSpacerRearMount", state.spacerRearMount);
     if ($("cushionMagnetPreset")) $("cushionMagnetPreset").value = defCmag;
     if (MAGNET_PRESETS[defCmag]) {
       if ($("cushionMagnetD")) $("cushionMagnetD").value = MAGNET_PRESETS[defCmag].d.toFixed(2);
@@ -1569,9 +1572,12 @@ function syncConditionalControls() {
     }
   });
   if ($("modeSummary") && state.mode === "custom_face") {
-    $("modeSummary").innerHTML = buildMoldOn
-      ? "<b>Outputs:</b> Rigid face-fitted Carrier + 2-part ASA silicone cast mold + optional Fit-Check STL."
-      : "<b>Outputs:</b> Rigid face-fitted Carrier + direct-print <b>TPU Cushion</b> (no mold - fastest generation!).";
+    const isVelcroCush = hs.id === "steam_frame" && state.cushionMountType === "velcro";
+    $("modeSummary").innerHTML = isVelcroCush
+      ? "<b>Outputs:</b> Face-contoured rigid <b>Velcro Carrier</b> (smooth rear pad face, 0 pegs/holes; skips printed cushion &amp; mold)."
+      : buildMoldOn
+        ? "<b>Outputs:</b> Rigid face-fitted Carrier + 2-part ASA silicone cast mold + optional Fit-Check STL."
+        : "<b>Outputs:</b> Rigid face-fitted Carrier + direct-print <b>TPU Cushion</b> (no mold - fastest generation!).";
   }
 
   // Keep Steps 1 & 2 visible (muted when Spacer or standalone BSB1 IPD Plates is selected)
@@ -1619,7 +1625,16 @@ function syncConditionalControls() {
   if ($("wrapSlicerPrintGroup")) $("wrapSlicerPrintGroup").classList.toggle("hidden", isIpdOnly);
 
   const hasSpacer = hasCustomSpacer && (isSpacer || (isCustom && !!state.buildExtraSpacer));
+  const isVelcroSpacer = isSpacer && hs.id === "steam_frame" && state.spacerRearMount === "velcro";
   $("spacerControls").classList.toggle("hidden", !hasSpacer);
+  if ($("wrapSpacerRearMount")) {
+    $("wrapSpacerRearMount").classList.toggle("hidden", !isSpacer || hs.id !== "steam_frame");
+  }
+  if ($("noteSpacerDepth")) {
+    $("noteSpacerDepth").innerHTML = isVelcroSpacer
+      ? "Solid flat rear <b>Velcro landing face</b> (6× front magnets only). Apply adhesive hook-side Velcro + any 3rd-party pad (e.g. Quest 3 / AMVR / VRCover)."
+      : "Valve's stock spacer is ~4-5 mm; <b>6.0 mm</b> is a balanced default for eyelash / glasses clearance (uses 12× magnets: 6 front + 6 rear).";
+  }
   if ($("lblFrontMagnet")) {
     $("lblFrontMagnet").textContent = isSpacer ? "Front Magnet Size (6× seats, headset side)" : "Magnet Size (6× seats)";
   }
@@ -1629,8 +1644,8 @@ function syncConditionalControls() {
       ? "Rear Magnet Size (6× seats, interface side)"
       : "Spacer Magnet Size (12× seats, 6 front + 6 rear)";
   }
-  $("wrapRearMagnet").classList.toggle("hidden", !hasSpacer || !isMagnetic);
-  $("customRearMagnetWrap").classList.toggle("hidden", !hasSpacer || !isMagnetic || $("rearMagnetPreset").value !== "custom");
+  $("wrapRearMagnet").classList.toggle("hidden", !hasSpacer || !isMagnetic || isVelcroSpacer);
+  $("customRearMagnetWrap").classList.toggle("hidden", !hasSpacer || !isMagnetic || isVelcroSpacer || $("rearMagnetPreset").value !== "custom");
   const isPhoto = !!$("optPhotogrammetryScale")?.checked;
   if ($("wrapPhotogrammetryIpd")) {
     $("wrapPhotogrammetryIpd").classList.toggle("hidden", !isPhoto);
@@ -1659,11 +1674,24 @@ function syncConditionalControls() {
   $("customMagnetWrap").classList.toggle("hidden", isIpdOnly || !isMagnetic || $("magnetPreset").value !== "custom");
   if ($("wrapPrintTarget")) $("wrapPrintTarget").classList.toggle("hidden", is1Piece || !hsCap("mjf_hollow", hs));
   if ($("wrapMjfWall")) $("wrapMjfWall").classList.toggle("hidden", is1Piece || !hsCap("mjf_hollow", hs) || state.printTarget === "fdm");
+  const allowVelcroCushion = hs.id === "steam_frame";
+  if (!allowVelcroCushion && state.cushionMountType === "velcro") {
+    state.cushionMountType = hs.defaultCushionMountType === "magnets" ? "magnets" : "pegs";
+    setSegmented("segCushionMountType", state.cushionMountType);
+  }
+  if ($("btnCushionMountVelcro")) {
+    $("btnCushionMountVelcro").classList.toggle("hidden", !allowVelcroCushion);
+  }
   const isCushMag = state.cushionMountType === "magnets";
-  const showPegControls = is2Piece && (state.hwTinkerMode === "tinker" || hs.defaultCushionMountType === "magnets");
+  const isCushVelcro = allowVelcroCushion && state.cushionMountType === "velcro";
+  const showPegControls = is2Piece && (allowVelcroCushion || state.hwTinkerMode === "tinker" || hs.defaultCushionMountType === "magnets");
+  const showDetailControls = state.hwTinkerMode === "tinker" || hs.defaultCushionMountType === "magnets";
   $("pegControls").classList.toggle("hidden", !showPegControls);
-  $("pegOptionsWrap").classList.toggle("hidden", !showPegControls || isCushMag);
-  $("customPegDimsWrap").classList.toggle("hidden", !showPegControls || isCushMag || $("pegPreset").value !== "custom");
+  if ($("cushionVelcroNote")) {
+    $("cushionVelcroNote").classList.toggle("hidden", !showPegControls || !isCushVelcro);
+  }
+  $("pegOptionsWrap").classList.toggle("hidden", !showPegControls || !showDetailControls || isCushMag || isCushVelcro);
+  $("customPegDimsWrap").classList.toggle("hidden", !showPegControls || !showDetailControls || isCushMag || isCushVelcro || $("pegPreset").value !== "custom");
   if ($("cushionMagnetWrap")) {
     $("cushionMagnetWrap").classList.toggle("hidden", !showPegControls || !isCushMag);
   }
@@ -1971,10 +1999,19 @@ document.querySelectorAll("#segPegMode .seg-btn").forEach((b) => {
 });
 document.querySelectorAll("#segCushionMountType .seg-btn").forEach((b) => {
   b.addEventListener("click", () => {
-    state.cushionMountType = b.dataset.val === "magnets" ? "magnets" : "pegs";
+    const v = b.dataset.val;
+    state.cushionMountType = v === "magnets" ? "magnets" : (v === "velcro" ? "velcro" : "pegs");
     setSegmented("segCushionMountType", state.cushionMountType);
     syncConditionalControls();
     commitHistory(`Cushion attachment → ${b.textContent}`);
+  });
+});
+document.querySelectorAll("#segSpacerRearMount .seg-btn").forEach((b) => {
+  b.addEventListener("click", () => {
+    state.spacerRearMount = b.dataset.val === "velcro" ? "velcro" : "magnets";
+    setSegmented("segSpacerRearMount", state.spacerRearMount);
+    syncConditionalControls();
+    commitHistory(`Spacer rear mount → ${b.textContent}`);
   });
 });
 
@@ -3247,6 +3284,7 @@ function buildConfigFromUI() {
     rear_magnet_d: Number($("rearMagnetD").value),
     rear_magnet_depth: Number($("rearMagnetDepth").value),
     spacer_dz_mm: Number($("spacerDz").value),
+    spacer_rear_mount: isSpacer ? (state.spacerRearMount || "magnets") : "magnets",
     cushion_mount_type: is1Piece ? "pegs" : (state.cushionMountType || "pegs"),
     cushion_magnet_preset: $("cushionMagnetPreset") ? $("cushionMagnetPreset").value : "5x2",
     cushion_magnet_d: $("cushionMagnetD") ? Number($("cushionMagnetD").value) : 5.30,
@@ -4062,8 +4100,13 @@ function applyConfigToUI(cfg) {
   if (cfg.rear_magnet_d != null) $("rearMagnetD").value = cfg.rear_magnet_d;
   if (cfg.rear_magnet_depth != null) $("rearMagnetDepth").value = cfg.rear_magnet_depth;
   if (cfg.cushion_mount_type) {
-    state.cushionMountType = cfg.cushion_mount_type === "magnets" ? "magnets" : "pegs";
+    const cmtVal = String(cfg.cushion_mount_type).toLowerCase();
+    state.cushionMountType = cmtVal === "magnets" ? "magnets" : (cmtVal === "velcro" ? "velcro" : "pegs");
     setSegmented("segCushionMountType", state.cushionMountType);
+  }
+  if (cfg.spacer_rear_mount) {
+    state.spacerRearMount = String(cfg.spacer_rear_mount).toLowerCase() === "velcro" ? "velcro" : "magnets";
+    setSegmented("segSpacerRearMount", state.spacerRearMount);
   }
   if (cfg.cushion_magnet_preset && $("cushionMagnetPreset")) $("cushionMagnetPreset").value = cfg.cushion_magnet_preset;
   if (cfg.cushion_magnet_d != null && $("cushionMagnetD")) $("cushionMagnetD").value = cfg.cushion_magnet_d;

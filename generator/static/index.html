@@ -8,7 +8,7 @@
   <title>Third Eye VR Suite (TEVRS) - Custom 3D-Scanned VR Gaskets, Molds, Mods &amp; More!</title>
   <link rel="icon" type="image/png" href="./static/favicon.png?v=20261224bz" />
   <link rel="apple-touch-icon" href="./static/favicon.png?v=20261224bz" />
-  <link rel="stylesheet" href="./static/styles.css?v=20261228m" />
+  <link rel="stylesheet" href="./static/styles.css?v=20261229a" />
 </head>
 <body>
 <!-- FULL-SCREEN ENGINE BOOT OVERLAY (blocks clicks until CAD runtime is ready) -->
@@ -288,6 +288,10 @@
           <div class="seg-group" id="segCushionMountType" style="margin-bottom:8px;">
             <button type="button" class="seg-btn active" data-val="pegs">Retention Pegs</button>
             <button type="button" class="seg-btn" data-val="magnets">Magnets</button>
+            <button type="button" class="seg-btn" data-val="velcro" id="btnCushionMountVelcro">Velcro (3rd-Party)</button>
+          </div>
+          <div id="cushionVelcroNote" class="mesh-quality-note hidden" style="margin-bottom:8px;">
+            Exports a <b>face-contoured rigid carrier</b> with a smooth rear Velcro landing face (no printed cushion or mold). Set <b>Cushion Depth</b> to your 3rd-party pad's compressed thickness (e.g. 10 mm for a Quest 3 / AMVR pad).
           </div>
           <div id="pegOptionsWrap">
             <div class="row-2">
@@ -479,6 +483,13 @@
                 </div>
               </label>
               <div id="spacerControls" class="toggle-expand-body hidden">
+                <div id="wrapSpacerRearMount" class="hidden" style="margin-bottom:8px;">
+                  <div style="font-size:10.5px; color:var(--muted); margin-bottom:4px;">Rear Cushion Side</div>
+                  <div class="seg-group" id="segSpacerRearMount">
+                    <button type="button" class="seg-btn active" data-val="magnets">Stock Interface (Magnets)</button>
+                    <button type="button" class="seg-btn" data-val="velcro">Velcro (3rd-Party Pad)</button>
+                  </div>
+                </div>
                 <div class="field">
                   <label>Spacer Depth (ΔZ) <span class="val" id="valSpacerDz">6.0 mm</span></label>
                   <input type="range" id="spacerDz" min="2.0" max="10.0" step="0.5" value="6.0" />
@@ -1472,6 +1483,6 @@
 </div>
 
 <div class="ui-tooltip" id="uiTooltip" role="tooltip"></div>
-<script type="module" src="./static/app.js?v=20261228m"></script>
+<script type="module" src="./static/app.js?v=20261229a"></script>
 </body>
 </html>

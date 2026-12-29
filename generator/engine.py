@@ -132,9 +132,10 @@ def default_config(mode: str = "custom_face", headset: str = "steam_frame") -> d
         rear_magnet_depth=MAGNET_PRESETS[prof["default_spacer_magnet_preset"]]["magnet_depth"],
         # Spacer parameters (stock_spacer mode)
         spacer_dz_mm=float(prof["default_spacer_dz_mm"]),
+        spacer_rear_mount="magnets",  # "magnets" | "velcro"
         receiver_xy_clearance_mm=0.22,
         # Peg / cushion attachment configuration (2-piece modes)
-        cushion_mount_type=def_cmt,  # "pegs" | "magnets"
+        cushion_mount_type=def_cmt,  # "pegs" | "magnets" | "velcro"
         cushion_magnet_preset=def_cmp,
         cushion_magnet_d=def_cmd,
         cushion_magnet_depth=def_cmdep,
@@ -242,9 +243,11 @@ def normalize_config(raw: dict | None) -> dict:
     if rmp in MAGNET_PRESETS and (raw is None or "rear_magnet_depth" not in raw or raw.get("rear_magnet_depth") == def_rmdep):
         cfg["rear_magnet_depth"] = MAGNET_PRESETS[rmp]["magnet_depth"]
 
-    # Resolve 2-piece cushion attachment mode ("pegs" | "magnets") & magnet preset
+    # Resolve 2-piece cushion attachment mode ("pegs" | "magnets" | "velcro") & magnet preset
     cmt = str(cfg.get("cushion_mount_type", "pegs")).lower()
-    cfg["cushion_mount_type"] = "magnets" if cmt == "magnets" else "pegs"
+    cfg["cushion_mount_type"] = cmt if cmt in ("pegs", "magnets", "velcro") else "pegs"
+    srm = str(cfg.get("spacer_rear_mount", "magnets")).lower()
+    cfg["spacer_rear_mount"] = "velcro" if srm == "velcro" else "magnets"
     cmp = cfg.get("cushion_magnet_preset", "custom")
     if cmp in MAGNET_PRESETS and (raw is None or "cushion_magnet_d" not in raw or raw.get("cushion_magnet_d") == def_cmd):
         cfg["cushion_magnet_d"] = MAGNET_PRESETS[cmp]["magnet_d"]
@@ -1999,8 +2002,12 @@ def _build_stock_spacer(cfg: dict, out_dir: Path, sg8: trimesh.Trimesh, sg7: tri
     )))
     sg8_m = _get_cached_sg8_manifold(sg8)
 
+    is_velcro_spacer = str(cfg.get("spacer_rear_mount", "magnets")).lower() == "velcro"
     if progress_cb:
-        progress_cb("Boring 6 front & 6 rear magnetic sockets...", 38)
+        if is_velcro_spacer:
+            progress_cb("Boring 6 front magnetic sockets (solid rear Velcro pad face)...", 38)
+        else:
+            progress_cb("Boring 6 front & 6 rear magnetic sockets...", 38)
 
     eff_mag_d = max(3.0, float(cfg["magnet_d"]) + tol)
     eff_rear_mag_d = max(3.0, float(cfg["rear_magnet_d"]) + tol)
@@ -2017,27 +2024,28 @@ def _build_stock_spacer(cfg: dict, out_dir: Path, sg8: trimesh.Trimesh, sg7: tri
         )
         front_pockets.append(orient(f_pock, mface, ma))
 
-        cface_sh = cc - np.array([0.0, 0.0, dz]) - ma * (m["chassis_t"] / 2.0)
-        r_pock = mf.Manifold.cylinder(cfg["rear_magnet_depth"] + 2.5, eff_rear_mag_d / 2.0, eff_rear_mag_d / 2.0, 64).translate(
-            [0, 0, -2.5]
-        )
-        rear_pockets.append(orient(r_pock, cface_sh, ma))
+        if not is_velcro_spacer:
+            cface_sh = cc - np.array([0.0, 0.0, dz]) - ma * (m["chassis_t"] / 2.0)
+            r_pock = mf.Manifold.cylinder(cfg["rear_magnet_depth"] + 2.5, eff_rear_mag_d / 2.0, eff_rear_mag_d / 2.0, 64).translate(
+                [0, 0, -2.5]
+            )
+            rear_pockets.append(orient(r_pock, cface_sh, ma))
 
-        # Flush rear relief strictly inside the 6 OEM Ø7.0 mm magnet discs at Z=-dz (zero outer-wall contact!)
-        oem_c = orient(
-            mf.Manifold.cylinder(m["t"] + 0.16, m["d"] / 2.0 + mag_r_clear, m["d"] / 2.0 + mag_r_clear, 48, center=True),
-            mc - np.array([0.0, 0.0, dz]),
-            ma,
-        )
-        oem_mag_clears.append(oem_c)
-        oem_mag_clears.append(oem_c.translate([0.0, 0.0, -0.8]))
+            # Flush rear relief strictly inside the 6 OEM Ø7.0 mm magnet discs at Z=-dz (zero outer-wall contact!)
+            oem_c = orient(
+                mf.Manifold.cylinder(m["t"] + 0.16, m["d"] / 2.0 + mag_r_clear, m["d"] / 2.0 + mag_r_clear, 48, center=True),
+                mc - np.array([0.0, 0.0, dz]),
+                ma,
+            )
+            oem_mag_clears.append(oem_c)
+            oem_mag_clears.append(oem_c.translate([0.0, 0.0, -0.8]))
 
     flat_face = bool(cfg.get("flat_print_face", False))
 
     # Trim ONLY optional flat print pad if it protrudes outside SG08's XY footprint against the
     # stock facial interface straight-pull (-Z) envelope; NEVER nibble spacer_solid's walls!
     addon_rx_cut = None
-    if flat_face:
+    if flat_face and not is_velcro_spacer:
         sg7_0 = to_manifold(sg7).translate([0.0, 0.0, -dz])
         sg8_0 = sg8_m.translate([0.0, 0.0, -dz])
         sg7_d = mf.Manifold.batch_boolean([
@@ -3015,10 +3023,11 @@ def _build_two_piece(cfg: dict, out_dir: Path, sg8: trimesh.Trimesh, sg7: trimes
 
     carrier_base = fill_voids(mf.Manifold.batch_boolean([sgm, rim] + plugs, mf.OpType.Add))
 
-    # Optional mushroom pegs or coaxial magnet pockets (pegged vs velcro_pegless)
+    # Optional mushroom pegs or coaxial magnet pockets (pegged vs velcro_pegless / 3rd-party velcro carrier)
+    is_velcro_carrier = str(cfg.get("cushion_mount_type", "pegs")).lower() == "velcro"
     pegs, carrier_mag_pockets, sockets_sil, sockets_tpu, peg_info = [], [], [], [], []
     mag_centers = np.array([m["center"] for m in mags.values()])
-    if cfg["peg_mode"] == "pegged":
+    if cfg["peg_mode"] == "pegged" and not is_velcro_carrier:
         use_cush_mags = str(cfg.get("cushion_mount_type", "pegs")) == "magnets"
         if progress_cb:
             if use_cush_mags:
@@ -3203,27 +3212,31 @@ def _build_two_piece(cfg: dict, out_dir: Path, sg8: trimesh.Trimesh, sg7: trimes
                 sockets_tpu = [sockets_tpu[k_] for k_ in order]
                 peg_info = [peg_info[k_] for k_ in order]
 
-    # Export cushions (silicone & foaming TPU)
+    # Export cushions (silicone & foaming TPU) unless building a 3rd-party Velcro carrier
     parts_out = {}
     amvr_cut_2p = None
     if cfg.get("enable_amvr_clearance", False):
         amvr_cut_2p = _build_amvr_clearance_cut(core_dir, float(cfg.get("ipd_mm", 64.0)), clearance_mm=0.65) - sgm
-    if sockets_sil:
-        cus_sil_m = cushion_raw - mf.Manifold.batch_boolean(sockets_sil, mf.OpType.Add)
-        cus_tpu_m = cushion_raw - mf.Manifold.batch_boolean(sockets_tpu, mf.OpType.Add)
-    else:
-        cus_sil_m = cushion_raw
-        cus_tpu_m = cushion_raw
-    if amvr_cut_2p is not None:
-        cus_sil_m = cus_sil_m - amvr_cut_2p
-        cus_tpu_m = cus_tpu_m - amvr_cut_2p
-    if flat_face:
-        cus_sil_m = apply_flat_print_face(cus_sil_m, is_cushion=True)
-        cus_tpu_m = apply_flat_print_face(cus_tpu_m, is_cushion=True)
+    cus_sil_m = None
+    cus_tpu_m = None
+    cus_sil_tm = None
+    if not is_velcro_carrier:
+        if sockets_sil:
+            cus_sil_m = cushion_raw - mf.Manifold.batch_boolean(sockets_sil, mf.OpType.Add)
+            cus_tpu_m = cushion_raw - mf.Manifold.batch_boolean(sockets_tpu, mf.OpType.Add)
+        else:
+            cus_sil_m = cushion_raw
+            cus_tpu_m = cushion_raw
+        if amvr_cut_2p is not None:
+            cus_sil_m = cus_sil_m - amvr_cut_2p
+            cus_tpu_m = cus_tpu_m - amvr_cut_2p
+        if flat_face:
+            cus_sil_m = apply_flat_print_face(cus_sil_m, is_cushion=True)
+            cus_tpu_m = apply_flat_print_face(cus_tpu_m, is_cushion=True)
 
-    parts_out["cushion_silicone"] = export_verified_stl(cus_sil_m, out_dir / "cushion_silicone.stl", "cushion_silicone")
-    parts_out["cushion_tpu"] = export_verified_stl(cus_tpu_m, out_dir / "cushion_tpu.stl", "cushion_tpu")
-    cus_sil_tm = trimesh.load(str(out_dir / "cushion_silicone.stl"), process=True)
+        parts_out["cushion_silicone"] = export_verified_stl(cus_sil_m, out_dir / "cushion_silicone.stl", "cushion_silicone")
+        parts_out["cushion_tpu"] = export_verified_stl(cus_tpu_m, out_dir / "cushion_tpu.stl", "cushion_tpu")
+        cus_sil_tm = trimesh.load(str(out_dir / "cushion_silicone.stl"), process=True)
 
     # Optional 1-piece magnetic fit-check ring (custom_face mode)
     if is_custom and cfg.get("build_fit_check_ring", False):
@@ -3285,7 +3298,7 @@ def _build_two_piece(cfg: dict, out_dir: Path, sg8: trimesh.Trimesh, sg7: trimes
         parts_out["carrier_mjf"] = export_verified_stl(car_mjf_hol, out_dir / "carrier_mjf_pa12.stl", "carrier_mjf_pa12")
 
     mold_summary = None
-    if cfg.get("build_mold", False):
+    if cfg.get("build_mold", False) and not is_velcro_carrier and cus_sil_m is not None and cus_sil_tm is not None:
         if progress_cb:
             progress_cb("Building print-ready 2-part ASA silicone casting mold...", 92)
         mold_summary = build_two_part_mold(st, cus_sil_m, cus_sil_tm, peg_info, out_dir)
@@ -3317,8 +3330,8 @@ def _build_two_piece(cfg: dict, out_dir: Path, sg8: trimesh.Trimesh, sg7: trimes
             bilateral_hair_pct=hair_stats.get("bilateral_hair_pct", 0.0),
             core_hair_pct=hair_stats.get("core_hair_pct", 0.0),
             hair_warning=bool(hair_stats.get("hair_warning", False)),
-            cushion_sil_genus=int(cus_sil_m.genus()),
-            cushion_tpu_genus=int(cus_tpu_m.genus()),
+            cushion_sil_genus=int(cus_sil_m.genus()) if cus_sil_m is not None else 0,
+            cushion_tpu_genus=int(cus_tpu_m.genus()) if cus_tpu_m is not None else 0,
         ),
     )
 
