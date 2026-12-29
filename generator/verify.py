@@ -1008,17 +1008,45 @@ def _audit_and_package_conformal(out: Path, manifest: dict,
         if (out / "config.json").exists():
             zf.write(str(out / "config.json"), arcname="config.json")
         zf.write(str(png_path), arcname=png_path.name)
-        readme_lines.extend([
-            "",
-            "RECOMMENDED BIGSCREEN BEYOND SLICING & ASSEMBLY:",
-            "  1. 1-Piece TPU:    Foaming TPU (e.g. ColorFabb VarioShore TPU at 215-225 C, 5-10% gyroid infill)",
-            "                     or soft 85A TPU with 2 perimeters and 8-12% gyroid infill for plush skin comfort.",
-            "  2. Magnets:        6x 3x2 mm N52 neodymium magnets (check polarity against your headset before gluing!).",
-            "                     Note: the 4 outer magnets mate to headset magnets; the 2 upper inner brow magnets",
-            "                     attract to the 2 steel T6 frame screws near the nose bridge.",
-            "  3. Adhesive:       Use flexible adhesive (Shoe Goo / E6000) in TPU pockets so magnets never pop out.",
-            "  4. Wall Generator: ARACHNE with 0.16 mm or finer layer height + Tree/Organic supports.",
-        ])
+        if prof.get("mount_type") == "clip":
+            c_mt = str(cfg.get("cushion_mount_type", "magnets")).lower()
+            c_md = float(cfg.get("cushion_magnet_d", 5.30))
+            c_mdep = float(cfg.get("cushion_magnet_depth", 3.20))
+            attach_line = (
+                f"  3. Cushion Mount:  Normal-aligned Ø{c_md:.2f}x{c_mdep:.2f} mm N52 disc magnets (check matching polarity before gluing!)"
+                if c_mt == "magnets"
+                else "  3. Cushion Mount:  Integrated retention pegs (press-fit TPU/silicone cushion onto rigid carrier pegs)."
+            )
+            readme_lines.extend([
+                "",
+                f"RECOMMENDED {prof['name'].upper()} SLICING & ASSEMBLY:",
+                "  1. Test Ring First: Print *_clip_test_ring.stl (~20 min, flat on bed, no supports) to confirm snap-hook fit.",
+                "  2. Rigid Carrier:  Print in PETG, ASA, ABS, or PLA+ with ARACHNE walls, 0.16 mm layer height,",
+                "                     3 perimeters, 15% gyroid infill, clips facing UP (+Z) with Tree supports (buildplate only).",
+                attach_line,
+                "  4. Soft Cushion:   Print in foaming/soft TPU (85A-95A, 2 perimeters, 8-12% gyroid) or cast Shore 00-30/10A",
+                "                     skin-safe silicone in the 2-part ASA mold; use Shoe Goo / E6000 in soft magnet pockets.",
+            ])
+        elif prof.get("family") == "bsb":
+            readme_lines.extend([
+                "",
+                "RECOMMENDED BIGSCREEN BEYOND SLICING & ASSEMBLY:",
+                "  1. 1-Piece TPU:    Foaming TPU (e.g. ColorFabb VarioShore TPU at 215-225 C, 5-10% gyroid infill)",
+                "                     or soft 85A TPU with 2 perimeters and 8-12% gyroid infill for plush skin comfort.",
+                "  2. Magnets:        6x 3x2 mm N52 neodymium magnets (check polarity against your headset before gluing!).",
+                "                     Note: the 4 outer magnets mate to headset magnets; the 2 upper inner brow magnets",
+                "                     attract to the 2 steel T6 frame screws near the nose bridge.",
+                "  3. Adhesive:       Use flexible adhesive (Shoe Goo / E6000) in TPU pockets so magnets never pop out.",
+                "  4. Wall Generator: ARACHNE with 0.16 mm or finer layer height + Tree/Organic supports.",
+            ])
+        else:
+            readme_lines.extend([
+                "",
+                f"RECOMMENDED {prof['name'].upper()} SLICING & ASSEMBLY:",
+                "  1. Wall Generator: ARACHNE with 0.16 mm or finer layer height + Tree/Organic supports.",
+                "  2. Soft Cushion:   Foaming TPU or soft 85A-95A TPU (2 perimeters, 8-12% gyroid infill).",
+                "  3. Magnets:        Verify polarity against your headset before press-fitting/gluing.",
+            ])
         zf.writestr("README_BUILD.txt", "\n".join(readme_lines) + "\n")
         audit_report["zip_bundle"] = zip_path.name
         zf.writestr("audit_report.json", json.dumps(audit_report, indent=2))

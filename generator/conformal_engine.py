@@ -644,8 +644,10 @@ def _extract_closed_ring_v2(
         clamped_flare = min(clamped_flare, 0.0)
     eff_flare = clamped_flare * (1.0 - nose_arch_mask)
 
-    # Pre-compensate outer & eye contours by 0.55 mm for the wrapped fillet rim
-    outer_field = grid["outer_sdf"] - eff_flare + 0.55
+    # Pre-compensate outer & eye contours by 0.55 mm for wrapped fillet rims on non-clip headsets;
+    # on rigid clip_shell mounts, keep s=0 locked 0.00 mm flush onto the exact clip-flange contour!
+    fillet_comp = 0.0 if is_clip_shell else 0.55
+    outer_field = grid["outer_sdf"] - eff_flare + fillet_comp
 
     # Face-aware lower nose-wing carving: automatically widens lower nose arch to clear user's 3D nose wings
     # (Skip on clip_shell mounts so s=0 stays locked to the rigid clip-flange contour; open_nose_cutout clears the face side.)
@@ -687,8 +689,9 @@ def _extract_closed_ring_v2(
         outer_field = np.maximum(outer_field, np.abs(gx) - 64.05)
 
     # Declarative strap-arm keepout clamp on the front/socket ring so extreme flare_out_mm stays inside strap arms
+    # (Skip on clip_shell mounts where s=0 already tracks the verified clip flange and _make_xy_flare_warp clamps s=0->1.)
     arm_cfg = ((prof.get("conformal_spec") or {}).get("carrier_flare_spec") or {}).get("strap_arm_keepout")
-    if arm_cfg and arm_cfg.get("y_samples_mm"):
+    if arm_cfg and arm_cfg.get("y_samples_mm") and not is_clip_shell:
         ys_arm = np.asarray(arm_cfg["y_samples_mm"], dtype=np.float64)
         xf_arm = np.asarray(arm_cfg["x_front_mm"], dtype=np.float64)
         arm_margin = float(arm_cfg.get("margin_mm", 1.5))
@@ -706,7 +709,7 @@ def _extract_closed_ring_v2(
         * np.exp(-0.5 * ((gy - (-3.0)) / 6.8) ** 2)
     )
     eye_field = ndimage.gaussian_filter(
-        grid["eye_sdf"] + float(np.clip(flare_in_mm, -1.5, 6.0)) - 0.55 - temple_eye_lobe,
+        grid["eye_sdf"] + float(np.clip(flare_in_mm, -1.5, 6.0)) - fillet_comp - temple_eye_lobe,
         sigma=1.3,
     )
     eye_field = 0.5 * (eye_field + eye_field[:, ::-1])
@@ -2174,6 +2177,15 @@ def generate_conformal_interface(
                     nose_cut_hw, nose_cut_ytop, float(c_bb[2]) - 10.0, float(c_bb[5]) + 10.0
                 )
             carrier_man = _apply_mount_adapter(carrier_man, prof, z_front_fn, cfg, side="front", z_shift=0.0)
+            if open_nose and is_clip_shell:
+                # Smoothly unify the rear cheek tips of the 1.65 mm clip flange pad & lofted carrier into one
+                # clean rounded C-curve strictly behind the closed front nose arch & lower snap hooks (Z <= 22.8 mm).
+                c_bb = carrier_man.bounding_box()
+                z_tip_trim = min(22.8, float(z_front_fn(19.5, -40.0)) + 2.2)
+                if z_tip_trim > float(c_bb[2]) + 1.0:
+                    carrier_man = carrier_man - _build_open_nose_cutter(
+                        nose_cut_hw, nose_cut_ytop, float(c_bb[2]) - 10.0, z_tip_trim
+                    )
             if open_nose and not is_clip_shell:
                 c_bb = carrier_man.bounding_box()
                 z_cut_hi = float(c_bb[5]) + 10.0
