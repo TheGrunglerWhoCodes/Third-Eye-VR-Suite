@@ -1,6 +1,6 @@
 import { CADViewer3D } from "./viewer3d.js?v=20261227a";
 import { StudioApiClient } from "./api_client.js?v=20261227g";
-import { WebcamFaceScanner } from "./webcam_scanner.js?v=20261227g";
+import { WebcamFaceScanner } from "./webcam_scanner.js?v=20261228j";
 
 const $ = (id) => document.getElementById(id);
 const api = new StudioApiClient();
@@ -320,7 +320,7 @@ const HEADSET_UI = {
     capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
     sceneLayers: [
       { id: "ref_headset", asset: "quest3/quest3_headset_preview.ply?v=14", label: "Headset", color: [0.24, 0.28, 0.36], swatch: "#64748b", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: [], role: "headset" },
-      { id: "ref_clip_flange", asset: "quest3/quest3_clip_flange.stl?v=8", label: "Clip Flange", color: [0.0, 0.77, 0.63], swatch: "#00c5a0", alpha: 0.96, visible: true, linked_ids: [], role: "clip_flange" },
+      { id: "ref_clip_flange", asset: "quest3/quest3_clip_flange.stl?v=9", label: "Clip Flange", color: [0.0, 0.77, 0.63], swatch: "#00c5a0", alpha: 0.96, visible: true, linked_ids: [], role: "clip_flange" },
     ],
     defaultEr: 14.0,
     erMin: 8.0,

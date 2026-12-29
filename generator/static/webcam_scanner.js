@@ -4779,6 +4779,9 @@ export class WebcamFaceScanner {
       stageWrap.classList.toggle("hidden", phase === "setup" || phase === "review");
       stageWrap.classList.toggle("is-solving", phase === "solving");
     }
+    if (phase === "solving") {
+      this._setStatus("Building your 3D face scan locally...");
+    }
     const stepBar = this.modal?.querySelector(".wc-step-bar");
     if (stepBar) {
       stepBar.classList.toggle("hidden", phase === "setup");
