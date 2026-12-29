@@ -67,15 +67,14 @@ BSB_FACTORY_MAGNETS: list[dict[str, Any]] = [
     {"id": "inner_top_R", "x": -15.00, "y":  17.00, "z_face": 25.40, "z_back": 23.40},
 ]
 
-# Valve Index official 4x magnetic gasket sockets (from ValveSoftware/IndexHardware `index_hmd_facegasket.stp`)
-# Valve OEM pins are Ø4.763 mm (3/16 in) x 7.763 mm exposed N52 rods (Z_rear=14.66/6.66 -> Z_front=22.42/14.42).
-# Placing flush recessed pockets at Z_rear lets stacked bare Ø4 mm or Ø4.76 mm (3/16") N52 magnets protrude
-# ~7.5 mm forward directly into Valve's ~Ø5.2 mm HMD sockets without an oversized printed plastic boss.
+# Valve Index official 4x cylindrical magnetic pegs (from ValveSoftware/IndexHardware `index_hmd_facegasket.stp`)
+# Real OEM pegs measure OD = 7.00 mm exact (boss_r = 3.50 mm), protruding to Z_front = 22.42 mm (top) and
+# 14.42 mm (bot), with stacked neodymium magnets recessed inside the peg tips (OEM: 3/16" = 4.763 mm x 7.76 mm).
 INDEX_FACTORY_MAGNETS: list[dict[str, Any]] = [
-    {"id": "top_L", "x":  23.00, "y":  38.00, "z_face": 15.00, "z_back": 11.80, "boss_r": 3.35},
-    {"id": "top_R", "x": -23.00, "y":  38.00, "z_face": 15.00, "z_back": 11.80, "boss_r": 3.35},
-    {"id": "bot_L", "x":  44.00, "y": -40.50, "z_face":  7.20, "z_back":  4.00, "boss_r": 3.35},
-    {"id": "bot_R", "x": -44.00, "y": -40.50, "z_face":  7.20, "z_back":  4.00, "boss_r": 3.35},
+    {"id": "top_L", "x":  23.00, "y":  38.00, "z_face": 22.42, "z_back": 14.66, "boss_r": 3.50},
+    {"id": "top_R", "x": -23.00, "y":  38.00, "z_face": 22.42, "z_back": 14.66, "boss_r": 3.50},
+    {"id": "bot_L", "x":  44.00, "y": -40.50, "z_face": 14.42, "z_back":  6.66, "boss_r": 3.50},
+    {"id": "bot_R", "x": -44.00, "y": -40.50, "z_face": 14.42, "z_back":  6.66, "boss_r": 3.50},
 ]
 
 _STEAM_FRAME_BROW_REF = np.array([
@@ -903,9 +902,9 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
         "default_spacer_magnet_preset": "4x2_stack",
         "default_open_nose_cutout": True,
         "magnet_presets": {
-            "4x3_stack": {"label": "Ø4×3 mm ×3 stack (metric, 9 mm pin)", "magnet_d": 4.25, "magnet_depth": 3.20},
-            "3_16_oem": {"label": "Ø4.76 mm (3/16\") ×3 stack / 3/8\" rod (Valve OEM)", "magnet_d": 5.00, "magnet_depth": 3.20},
-            "4x2_stack": {"label": "Ø4×2 mm ×5 stack (metric, 10 mm pin)", "magnet_d": 4.25, "magnet_depth": 3.20},
+            "4x3_stack": {"label": "Ø4×3 mm ×2 stack (6 mm deep, Ø7 mm peg)", "magnet_d": 4.25, "magnet_depth": 6.20},
+            "3_16_oem": {"label": "Ø4.76 mm (3/16\") ×2-3 stack (7.8 mm Valve OEM)", "magnet_d": 5.00, "magnet_depth": 7.80},
+            "4x2_stack": {"label": "Ø4×2 mm ×3 stack (6 mm deep, Ø7 mm peg)", "magnet_d": 4.25, "magnet_depth": 6.20},
         },
         "capabilities": {
             "amvr_clearance": False,
