@@ -68,13 +68,14 @@ BSB_FACTORY_MAGNETS: list[dict[str, Any]] = [
 ]
 
 # Valve Index official 4x cylindrical magnetic pegs (from ValveSoftware/IndexHardware `index_hmd_facegasket.stp`)
-# Real OEM pegs measure OD = 7.00 mm exact (boss_r = 3.50 mm), protruding to Z_front = 22.42 mm (top) and
-# 14.42 mm (bot), with stacked neodymium magnets recessed inside the peg tips (OEM: 3/16" = 4.763 mm x 7.76 mm).
+# Real OEM pegs measure OD = 6.88-7.00 mm (chamfered to 6.62 mm at tip), protruding to Z_front = 22.42 mm (top)
+# and 14.42 mm (bot). Using straight_peg=True with boss_r=3.35 mm (OD=6.70 mm) gives 0.15 mm/side FDM clearance
+# so the pegs drop cleanly into Valve's HMD sockets without binding, while leaving a 1.22 mm wall for 4 mm magnets.
 INDEX_FACTORY_MAGNETS: list[dict[str, Any]] = [
-    {"id": "top_L", "x":  23.00, "y":  38.00, "z_face": 22.42, "z_back": 14.66, "boss_r": 3.50},
-    {"id": "top_R", "x": -23.00, "y":  38.00, "z_face": 22.42, "z_back": 14.66, "boss_r": 3.50},
-    {"id": "bot_L", "x":  44.00, "y": -40.50, "z_face": 14.42, "z_back":  6.66, "boss_r": 3.50},
-    {"id": "bot_R", "x": -44.00, "y": -40.50, "z_face": 14.42, "z_back":  6.66, "boss_r": 3.50},
+    {"id": "top_L", "x":  23.00, "y":  38.00, "z_face": 22.42, "z_back": 14.66, "boss_r": 3.35, "straight_peg": True},
+    {"id": "top_R", "x": -23.00, "y":  38.00, "z_face": 22.42, "z_back": 14.66, "boss_r": 3.35, "straight_peg": True},
+    {"id": "bot_L", "x":  44.00, "y": -40.50, "z_face": 14.42, "z_back":  6.66, "boss_r": 3.35, "straight_peg": True},
+    {"id": "bot_R", "x": -44.00, "y": -40.50, "z_face": 14.42, "z_back":  6.66, "boss_r": 3.35, "straight_peg": True},
 ]
 
 _STEAM_FRAME_BROW_REF = np.array([
