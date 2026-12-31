@@ -1000,7 +1000,7 @@ function syncExtraSpacerPreviewShift() {
   const active = Boolean(spMeta && spMeta.visible && state.extraSpacerDz > 0 && state.view === "result");
   const dz = active ? -state.extraSpacerDz : 0.0;
   const shiftM = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, dz], [0, 0, 0, 1]];
-  for (const id of ["gen_gasket_1piece_tpu", "gen_carrier_fdm", "gen_carrier_mjf", "gen_cushion", "gen_live_preview", "gen_fitring"]) {
+  for (const id of ["gen_gasket_1piece_tpu", "gen_carrier_fdm", "gen_carrier_mjf", "gen_cushion", "gen_live_preview"]) {
     if (viewer.layers.has(id)) viewer.setLayerTransform(id, shiftM);
   }
   if (viewer.layers.has("face_preview") && state.lastTransform?.transform_4x4) {
@@ -3574,12 +3574,6 @@ async function loadJobResultsInto3D(jobId, manifest, audit) {
     const dzLbl = Number(cfg.spacer_dz_mm || 8.0).toFixed(1);
     taskFns.push(async () => addSceneLayer("gen_extra_spacer", await jobUrl(parts.extra_spacer_fdm.file),
       `Magnetic Spacer (${dzLbl} mm)`, [0.51, 0.63, 0.76], "#81a1c1", { alpha: 0.92, format: "stl", deferRender: true }));
-  }
-  if (parts.fit_check_ring) {
-    registerLazySceneLayer("gen_fitring", "1-Piece Fit-Check Ring", "#818cf8", async () => {
-      await viewer.loadLayer("gen_fitring", await jobUrl(parts.fit_check_ring.file), { color: [0.58, 0.52, 0.94], alpha: 0.85, visible: true, format: "stl" });
-      syncExtraSpacerPreviewShift();
-    });
   }
   if (parts.mold_halfA) {
     registerLazySceneLayer("gen_moldA", "ASA Mold Half A", "#94a3b8", async () => {

@@ -1678,11 +1678,14 @@ details.sub-details[open] summary { margin-bottom: 7px; color: #cbd5e1; }
 }
 .sidebar-privacy-foot {
   margin-top: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 10px;
   line-height: 1.35;
   color: #7dd3fc;
-  text-align: center;
-  text-wrap: balance;
+  text-align: left;
   opacity: 0.9;
 }
 .sidebar-exp-warn {
