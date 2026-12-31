@@ -265,6 +265,7 @@ def _build_concentric_bullnose_and_pad_rings(
     n_roll_rings: int,
     n_pad_rings: int,
     tip_weight: np.ndarray | None = None,
+    brow_corner_weight: np.ndarray | None = None,
 ):
     n_rim = len(poly_outer)
     pad = 2.5
@@ -296,8 +297,13 @@ def _build_concentric_bullnose_and_pad_rings(
     h_safe = np.maximum(h_local, 2.5)
 
     tw = np.zeros(n_rim, dtype=np.float64) if tip_weight is None else np.asarray(tip_weight, dtype=np.float64)
-    r_cap_frac = 0.68 + 0.12 * tw
-    r_target_k = float(r_target) + 0.90 * tw
+    bcw = (
+        np.zeros(n_rim, dtype=np.float64)
+        if brow_corner_weight is None
+        else np.asarray(brow_corner_weight, dtype=np.float64)
+    )
+    r_cap_frac = np.minimum(0.84, 0.68 + 0.12 * tw + 0.14 * bcw)
+    r_target_k = float(r_target) + 0.90 * tw + 1.85 * bcw
     r_eff = np.minimum(r_target_k, r_cap_frac * h_safe)
     r_eff = ndimage.gaussian_filter1d(r_eff, sigma=4.5 * (n_rim / 720.0), mode="wrap")
 
@@ -306,7 +312,7 @@ def _build_concentric_bullnose_and_pad_rings(
     d_pad_max = ndimage.gaussian_filter1d(d_pad_max, sigma=4.5 * (n_rim / 720.0), mode="wrap")
 
     inward_roll, drop_roll = _g2_bullnose_profile(n_roll_rings)
-    drop_scale = r_eff * (1.0 + 0.32 * tw)
+    drop_scale = r_eff * (1.0 + 0.32 * tw + 0.35 * bcw)
 
     n_tot = n_roll_rings + n_pad_rings
     dist_targets = np.zeros((n_tot + 1, n_rim), dtype=np.float64)
@@ -1098,10 +1104,31 @@ def build_steam_frame_shared_rim(
         d_mir = interp_d_raw(np.column_stack([-Sg.ravel(), Wg.ravel()])).reshape(Sg.shape)
         d_inp = (1.0 - 0.5 * symmetry_blend) * d_inp + (0.5 * symmetry_blend) * d_mir
 
-    # Squeeze & temple snugness
+    # Squeeze, temple snugness & upper-outer brow-corner (temporal ridge) pressure relief
     phi_g_deg = np.degrees((Sg / R_PHI_REF) + 0.5 * math.pi)
     temple_w = np.exp(-0.5 * ((np.abs(phi_g_deg - 90.0) - 82.0) / 24.0) ** 2)
-    d_top = d_inp + float(squeeze_mm) + float(temple_squeeze_mm) * temple_w
+    brow_relief_mm = float(cfg.get("brow_corner_relief_mm", 1.0))
+    if brow_relief_mm > 1e-4:
+        # Locate upper-outer brow corners (|X| ~ 44 mm, Y ~ +41 mm) on the outer half of the rim only,
+        # preserving 100% of the inner eye-opening light seal.
+        P_g_ref = swd_to_xyz(Sg.ravel(), Wg.ravel(), d_ref_sg08.ravel(), eval_frame, yc=YC).reshape(Sg.shape + (3,))
+        gx_bc = np.abs(P_g_ref[:, :, 0])
+        gy_bc = P_g_ref[:, :, 1]
+        bc_xy = np.exp(-0.5 * ((gx_bc - 44.0) / 13.0) ** 2 - 0.5 * ((gy_bc - 41.0) / 11.0) ** 2)
+        # Outer-edge weighting along w (0 on inner eye half -> 1 at outer perimeter)
+        w_outer_frac = np.zeros_like(Wg)
+        for i_c in range(len(gs_r)):
+            col_in = np.where(in_poly_ray[i_c])[0]
+            if len(col_in) >= 2:
+                w_lo_c = float(gw_r[col_in[0]])
+                w_hi_c = float(gw_r[col_in[-1]])
+                span_c = max(w_hi_c - w_lo_c, 1.0)
+                u_w = np.clip((Wg[i_c] - (w_lo_c + 0.42 * span_c)) / (0.58 * span_c), 0.0, 1.0)
+                w_outer_frac[i_c] = u_w * u_w * (3.0 - 2.0 * u_w)
+        brow_relief_g = brow_relief_mm * bc_xy * w_outer_frac
+    else:
+        brow_relief_g = 0.0
+    d_top = d_inp + float(squeeze_mm) + float(temple_squeeze_mm) * temple_w - brow_relief_g
 
     # Surface smoothing
     sig_s = (1.6 + 2.6 * surface_smoothness) / ds_g
@@ -1135,8 +1162,18 @@ def build_steam_frame_shared_rim(
     else:
         n_roll_rings, n_pad_rings, wall_ds_mult = 10, 3, 1.00
 
+    # Upper-outer brow-corner outer-rim feathering weight (softer bullnose over bony temporal ridge)
+    brow_corner_w = (
+        np.where(is_outer, 1.0, 0.0)
+        * np.exp(-0.5 * ((np.abs(P_rim[:, 0]) - 44.0) / 13.0) ** 2 - 0.5 * ((P_rim[:, 1] - 41.0) / 11.0) ** 2)
+    )
+    if float(cfg.get("brow_corner_relief_mm", 1.0)) <= 1e-4:
+        brow_corner_w = np.zeros_like(brow_corner_w)
+    else:
+        brow_corner_w = ndimage.gaussian_filter1d(brow_corner_w, sigma=5.0 * (n_rim / 720.0), mode="wrap")
+
     rings_2d, r_eff, drop_targets = _build_concentric_bullnose_and_pad_rings(
-        poly_face_rim, edge_round_mm, n_roll_rings, n_pad_rings, tip_weight=tip_w
+        poly_face_rim, edge_round_mm, n_roll_rings, n_pad_rings, tip_weight=tip_w, brow_corner_weight=brow_corner_w
     )
     n_top_rings = n_roll_rings + n_pad_rings
 

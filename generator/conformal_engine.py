@@ -939,7 +939,12 @@ def _build_conformal_solid(
         zb_base_g = (zf_g - float(min_wall_mm)) - gap_sg
 
         local_wall_g = np.maximum(np.maximum(sd_out, 0.0) + np.maximum(sd_eye, 0.0), 3.0)
-        r_out_g = np.minimum(r_ed, 0.40 * local_wall_g)
+        # Upper-outer brow-corner (temporal ridge) outer-rim feathering + subtle outer-half relief
+        brow_corner_g = np.exp(
+            -0.5 * ((np.abs(g_pts[:, 0]) - 44.0) / 13.0) ** 2
+            - 0.5 * ((g_pts[:, 1] - 36.0) / 11.0) ** 2
+        )
+        r_out_g = np.minimum(r_ed * (1.0 + 0.55 * brow_corner_g), (0.40 + 0.12 * brow_corner_g) * local_wall_g)
         temple_boost_g = 1.0 + 0.35 * (
             0.5 * (1.0 + np.tanh((np.abs(g_pts[:, 0]) - 46.0) / 4.5))
             * np.exp(-0.5 * ((g_pts[:, 1] - (-3.0)) / 9.5) ** 2)
@@ -947,9 +952,12 @@ def _build_conformal_solid(
         r_eye_g = np.minimum(r_ed * 1.45 * temple_boost_g, 0.48 * local_wall_g)
         u_out_g = np.clip((r_out_g - sd_out) / np.maximum(r_out_g, 0.1), 0.0, 1.25)
         u_eye_g = np.clip((r_eye_g - sd_eye) / np.maximum(r_eye_g, 0.1), 0.0, 1.25)
-        dz_out_g = 0.36 * r_out_g * (u_out_g ** 2.35)
+        dz_out_g = (0.36 + 0.34 * brow_corner_g) * r_out_g * (u_out_g ** 2.25)
+        # Outer-half bony-ridge relief (tapers to 0 toward inner eye opening -> preserves light seal)
+        u_outer_half = np.clip(1.0 - np.maximum(sd_out, 0.0) / np.maximum(0.55 * local_wall_g, 1.5), 0.0, 1.0)
+        dz_brow_relief_g = 0.90 * brow_corner_g * (u_outer_half * u_outer_half * (3.0 - 2.0 * u_outer_half))
         dz_eye_g = 0.68 * r_eye_g * (u_eye_g ** 2.35)
-        dz_roll_g = dz_out_g + dz_eye_g
+        dz_roll_g = dz_out_g + dz_brow_relief_g + dz_eye_g
 
         rem_g = (zf_g - 1.6) - (zb_base_g + dz_roll_g)
         tau_r = 0.85
