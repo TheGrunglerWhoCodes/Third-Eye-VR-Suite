@@ -1189,12 +1189,12 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
         "supported_modes": ["custom_face"],
         "default_mode": "custom_face",
         "zip_prefix": "Custom Quest 3",
-        "preview_asset": "quest3/quest3_headset_preview.ply?v=14",
+        "preview_asset": "quest3/quest3_headset_preview.ply?v=16",
         "cad_credit": "Meta Quest 3 reference preview mesh & physically test-fitted 2-piece magnetic clip-in carrier (test-print the included quick Clip Test Ring first to confirm filament tolerance).",
         "scene_layers": [
             {
                 "id": "ref_headset",
-                "asset": "quest3/quest3_headset_preview.ply?v=14",
+                "asset": "quest3/quest3_headset_preview.ply?v=16",
                 "label": "Headset",
                 "color": [0.24, 0.28, 0.36],
                 "swatch": "#64748b",
@@ -1206,7 +1206,7 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
             },
             {
                 "id": "ref_clip_flange",
-                "asset": "quest3/quest3_clip_flange.stl?v=9",
+                "asset": "quest3/quest3_clip_flange.stl?v=10",
                 "label": "Clip Flange",
                 "color": [0.0, 0.77, 0.63],
                 "swatch": "#00c5a0",
@@ -1278,16 +1278,16 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
                 "severity": "error",
             },
         ],
-        "lens_plane_z": 10.0,
-        "barrel_front_z": 10.0,
+        "lens_plane_z": 6.5,
+        "barrel_front_z": 6.5,
         "opt_y": 0.0,
         "nominal_ipd_mm": 64.0,
         "adjustable_ipd": True,
-        "default_eye_relief_mm": 14.0,
+        "default_eye_relief_mm": 15.0,
         "eye_relief_min_mm": 8.0,
         "eye_relief_max_mm": 24.0,
-        "recommended_er_min_mm": 10.0,
-        "recommended_er_max_mm": 20.0,
+        "recommended_er_min_mm": 11.0,
+        "recommended_er_max_mm": 21.0,
         "default_cushion_target_mm": 8.5,
         "default_cushion_mount_type": "magnets",
         "default_cushion_magnet_preset": "5x3",
@@ -1302,7 +1302,8 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
             "amvr_clearance": False,
             "nose_flaps": False,
             "nose_blocker": False,
-            "open_nose_cutout": True,
+            "open_nose_cutout": False,
+            "open_nose_only": True,
             "mjf_hollow": False,
             "eye_tracking_keepout": False,
             "custom_spacer": False,
@@ -2013,11 +2014,11 @@ def public_headset_profiles() -> dict[str, dict[str, Any]]:
         flare = (p.get("conformal_spec") or {}).get("carrier_flare_spec")
         if flare:
             d["carrier_flare_spec"] = flare
-        # Mark Bigscreen Beyond 1/2/2e and Valve Index as experimental (yellow) until physically tested
-        if d.get("brand") == "bsb" or hid == "valve_index":
+        # Mark Bigscreen Beyond 1/2/2e as experimental (yellow) for v2.5
+        if d.get("brand") == "bsb":
             d["experimental"] = True
-        # Hold Meta & Pico as Coming Soon with preview meshes disabled while awaiting official models
-        if d.get("brand") in ("meta", "pico"):
+        # Hold Meta, Pico & Valve Index as Coming Soon with preview meshes disabled for v2.5
+        if d.get("brand") in ("meta", "pico") or hid == "valve_index":
             d["coming_soon"] = True
             d["experimental"] = False
             d["preview_asset"] = None

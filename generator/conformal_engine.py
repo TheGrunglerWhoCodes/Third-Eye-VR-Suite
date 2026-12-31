@@ -1409,6 +1409,8 @@ def _enforce_mount_backing(
 # --------------------------------------------------------------------------- Automatic Medial Peg Placement
 def _is_open_nose_cutout_enabled(cfg: dict, prof: dict[str, Any]) -> bool:
     """Resolve whether the face-side open nose cutout is active for this build."""
+    if bool((prof.get("capabilities") or {}).get("open_nose_only", False)):
+        return True
     default_open = bool(prof.get("default_open_nose_cutout", prof.get("family") == "meta"))
     if "open_nose_cutout" in cfg and cfg["open_nose_cutout"] is not None:
         return bool(cfg["open_nose_cutout"])

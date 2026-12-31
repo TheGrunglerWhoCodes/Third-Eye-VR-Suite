@@ -1059,17 +1059,17 @@ def build_quest3_mating_collar_brep(
         )
         half_solid = _ocp_fuse(half_solid, hk.wrapped)
 
-    # Upper brow hook: closed-end rectangular latch pocket + crisp planar bevels (X_out = [58.90, 64.95], t = [-3.05, +4.05])
+    # Upper brow hook: closed-end rectangular latch pocket + crisp planar bevels (+0.15 mm tightened barb engagement: 1.95 -> 2.10 mm)
     add_exact_hook(
         x_min=58.90, x_max=64.95, x_ref=61.50, z_ref=32.35, z_slope_per_mm=-0.292,
-        upper_brow=True, barb_in=1.95, bevel_dz=2.65, h_total=4.08,
+        upper_brow=True, barb_in=2.10, bevel_dz=2.65, h_total=4.08,
         pock_floor_off=0.92, end_wall_l=0.65, end_wall_r=0.95,
         chamf_l=(0.65, 0.55), chamf_r=(1.55, 2.05),
     )
-    # Lower cheek hook: closed-end rectangular latch pocket + crisp planar bevels (X_out = [18.85, 25.75], t = [-3.15, +3.85])
+    # Lower cheek hook: closed-end rectangular latch pocket + crisp planar bevels (+0.15 mm tightened barb engagement: 1.80 -> 1.95 mm)
     add_exact_hook(
         x_min=18.85, x_max=25.75, x_ref=22.00, z_ref=33.11, z_slope_per_mm=-0.116,
-        upper_brow=False, barb_in=1.80, bevel_dz=2.30, h_total=3.82,
+        upper_brow=False, barb_in=1.95, bevel_dz=2.30, h_total=3.82,
         pock_floor_off=0.80, end_wall_l=0.55, end_wall_r=0.55,
         chamf_l=(0.50, 0.50), chamf_r=(0.55, 0.55),
     )

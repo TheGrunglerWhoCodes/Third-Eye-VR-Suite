@@ -1,4 +1,4 @@
-import { CADViewer3D } from "./viewer3d.js?v=20261229a";
+import { CADViewer3D } from "./viewer3d.js?v=20261230d";
 import { StudioApiClient } from "./api_client.js?v=20261227g";
 import { WebcamFaceScanner } from "./webcam_scanner.js?v=20261228j";
 
@@ -50,7 +50,7 @@ const HEADSET_UI = {
     comingSoon: false,
     mountType: "magnetic",
     mountRigidity: "tpu_or_rigid",
-    supportedModes: ["custom_1piece_tpu", "custom_face", "stock_spacer"],
+    supportedModes: ["custom_1piece_tpu", "custom_face", "velcro_pad", "stock_spacer"],
     defaultMode: "custom_1piece_tpu",
     defaultEr: 12.5,
     erMin: 6.0,
@@ -314,15 +314,15 @@ const HEADSET_UI = {
     mountRigidity: "rigid_only",
     supportedModes: ["custom_face"],
     defaultMode: "custom_face",
-    previewAsset: "quest3/quest3_headset_preview.ply?v=14",
-    cadCredit: "Meta Quest 3 reference preview mesh & parametric 2-piece magnetic clip-in interface (Experimental: physically untested; verify clip retention on a quick test print first).",
+    previewAsset: "quest3/quest3_headset_preview.ply?v=16",
+    cadCredit: "Meta Quest 3 reference preview mesh & physically test-fitted 2-piece magnetic clip-in carrier (test-print the included quick Clip Test Ring first to confirm filament tolerance).",
     defaultOpenNoseCutout: true,
-    capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
+    capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: false, open_nose_only: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
     sceneLayers: [
-      { id: "ref_headset", asset: "quest3/quest3_headset_preview.ply?v=14", label: "Headset", color: [0.24, 0.28, 0.36], swatch: "#64748b", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: [], role: "headset" },
-      { id: "ref_clip_flange", asset: "quest3/quest3_clip_flange.stl?v=9", label: "Clip Flange", color: [0.0, 0.77, 0.63], swatch: "#00c5a0", alpha: 0.96, visible: true, linked_ids: [], role: "clip_flange" },
+      { id: "ref_headset", asset: "quest3/quest3_headset_preview.ply?v=16", label: "Headset", color: [0.24, 0.28, 0.36], swatch: "#64748b", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: [], role: "headset" },
+      { id: "ref_clip_flange", asset: "quest3/quest3_clip_flange.stl?v=10", label: "Clip Flange", color: [0.0, 0.77, 0.63], swatch: "#00c5a0", alpha: 0.96, visible: true, linked_ids: [], role: "clip_flange" },
     ],
-    defaultEr: 14.0,
+    defaultEr: 15.0,
     erMin: 8.0,
     erMax: 24.0,
     spacerMin: 6.0,
@@ -499,11 +499,11 @@ const HEADSET_UI = {
   },
 };
 
-// Hold Meta & Pico as Coming Soon with preview meshes disabled; mark BSB as experimental until tested
+// Hold Meta, Pico & Valve Index as Coming Soon with preview meshes disabled for v2.5; mark BSB as experimental
 for (const hs of Object.values(HEADSET_UI)) {
   if (hs.brand === "bsb") {
     hs.experimental = true;
-  } else if (hs.brand === "meta" || hs.brand === "pico") {
+  } else if (hs.brand === "meta" || hs.brand === "pico" || hs.id === "valve_index") {
     hs.comingSoon = true;
     hs.experimental = false;
     hs.previewAsset = null;
@@ -1203,7 +1203,8 @@ async function setHeadset(headsetId, { reloadAssets = true, resyncDefaults = tru
 
   // Apply declarative capability & supported-mode rules from headset profile (no per-headset hardcoding!)
   const hasNoseFlaps = !hs.comingSoon && hsCap("nose_flaps", hs);
-  const hasOpenNoseCutout = !hs.comingSoon && hsCap("open_nose_cutout", hs);
+  const isOpenNoseOnly = !hs.comingSoon && hsCap("open_nose_only", hs);
+  const hasOpenNoseCutout = !hs.comingSoon && hsCap("open_nose_cutout", hs) && !isOpenNoseOnly;
   const hasAmvr = !hs.comingSoon && hsCap("amvr_clearance", hs);
   const hasCustomSpacer = !hs.comingSoon && hsCap("custom_spacer", hs);
   const hasIpdPlates = !hs.comingSoon && hsCap("bsb1_ipd_plates", hs);
@@ -1216,7 +1217,9 @@ async function setHeadset(headsetId, { reloadAssets = true, resyncDefaults = tru
   if ($("wrapOpenNoseRow")) $("wrapOpenNoseRow").classList.toggle("hidden", !hasOpenNoseCutout);
   if ($("wrapAmvrRow")) $("wrapAmvrRow").classList.toggle("hidden", !hasAmvr);
   if (!hasNoseFlaps && $("optNoseFlaps")) $("optNoseFlaps").checked = false;
-  if (!hasOpenNoseCutout) {
+  if (isOpenNoseOnly) {
+    setOpenNoseCutout(true, { silent: true });
+  } else if (!hasOpenNoseCutout) {
     setOpenNoseCutout(false, { silent: true });
   } else if (resyncDefaults) {
     setOpenNoseCutout(Boolean(hs.defaultOpenNoseCutout), { silent: true });
@@ -1552,7 +1555,8 @@ function syncConditionalControls() {
   const isMagnetic = hs.mountType === "magnetic";
   const supportedModes = Array.isArray(hs.supportedModes) ? hs.supportedModes : ["custom_1piece_tpu", "custom_face"];
   const is1Piece = state.mode === "custom_1piece_tpu";
-  const isCustom = state.mode === "custom_face" || is1Piece;
+  const isVelcroPad = hs.id === "steam_frame" && state.mode === "velcro_pad";
+  const isCustom = state.mode === "custom_face" || is1Piece || (isVelcroPad && !!state.scanJobId);
   const isSpacer = hasCustomSpacer && state.mode === "stock_spacer";
   const isIpdOnly = hasIpdPlates && state.mode === "bsb1_ipd_plates";
   const is2Piece = state.mode === "custom_face" || state.mode === "stock_2piece";
@@ -1563,7 +1567,12 @@ function syncConditionalControls() {
   const buildMoldOn = !!$("optBuildMold")?.checked;
   document.querySelectorAll(".mode-btn").forEach((btn) => {
     const isRigidSil = btn.dataset.rigidOnly === "1";
-    const visible = isRigidSil ? isRigidOnly : supportedModes.includes(btn.dataset.mode);
+    const isVelcroBtn = btn.dataset.velcroOnly === "1";
+    const visible = isRigidSil
+      ? isRigidOnly
+      : isVelcroBtn
+        ? (hs.id === "steam_frame")
+        : supportedModes.includes(btn.dataset.mode);
     btn.classList.toggle("hidden", !visible);
     if (btn.dataset.mode === "custom_face" && isRigidOnly) {
       btn.classList.toggle("active", state.mode === "custom_face" && ((btn.dataset.mold === "1") === buildMoldOn));
@@ -1571,17 +1580,27 @@ function syncConditionalControls() {
       btn.classList.toggle("active", btn.dataset.mode === state.mode);
     }
   });
+  if ($("velcroPadControls")) {
+    $("velcroPadControls").classList.toggle("hidden", !isVelcroPad);
+    if (isVelcroPad) {
+      const hasScan = !!state.scanJobId;
+      if ($("wrapVelcroAdapterDz")) $("wrapVelcroAdapterDz").classList.toggle("hidden", hasScan);
+      if ($("wrapVelcroPadThick")) $("wrapVelcroPadThick").classList.toggle("hidden", !hasScan);
+      if ($("velcroPadStatusNote")) {
+        $("velcroPadStatusNote").innerHTML = hasScan
+          ? "<b>Face-contoured Velcro carrier:</b> shaped to your face scan with a smooth rear Velcro face (0 pegs/holes; skips printed cushion &amp; mold)."
+          : "<b>Flat Velcro adapter (no scan needed):</b> solid rear Velcro face with 6× front magnets. Add a face scan in Step 1 anytime to contour it to your face.";
+      }
+    }
+  }
   if ($("modeSummary") && state.mode === "custom_face") {
-    const isVelcroCush = hs.id === "steam_frame" && state.cushionMountType === "velcro";
-    $("modeSummary").innerHTML = isVelcroCush
-      ? "<b>Outputs:</b> Face-contoured rigid <b>Velcro Carrier</b> (smooth rear pad face, 0 pegs/holes; skips printed cushion &amp; mold)."
-      : buildMoldOn
-        ? "<b>Outputs:</b> Rigid face-fitted Carrier + 2-part ASA silicone cast mold + optional Fit-Check STL."
-        : "<b>Outputs:</b> Rigid face-fitted Carrier + direct-print <b>TPU Cushion</b> (no mold - fastest generation!).";
+    $("modeSummary").innerHTML = buildMoldOn
+      ? "<b>Outputs:</b> Rigid face-fitted Carrier + 2-part ASA silicone cast mold + optional Fit-Check STL."
+      : "<b>Outputs:</b> Rigid face-fitted Carrier + direct-print <b>TPU Cushion</b> (no mold - fastest generation!).";
   }
 
-  // Keep Steps 1 & 2 visible (muted when Spacer or standalone BSB1 IPD Plates is selected)
-  $("secFaceScan").classList.toggle("step-optional", !isCustom);
+  // Keep Steps 1 & 2 visible (muted when Spacer, standalone BSB1 IPD Plates, or no-scan 3rd-Party Pad is selected)
+  $("secFaceScan").classList.toggle("step-optional", !isCustom && !isVelcroPad);
   if ($("secLandmarks")) $("secLandmarks").classList.toggle("step-optional", !isCustom);
   $("wrapCushionDepth").classList.toggle("hidden", !is2Piece);
   if ($("wrapNoseFlaps")) $("wrapNoseFlaps").classList.toggle("hidden", !hasNoseFlaps || state.mode !== "custom_1piece_tpu");
@@ -1615,7 +1634,9 @@ function syncConditionalControls() {
             ? "Step 3: Acknowledge IPD Plate Risk →"
             : isIpdOnly
               ? "Generate IPD Plates & Audit"
-              : "Generate & Run 3D Audit";
+              : isVelcroPad
+                ? (state.scanJobId ? "Generate Velcro Carrier & Audit" : "Generate Velcro Adapter & Audit")
+                : "Generate & Run 3D Audit";
     }
   }
 
@@ -1625,15 +1646,22 @@ function syncConditionalControls() {
   if ($("wrapSlicerPrintGroup")) $("wrapSlicerPrintGroup").classList.toggle("hidden", isIpdOnly);
 
   const hasSpacer = hasCustomSpacer && (isSpacer || (isCustom && !!state.buildExtraSpacer));
-  const isVelcroSpacer = isSpacer && hs.id === "steam_frame" && state.spacerRearMount === "velcro";
   $("spacerControls").classList.toggle("hidden", !hasSpacer);
-  if ($("wrapSpacerRearMount")) {
-    $("wrapSpacerRearMount").classList.toggle("hidden", !isSpacer || hs.id !== "steam_frame");
+  if ($("hwTinkerWrap")) {
+    $("hwTinkerWrap").style.display = "";
+    $("hwTinkerWrap").style.flexDirection = "";
   }
-  if ($("noteSpacerDepth")) {
-    $("noteSpacerDepth").innerHTML = isVelcroSpacer
-      ? "Solid flat rear <b>Velcro landing face</b> (6× front magnets only). Apply adhesive hook-side Velcro + any 3rd-party pad (e.g. Quest 3 / AMVR / VRCover)."
-      : "Valve's stock spacer is ~4-5 mm; <b>6.0 mm</b> is a balanced default for eyelash / glasses clearance (uses 12× magnets: 6 front + 6 rear).";
+  if ($("extrasGroup")) {
+    $("extrasGroup").style.order = "";
+  }
+  const spDzEl = $("spacerDz");
+  if (spDzEl && hs.id === "steam_frame") {
+    const minDz = hs.spacerMin || 6.0;
+    spDzEl.min = String(minDz);
+    if (Number(spDzEl.value) < minDz) {
+      spDzEl.value = String(minDz);
+      if ($("valSpacerDz")) $("valSpacerDz").textContent = `${minDz.toFixed(1)} mm`;
+    }
   }
   if ($("lblFrontMagnet")) {
     $("lblFrontMagnet").textContent = isSpacer ? "Front Magnet Size (6× seats, headset side)" : "Magnet Size (6× seats)";
@@ -1644,8 +1672,8 @@ function syncConditionalControls() {
       ? "Rear Magnet Size (6× seats, interface side)"
       : "Spacer Magnet Size (12× seats, 6 front + 6 rear)";
   }
-  $("wrapRearMagnet").classList.toggle("hidden", !hasSpacer || !isMagnetic || isVelcroSpacer);
-  $("customRearMagnetWrap").classList.toggle("hidden", !hasSpacer || !isMagnetic || isVelcroSpacer || $("rearMagnetPreset").value !== "custom");
+  $("wrapRearMagnet").classList.toggle("hidden", !hasSpacer || !isMagnetic);
+  $("customRearMagnetWrap").classList.toggle("hidden", !hasSpacer || !isMagnetic || $("rearMagnetPreset").value !== "custom");
   const isPhoto = !!$("optPhotogrammetryScale")?.checked;
   if ($("wrapPhotogrammetryIpd")) {
     $("wrapPhotogrammetryIpd").classList.toggle("hidden", !isPhoto);
@@ -1674,24 +1702,11 @@ function syncConditionalControls() {
   $("customMagnetWrap").classList.toggle("hidden", isIpdOnly || !isMagnetic || $("magnetPreset").value !== "custom");
   if ($("wrapPrintTarget")) $("wrapPrintTarget").classList.toggle("hidden", is1Piece || !hsCap("mjf_hollow", hs));
   if ($("wrapMjfWall")) $("wrapMjfWall").classList.toggle("hidden", is1Piece || !hsCap("mjf_hollow", hs) || state.printTarget === "fdm");
-  const allowVelcroCushion = hs.id === "steam_frame";
-  if (!allowVelcroCushion && state.cushionMountType === "velcro") {
-    state.cushionMountType = hs.defaultCushionMountType === "magnets" ? "magnets" : "pegs";
-    setSegmented("segCushionMountType", state.cushionMountType);
-  }
-  if ($("btnCushionMountVelcro")) {
-    $("btnCushionMountVelcro").classList.toggle("hidden", !allowVelcroCushion);
-  }
   const isCushMag = state.cushionMountType === "magnets";
-  const isCushVelcro = allowVelcroCushion && state.cushionMountType === "velcro";
-  const showPegControls = is2Piece && (allowVelcroCushion || state.hwTinkerMode === "tinker" || hs.defaultCushionMountType === "magnets");
-  const showDetailControls = state.hwTinkerMode === "tinker" || hs.defaultCushionMountType === "magnets";
+  const showPegControls = is2Piece && (state.hwTinkerMode === "tinker" || hs.defaultCushionMountType === "magnets");
   $("pegControls").classList.toggle("hidden", !showPegControls);
-  if ($("cushionVelcroNote")) {
-    $("cushionVelcroNote").classList.toggle("hidden", !showPegControls || !isCushVelcro);
-  }
-  $("pegOptionsWrap").classList.toggle("hidden", !showPegControls || !showDetailControls || isCushMag || isCushVelcro);
-  $("customPegDimsWrap").classList.toggle("hidden", !showPegControls || !showDetailControls || isCushMag || isCushVelcro || $("pegPreset").value !== "custom");
+  $("pegOptionsWrap").classList.toggle("hidden", !showPegControls || isCushMag);
+  $("customPegDimsWrap").classList.toggle("hidden", !showPegControls || isCushMag || $("pegPreset").value !== "custom");
   if ($("cushionMagnetWrap")) {
     $("cushionMagnetWrap").classList.toggle("hidden", !showPegControls || !isCushMag);
   }
@@ -3254,6 +3269,18 @@ async function updateFaceTransformPreview(opts = {}) {
   }
 }
 
+// Bind 3rd-Party Velcro Pad sliders
+if ($("velcroAdapterDz")) {
+  $("velcroAdapterDz").addEventListener("input", () => {
+    if ($("valVelcroAdapterDz")) $("valVelcroAdapterDz").textContent = `${Number($("velcroAdapterDz").value).toFixed(1)} mm`;
+  });
+}
+if ($("velcroPadThick")) {
+  $("velcroPadThick").addEventListener("input", () => {
+    if ($("valVelcroPadThick")) $("valVelcroPadThick").textContent = `${Number($("velcroPadThick").value).toFixed(1)} mm`;
+  });
+}
+
 // ------------------------------------------------------------ Gather Config & Generate
 function buildConfigFromUI() {
   const pegPreset = $("pegPreset").value;
@@ -3263,10 +3290,11 @@ function buildConfigFromUI() {
   const nl = Math.max(1.6, Number($("pegNeckLen").value));
   const hl = Math.max(1.8, Number($("pegHeadLen").value));
   const is1Piece = state.mode === "custom_1piece_tpu";
-  const isSpacer = state.mode === "stock_spacer";
+  const isVelcroPad = state.headset === "steam_frame" && state.mode === "velcro_pad";
+  const effectiveMode = isVelcroPad ? (state.scanJobId ? "custom_face" : "stock_spacer") : state.mode;
   return {
     headset: state.headset,
-    mode: state.mode,
+    mode: effectiveMode,
     enable_amvr_clearance: !!$("optAmvrClearance")?.checked,
     print_target: "fdm",
     fit_tolerance: state.fitTolerance,
@@ -3283,13 +3311,13 @@ function buildConfigFromUI() {
     rear_magnet_preset: $("rearMagnetPreset").value,
     rear_magnet_d: Number($("rearMagnetD").value),
     rear_magnet_depth: Number($("rearMagnetDepth").value),
-    spacer_dz_mm: Number($("spacerDz").value),
-    spacer_rear_mount: isSpacer ? (state.spacerRearMount || "magnets") : "magnets",
-    cushion_mount_type: is1Piece ? "pegs" : (state.cushionMountType || "pegs"),
+    spacer_dz_mm: isVelcroPad && !state.scanJobId ? Number($("velcroAdapterDz")?.value || 4.5) : Number($("spacerDz").value),
+    spacer_rear_mount: (isVelcroPad && !state.scanJobId) ? "velcro" : "magnets",
+    cushion_mount_type: (isVelcroPad && state.scanJobId) ? "velcro" : (is1Piece ? "pegs" : (state.cushionMountType || "pegs")),
     cushion_magnet_preset: $("cushionMagnetPreset") ? $("cushionMagnetPreset").value : "5x2",
     cushion_magnet_d: $("cushionMagnetD") ? Number($("cushionMagnetD").value) : 5.30,
     cushion_magnet_depth: $("cushionMagnetDepth") ? Number($("cushionMagnetDepth").value) : 2.20,
-    peg_mode: is1Piece ? "velcro_pegless" : "pegged",
+    peg_mode: (is1Piece || isVelcroPad) ? "velcro_pegless" : "pegged",
     peg_preset: pegPreset,
     peg_count: Number($("pegCount").value),
     peg_neck_d: nd,
@@ -3302,7 +3330,7 @@ function buildConfigFromUI() {
     base_pitch_deg: state.basePitchDeg,
     face_pitch_deg: Number($("facePitch").value),
     shift_xyz: [Number($("shiftX").value), Number($("shiftY").value), Number($("shiftZ").value)],
-    cushion_target_mm: Number($("cushionTarget").value),
+    cushion_target_mm: (isVelcroPad && state.scanJobId) ? Number($("velcroPadThick")?.value || 10.0) : Number($("cushionTarget").value),
     edge_round_mm: Number($("edgeRound").value),
     squeeze_mm: Number($("squeezeMm").value),
     temple_squeeze_mm: Number($("templeSqueeze").value),
@@ -3409,7 +3437,7 @@ async function runGenerate(existingOp = null) {
     showToast(`${hs.name} interface generation is coming soon.`);
     return;
   }
-  const isCustomMode = state.mode === "custom_face" || state.mode === "custom_1piece_tpu";
+  const isCustomMode = state.mode === "custom_face" || state.mode === "custom_1piece_tpu" || (state.mode === "velcro_pad" && !!state.scanJobId);
   if (isCustomMode && !state.scanJobId) {
     state.downloadAfterGenerate = false;
     openStepCard($("secFaceScan"));
@@ -3596,6 +3624,12 @@ async function loadJobResultsInto3D(jobId, manifest, audit) {
   }
   const ngMetaRes = state.layerMeta.find((x) => x.id === "ref_nose_gasket");
   if (ngMetaRes) ngMetaRes.visible = true;
+  // Auto-hide reference Clip Flange once the generated carrier is displayed so they never z-fight
+  const clipMetaRes = state.layerMeta.find((x) => x.id === "ref_clip_flange");
+  if (clipMetaRes && (parts.carrier_fdm || parts.carrier_mjf || parts.gasket_1piece_tpu)) {
+    clipMetaRes.visible = false;
+    setLayerGroupVisible(clipMetaRes, false);
+  }
   syncNoseBlockerVisibility(false);
   renderLayerPanel();
 

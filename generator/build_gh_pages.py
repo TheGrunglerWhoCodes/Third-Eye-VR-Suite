@@ -108,8 +108,9 @@ def build_static_site(out_dir: Path) -> dict:
             })
 
     # 4b. Auto-discover lazy-loaded released/experimental headset CAD packs under `generator/assets/*_cad/`
-    #     Skip unreleased/unverified coming-soon packs (Quest, Pico) from the static bundle.
-    skip_unreleased_packs = {"quest1_cad", "quest2_cad", "quest3_cad", "pico4_cad", "pico_neo3_cad"}
+    #     Skip unreleased/unverified coming-soon packs (Quest, Pico, Index) from the v2.5 static bundle.
+    skip_unreleased_packs = {"index_cad", "quest1_cad", "quest2_cad", "quest3_cad", "pico4_cad", "pico_neo3_cad"}
+    skip_unused_pack_files = {"quest3_headset_preview.stl", "valve_index_headset_preview.stl", "index_gasket_preview.ply"}
     headset_packs: dict[str, list[dict[str, str]]] = {}
     assets_dir = GEN_ROOT / "assets"
     for pack_dir in sorted(assets_dir.glob("*_cad")):
@@ -121,8 +122,10 @@ def build_static_site(out_dir: Path) -> dict:
             if not p.is_file():
                 continue
             rel = p.relative_to(pack_dir).as_posix()
+            if rel.endswith(".step") or rel in skip_unused_pack_files:
+                continue
             _copy(p, out_dir / "assets" / pack_name / rel)
-            if not rel.endswith("_preview.stl") and not rel.endswith("_R.stl") and not rel.endswith(".ply") and not rel.endswith(".step") and rel != "ATTRIBUTION.txt":
+            if not rel.endswith("_preview.stl") and not rel.endswith("_R.stl") and not rel.endswith(".ply") and rel != "ATTRIBUTION.txt":
                 pack_items.append({
                     "src": f"assets/{pack_name}/{rel}",
                     "dst": f"generator/assets/{pack_name}/{rel}",

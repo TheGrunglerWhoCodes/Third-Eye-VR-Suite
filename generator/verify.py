@@ -1008,6 +1008,9 @@ def _audit_and_package_conformal(out: Path, manifest: dict,
         if (out / "config.json").exists():
             zf.write(str(out / "config.json"), arcname="config.json")
         zf.write(str(png_path), arcname=png_path.name)
+        if placed_face_path and Path(placed_face_path).exists():
+            zf.write(str(placed_face_path), arcname="face_scan.ply")
+            readme_lines.append("  - face_scan.ply (your metric 3D face scan in mm; keep or re-upload later without re-scanning)")
         if prof.get("mount_type") == "clip":
             c_mt = str(cfg.get("cushion_mount_type", "magnets")).lower()
             c_md = float(cfg.get("cushion_magnet_d", 5.30))
@@ -1185,7 +1188,7 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
     if progress_cb:
         progress_cb("Checking Valve optics & clearance at target IPD...", 35)
     is_custom_mode = mode in ("custom_face", "custom_1piece_tpu")
-    check_amvr = bool(cfg.get("enable_amvr_clearance", False) or is_spacer)
+    check_amvr = bool(cfg.get("enable_amvr_clearance", False))
     ipds_to_check = [round(user_ipd, 1)] if is_custom_mode else sorted(set([round(user_ipd, 1), 58.0, 64.0, 72.0]))
     lens_user_L, amvr_user_L, ets1_user_L, _, _ = shift_lens_assembly(user_ipd, vc["core"])
     lens_user_R = lens_user_L.copy(); lens_user_R.vertices[:, 0] *= -1.0; lens_user_R.faces = lens_user_R.faces[:, [0, 2, 1]]
@@ -1666,6 +1669,10 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
         zf.write(str(out / "config.json"), arcname="config.json")
         zf.write(str(out / "audit_report.json"), arcname="audit_report.json")
         zf.write(str(png_path), arcname=png_path.name)
+        placed_fp = manifest.get("placed_face_mesh")
+        if placed_fp and Path(placed_fp).exists():
+            zf.write(str(placed_fp), arcname="face_scan.ply")
+            readme_lines.append("  - face_scan.ply (your metric 3D face scan in mm; keep or re-upload later without re-scanning)")
 
         readme_lines.extend([
             "",

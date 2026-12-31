@@ -3658,6 +3658,7 @@ export class WebcamFaceScanner {
     const showGuide = next === "sphere_dot" || next === "sphere" || next === "card";
     this._el("wcSphereGuideWrap")?.classList.toggle("hidden", !showGuide);
     this._el("btnWcDownloadIrisBall")?.classList.toggle("hidden", next !== "sphere_dot");
+    this._el("wcAltBallDownloads")?.classList.toggle("hidden", next !== "sphere_dot");
     this._el("wcNoRefIcon")?.classList.toggle("hidden", next !== "none");
     this._el("wcKnownIpdWrap")?.classList.toggle("hidden", next !== "none");
     this._el("wcCardSetupNote")?.classList.add("hidden");
@@ -3748,6 +3749,14 @@ export class WebcamFaceScanner {
     const dlIrisBall = this._el("btnWcDownloadIrisBall");
     if (dlIrisBall) {
       dlIrisBall.href = this.api.webcamAssetUrl("calibration_ball_40mm_iris.stl");
+    }
+    const dlBall3mf = this._el("btnWcDownloadBall3mf");
+    if (dlBall3mf) {
+      dlBall3mf.href = this.api.webcamAssetUrl("calibration_ball_40mm_third_eye_multimaterial.3mf");
+    }
+    const dlBallIns = this._el("btnWcDownloadBallInserts");
+    if (dlBallIns) {
+      dlBallIns.href = this.api.webcamAssetUrl("calibration_ball_40mm_third_eye_snap_inserts.zip");
     }
     const guideImg = this._el("wcSphereGuideImg");
     if (guideImg) {
