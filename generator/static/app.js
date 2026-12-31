@@ -1,6 +1,6 @@
-import { CADViewer3D } from "./viewer3d.js?v=20261224bo";
-import { StudioApiClient } from "./api_client.js";
-import { WebcamFaceScanner } from "./webcam_scanner.js?v=20261224by";
+import { CADViewer3D } from "./viewer3d.js?v=20261230f";
+import { StudioApiClient } from "./api_client.js?v=20261227g";
+import { WebcamFaceScanner } from "./webcam_scanner.js?v=20261228j";
 
 const $ = (id) => document.getElementById(id);
 const api = new StudioApiClient();
@@ -28,9 +28,13 @@ const MAGNET_PRESETS = {
   "3x1": { d: 3.25, depth: 1.20 },
   "3x2": { d: 3.25, depth: 2.20 },
   "4x2": { d: 4.25, depth: 2.20 },
+  "4x3_stack": { d: 4.25, depth: 6.20 },
+  "4x2_stack": { d: 4.25, depth: 6.20 },
+  "3_16_oem": { d: 5.00, depth: 7.80 },
   "5x2": { d: 5.30, depth: 2.20 },
   "5x3": { d: 5.30, depth: 3.20 },
   "6x2": { d: 6.30, depth: 2.20 },
+  "6x3": { d: 6.30, depth: 3.20 },
   "7x2": { d: 7.30, depth: 2.25 },
 };
 
@@ -57,6 +61,7 @@ const HEADSET_UI = {
     defaultSpacerMag: "5x2",
     defaultOpenNoseCutout: false,
     nominalIpd: 70.86,
+    ipdClampMm: [58.0, 72.0],
     previewAsset: "valve/steam_frame_headset_preview.ply?v=3",
     cadCredit: "Reference headset geometry derived from Valve's official public Steam Frame CAD STEP release.",
     capabilities: {
@@ -70,10 +75,10 @@ const HEADSET_UI = {
       wide_forehead_carrier: false,
     },
     sceneLayers: [
-      { id: "ref_headset", asset: "valve/steam_frame_headset_preview.ply?v=3", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_lens_L", "ref_lens_R", "ref_ets_L", "ref_ets_R"], role: "headset" },
+      { id: "ref_headset", asset: "valve/steam_frame_headset_preview.ply?v=3", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_ets_L", "ref_ets_R"], role: "headset" },
       { id: "ref_nose_gasket", asset: "valve/head_strap/NG__02.stl", label: "Light Blocker", color: [0.145, 0.165, 0.212], swatch: "#a78bfa", alpha: 1.0, visible: true, role: "nose_blocker" },
       { id: "ref_nose_gasket_ext", asset: "valve/head_strap/NG__01.stl", label: null, color: [0.145, 0.165, 0.212], alpha: 1.0, visible: false, role: "nose_blocker_ext" },
-      { id: "ref_lens_L", asset: "valve/core/ETS__05_preview.ply?v=2", label: null, color: [1.0, 1.0, 1.0], alpha: 1.0, visible: true, ipd_slide: "L", role: "lens" },
+      { id: "ref_lens_L", asset: "valve/core/ETS__05_preview.ply?v=2", label: "Lenses", swatch: "#e2e8f0", color: [1.0, 1.0, 1.0], alpha: 1.0, visible: true, ipd_slide: "L", linked_ids: ["ref_lens_R"], role: "lens" },
       { id: "ref_lens_R", asset: "valve/core/ETS__06_preview.ply?v=2", label: null, color: [1.0, 1.0, 1.0], alpha: 1.0, visible: true, ipd_slide: "R", role: "lens" },
       { id: "ref_ets_L", asset: "valve/core/ETS__01_preview.ply?v=1", label: null, color: [0.22, 0.25, 0.32], alpha: 1.0, visible: true, ipd_slide: "L", role: "lens_housing" },
       { id: "ref_ets_R", asset: "valve/core/ETS__03_preview.ply?v=1", label: null, color: [0.22, 0.25, 0.32], alpha: 1.0, visible: true, ipd_slide: "R", role: "lens_housing" },
@@ -93,27 +98,33 @@ const HEADSET_UI = {
     brand: "valve",
     family: "valve",
     zipPrefix: "Custom Valve Index",
-    comingSoon: true,
+    comingSoon: false,
+    experimental: true,
     mountType: "magnetic",
     mountRigidity: "rigid_preferred",
     supportedModes: ["custom_1piece_tpu", "custom_face"],
     defaultMode: "custom_1piece_tpu",
-    previewAsset: null,
-    cadCredit: "Valve Index support coming soon.",
-    defaultOpenNoseCutout: false,
+    previewAsset: "index/index_mounts_preview.ply?v=1",
+    cadCredit: "Magnetic mount coordinates derived from Valve's official ValveSoftware/IndexHardware CAD (CC BY-NC-SA 4.0); parametric canted lens reference (Experimental: physically untested).",
+    defaultOpenNoseCutout: true,
     capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
-    sceneLayers: [],
+    sceneLayers: [
+      { id: "ref_headset", asset: "index/index_mounts_preview.ply?v=1", label: "Magnet Mounts", color: [0.74, 0.78, 0.83], swatch: "#94a3b8", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: [], role: "headset" },
+      { id: "ref_lens_L", asset: "index/index_lens_L_preview.ply?v=3", label: "Lenses", swatch: "#38bdf8", color: [0.64, 0.84, 0.96], alpha: 1.0, visible: true, ipd_slide: "L", linked_ids: ["ref_lens_R"], role: "lens" },
+      { id: "ref_lens_R", asset: "index/index_lens_R_preview.ply?v=3", label: null, color: [0.64, 0.84, 0.96], alpha: 1.0, visible: true, ipd_slide: "R", role: "lens" },
+    ],
     defaultEr: 15.0,
     erMin: 8.0,
     erMax: 24.0,
     spacerMin: 6.0,
     spacerDefault: 8.0,
-    defaultMag: "5x3",
-    defaultSpacerMag: "5x2",
+    defaultMag: "4x3_stack",
+    defaultSpacerMag: "4x2_stack",
     nominalIpd: 64.0,
     magnetOptions: [
-      { value: "5x3", label: "Ø5×3 mm (standard)" },
-      { value: "5x2", label: "Ø5×2 mm (slim)" },
+      { value: "4x3_stack", label: "Ø4×3 mm ×2 stack (6 mm deep, Ø7 mm peg)" },
+      { value: "3_16_oem", label: "Ø4.76 mm (3/16\") ×2-3 stack (7.8 mm Valve OEM)" },
+      { value: "4x2_stack", label: "Ø4×2 mm ×3 stack (6 mm deep, Ø7 mm peg)" },
       { value: "custom", label: "Custom Size..." },
     ],
   },
@@ -142,9 +153,9 @@ const HEADSET_UI = {
     defaultOpenNoseCutout: false,
     capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: true, wide_forehead_carrier: true },
     sceneLayers: [
-      { id: "ref_headset", asset: "bsb/bsb_headset_preview.ply?v=1", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_visor", "ref_lens_L", "ref_lens_R"], role: "headset" },
+      { id: "ref_headset", asset: "bsb/bsb_headset_preview.ply?v=1", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_visor"], role: "headset" },
       { id: "ref_visor", asset: "bsb/bsb_visor_preview.ply?v=1", label: null, color: [0.07, 0.08, 0.10], alpha: 1.0, visible: true, outer_shell: true, role: "visor" },
-      { id: "ref_lens_L", asset: "bsb/bsb1_optic_L_preview.ply?v=1", label: null, color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "L", role: "lens" },
+      { id: "ref_lens_L", asset: "bsb/bsb1_optic_L_preview.ply?v=1", label: "Lenses", swatch: "#38bdf8", color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "L", linked_ids: ["ref_lens_R"], role: "lens" },
       { id: "ref_lens_R", asset: "bsb/bsb1_optic_R_preview.ply?v=1", label: null, color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "R", role: "lens" },
     ],
     magnetOptions: [
@@ -179,9 +190,9 @@ const HEADSET_UI = {
     defaultOpenNoseCutout: false,
     capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
     sceneLayers: [
-      { id: "ref_headset", asset: "bsb/bsb_headset_preview.ply?v=1", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_visor", "ref_lens_L", "ref_lens_R"], role: "headset" },
+      { id: "ref_headset", asset: "bsb/bsb_headset_preview.ply?v=1", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_visor"], role: "headset" },
       { id: "ref_visor", asset: "bsb/bsb_visor_preview.ply?v=1", label: null, color: [0.38, 0.40, 0.44], alpha: 0.76, visible: true, outer_shell: true, role: "visor" },
-      { id: "ref_lens_L", asset: "bsb/bsb2_optic_L_preview.ply?v=1", label: null, color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "L", role: "lens" },
+      { id: "ref_lens_L", asset: "bsb/bsb2_optic_L_preview.ply?v=1", label: "Lenses", swatch: "#38bdf8", color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "L", linked_ids: ["ref_lens_R"], role: "lens" },
       { id: "ref_lens_R", asset: "bsb/bsb2_optic_R_preview.ply?v=1", label: null, color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "R", role: "lens" },
     ],
     magnetOptions: [
@@ -216,9 +227,9 @@ const HEADSET_UI = {
     defaultOpenNoseCutout: false,
     capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
     sceneLayers: [
-      { id: "ref_headset", asset: "bsb/bsb_headset_preview.ply?v=1", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_visor", "ref_lens_L", "ref_lens_R"], role: "headset" },
+      { id: "ref_headset", asset: "bsb/bsb_headset_preview.ply?v=1", label: "Headset", color: [0.22, 0.25, 0.32], swatch: "#475569", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: ["ref_visor"], role: "headset" },
       { id: "ref_visor", asset: "bsb/bsb_visor_preview.ply?v=1", label: null, color: [0.66, 0.16, 0.48], alpha: 0.78, visible: true, outer_shell: true, role: "visor" },
-      { id: "ref_lens_L", asset: "bsb/bsb2_optic_L_preview.ply?v=1", label: null, color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "L", role: "lens" },
+      { id: "ref_lens_L", asset: "bsb/bsb2_optic_L_preview.ply?v=1", label: "Lenses", swatch: "#38bdf8", color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "L", linked_ids: ["ref_lens_R"], role: "lens" },
       { id: "ref_lens_R", asset: "bsb/bsb2_optic_R_preview.ply?v=1", label: null, color: [0.22, 0.74, 0.97], alpha: 1.0, visible: true, ipd_slide: "R", role: "lens" },
       { id: "ref_et_L", asset: "bsb/bsb2e_et_L_preview.ply?v=1", label: "Eye-Trackers", color: [0.94, 0.27, 0.27], swatch: "#ef4444", alpha: 1.0, visible: true, ipd_slide: "L", linked_ids: ["ref_et_R"], role: "eye_tracker" },
       { id: "ref_et_R", asset: "bsb/bsb2e_et_R_preview.ply?v=1", label: null, color: [0.94, 0.27, 0.27], alpha: 1.0, visible: true, ipd_slide: "R", role: "eye_tracker" },
@@ -303,21 +314,23 @@ const HEADSET_UI = {
     mountRigidity: "rigid_only",
     supportedModes: ["custom_face"],
     defaultMode: "custom_face",
-    previewAsset: "quest3/quest3_headset_preview.ply?v=9",
-    cadCredit: "Temporary local Quest 3 reference preview mesh (pending source credit verification). Custom 2-piece rigid clip-in interface generator coming soon.",
+    previewAsset: "quest3/quest3_headset_preview.ply?v=16",
+    cadCredit: "Meta Quest 3 reference preview mesh & physically test-fitted 2-piece magnetic clip-in carrier (test-print the included quick Clip Test Ring first to confirm filament tolerance).",
     defaultOpenNoseCutout: true,
-    capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
+    capabilities: { amvr_clearance: false, nose_flaps: false, nose_blocker: false, open_nose_cutout: false, open_nose_only: true, mjf_hollow: false, custom_spacer: false, bsb1_ipd_plates: false, wide_forehead_carrier: true },
     sceneLayers: [
-      { id: "ref_headset", asset: "quest3/quest3_headset_preview.ply?v=9", label: "Headset", color: [0.24, 0.28, 0.36], swatch: "#64748b", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: [], role: "headset" },
-      { id: "ref_clip_flange", asset: "quest3/quest3_clip_flange.stl?v=1", label: "Clip Flange", color: [0.0, 0.77, 0.63], swatch: "#00c5a0", alpha: 0.96, visible: true, linked_ids: [], role: "clip_flange" },
+      { id: "ref_headset", asset: "quest3/quest3_headset_preview.ply?v=16", label: "Headset", color: [0.24, 0.28, 0.36], swatch: "#64748b", alpha: 1.0, visible: true, polygon_offset: true, linked_ids: [], role: "headset" },
+      { id: "ref_clip_flange", asset: "quest3/quest3_clip_flange.stl?v=10", label: "Clip Flange", color: [0.0, 0.77, 0.63], swatch: "#00c5a0", alpha: 0.96, visible: true, linked_ids: [], role: "clip_flange" },
     ],
     defaultEr: 15.0,
-    erMin: 10.0,
+    erMin: 8.0,
     erMax: 24.0,
     spacerMin: 6.0,
     spacerDefault: 8.0,
     defaultMag: "5x3",
     defaultSpacerMag: "5x2",
+    defaultCushionMountType: "magnets",
+    defaultCushionMag: "5x3",
     nominalIpd: 64.0,
     magnetOptions: [],
   },
@@ -486,11 +499,11 @@ const HEADSET_UI = {
   },
 };
 
-// Hold Meta & Pico as Coming Soon with preview meshes disabled; mark BSB as experimental until tested
+// Hold Meta, Pico & Valve Index as Coming Soon with preview meshes disabled for v2.5; mark BSB as experimental
 for (const hs of Object.values(HEADSET_UI)) {
   if (hs.brand === "bsb") {
     hs.experimental = true;
-  } else if (hs.brand === "meta" || hs.brand === "pico") {
+  } else if (hs.brand === "meta" || hs.brand === "pico" || hs.id === "valve_index") {
     hs.comingSoon = true;
     hs.experimental = false;
     hs.previewAsset = null;
@@ -529,8 +542,13 @@ function hydrateHeadsetsFromBackend(profiles) {
       spacerDefault: Number(p.default_spacer_dz_mm ?? prev.spacerDefault ?? 6.0),
       defaultMag: p.default_magnet_preset || prev.defaultMag || "5x3",
       defaultSpacerMag: p.default_spacer_magnet_preset || prev.defaultSpacerMag || "5x2",
+      defaultCushionMountType: p.default_cushion_mount_type || prev.defaultCushionMountType || "pegs",
+      defaultCushionMag: p.default_cushion_magnet_preset || prev.defaultCushionMag || (p.family === "bsb" ? "3x2" : "5x2"),
       defaultOpenNoseCutout: Boolean(p.default_open_nose_cutout ?? prev.defaultOpenNoseCutout ?? false),
       nominalIpd: Number(p.nominal_ipd_mm ?? prev.nominalIpd ?? 64.0),
+      ipdClampMm: Array.isArray(p.solver?.ipd_clamp_mm) && p.solver.ipd_clamp_mm.length === 2
+        ? [Number(p.solver.ipd_clamp_mm[0]), Number(p.solver.ipd_clamp_mm[1])]
+        : (prev.ipdClampMm || [58.0, 72.0]),
       previewAsset: p.preview_asset !== undefined ? p.preview_asset : prev.previewAsset,
       cadCredit: p.cad_credit || prev.cadCredit || "",
       capabilities: { ...(prev.capabilities || {}), ...(p.capabilities || {}) },
@@ -595,6 +613,7 @@ const state = {
   printTarget: "fdm",
   pegMode: "pegged",
   cushionMountType: "pegs",
+  spacerRearMount: "magnets",
   fitTolerance: "standard",
   meshQuality: "standard",
   view: "result",
@@ -779,9 +798,12 @@ function renderLayerPanel() {
     return;
   }
   const hasCushionGenerated = Boolean(state.activeJobId) || state.layerMeta.some((m) => String(m.id || "").startsWith("gen_"));
+  const hasScanOrCushion = hasCushionGenerated || Boolean(state.scanJobId) || state.layerMeta.some((m) => m.id === "face");
   for (const lm of state.layerMeta) {
     // Keep Light Blocker folded into default headset view until a cushion has been generated
     if (lm.id === "ref_nose_gasket" && !hasCushionGenerated) continue;
+    // Keep Lenses uncluttered until a face scan or cushion exists, then allow independent toggling
+    if (lm.id === "ref_lens_L" && !hasScanOrCushion) continue;
     const row = document.createElement("div");
     row.className = "layer-item";
     const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(lm.colorHex || "") ? lm.colorHex : "#94a3b8";
@@ -808,6 +830,13 @@ function renderLayerPanel() {
         }
       }
       setLayerGroupVisible(lm, lm.visible);
+      if (lm.id === "ref_headset" && !hasScanOrCushion) {
+        const lensMeta = state.layerMeta.find((x) => x.id === "ref_lens_L");
+        if (lensMeta) {
+          lensMeta.visible = lm.visible;
+          setLayerGroupVisible(lensMeta, lm.visible);
+        }
+      }
       if (lm.id === "ref_headset" || lm.id === "ref_nose_gasket") syncNoseBlockerVisibility();
       if (lm.id === "gen_extra_spacer") syncExtraSpacerPreviewShift();
     });
@@ -894,7 +923,7 @@ function syncBsb1IpdInputsFromScan(force = false) {
   const d = state.lastTransform;
   if (!d || !Number.isFinite(Number(d.measured_ipd_mm))) return;
   if (!force && state.ipdPlateUserEdited) return;
-  const farIpd = Math.round(Number(d.measured_ipd_mm) * 2) / 2;
+  const farIpd = Math.round(Number(d.measured_ipd_mm) * 10) / 10;
   if ($("ipdPlateTargetIpd")) $("ipdPlateTargetIpd").value = farIpd.toFixed(1);
   if (d.pd_right_mm != null && d.pd_left_mm != null) {
     if ($("ipdPlateOd")) $("ipdPlateOd").value = Number(d.pd_right_mm).toFixed(1);
@@ -911,7 +940,8 @@ function syncBsb1IpdInputsFromScan(force = false) {
 function updateLensIpdPreview(ipdMm) {
   const hs = getActiveHeadset();
   const layers = Array.isArray(hs.sceneLayers) ? hs.sceneLayers : [];
-  const ipd = Math.min(72.0, Math.max(53.0, Number(ipdMm) || 64.0));
+  const [ipdLo, ipdHi] = Array.isArray(hs.ipdClampMm) && hs.ipdClampMm.length === 2 ? hs.ipdClampMm : [58.0, 72.0];
+  const ipd = Math.min(ipdHi, Math.max(ipdLo, Number(ipdMm) || 64.0));
   let dxL = 0.0;
   let dxR = 0.0;
   if (hsCap("bsb1_ipd_plates", hs) && (state.mode === "bsb1_ipd_plates" || state.buildIpdPlates)) {
@@ -970,7 +1000,7 @@ function syncExtraSpacerPreviewShift() {
   const active = Boolean(spMeta && spMeta.visible && state.extraSpacerDz > 0 && state.view === "result");
   const dz = active ? -state.extraSpacerDz : 0.0;
   const shiftM = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, dz], [0, 0, 0, 1]];
-  for (const id of ["gen_gasket_1piece_tpu", "gen_carrier_fdm", "gen_carrier_mjf", "gen_cushion", "gen_live_preview", "gen_fitring"]) {
+  for (const id of ["gen_gasket_1piece_tpu", "gen_carrier_fdm", "gen_carrier_mjf", "gen_cushion", "gen_live_preview"]) {
     if (viewer.layers.has(id)) viewer.setLayerTransform(id, shiftM);
   }
   if (viewer.layers.has("face_preview") && state.lastTransform?.transform_4x4) {
@@ -1173,7 +1203,8 @@ async function setHeadset(headsetId, { reloadAssets = true, resyncDefaults = tru
 
   // Apply declarative capability & supported-mode rules from headset profile (no per-headset hardcoding!)
   const hasNoseFlaps = !hs.comingSoon && hsCap("nose_flaps", hs);
-  const hasOpenNoseCutout = !hs.comingSoon && hsCap("open_nose_cutout", hs);
+  const isOpenNoseOnly = !hs.comingSoon && hsCap("open_nose_only", hs);
+  const hasOpenNoseCutout = !hs.comingSoon && hsCap("open_nose_cutout", hs) && !isOpenNoseOnly;
   const hasAmvr = !hs.comingSoon && hsCap("amvr_clearance", hs);
   const hasCustomSpacer = !hs.comingSoon && hsCap("custom_spacer", hs);
   const hasIpdPlates = !hs.comingSoon && hsCap("bsb1_ipd_plates", hs);
@@ -1186,7 +1217,9 @@ async function setHeadset(headsetId, { reloadAssets = true, resyncDefaults = tru
   if ($("wrapOpenNoseRow")) $("wrapOpenNoseRow").classList.toggle("hidden", !hasOpenNoseCutout);
   if ($("wrapAmvrRow")) $("wrapAmvrRow").classList.toggle("hidden", !hasAmvr);
   if (!hasNoseFlaps && $("optNoseFlaps")) $("optNoseFlaps").checked = false;
-  if (!hasOpenNoseCutout) {
+  if (isOpenNoseOnly) {
+    setOpenNoseCutout(true, { silent: true });
+  } else if (!hasOpenNoseCutout) {
     setOpenNoseCutout(false, { silent: true });
   } else if (resyncDefaults) {
     setOpenNoseCutout(Boolean(hs.defaultOpenNoseCutout), { silent: true });
@@ -1228,6 +1261,19 @@ async function setHeadset(headsetId, { reloadAssets = true, resyncDefaults = tru
       $("rearMagnetDepth").value = MAGNET_PRESETS[hs.defaultSpacerMag].depth.toFixed(2);
     }
   }
+  if (resyncDefaults) {
+    const defCmt = hs.defaultCushionMountType || "pegs";
+    const defCmag = hs.defaultCushionMag || (hs.family === "bsb" ? "3x2" : "5x2");
+    state.cushionMountType = defCmt === "magnets" ? "magnets" : (defCmt === "velcro" && hs.id === "steam_frame" ? "velcro" : "pegs");
+    setSegmented("segCushionMountType", state.cushionMountType);
+    state.spacerRearMount = "magnets";
+    setSegmented("segSpacerRearMount", state.spacerRearMount);
+    if ($("cushionMagnetPreset")) $("cushionMagnetPreset").value = defCmag;
+    if (MAGNET_PRESETS[defCmag]) {
+      if ($("cushionMagnetD")) $("cushionMagnetD").value = MAGNET_PRESETS[defCmag].d.toFixed(2);
+      if ($("cushionMagnetDepth")) $("cushionMagnetDepth").value = MAGNET_PRESETS[defCmag].depth.toFixed(2);
+    }
+  }
 
   // Update Eye Relief & Spacer slider ranges / defaults
   const erEl = $("eyeRelief");
@@ -1238,6 +1284,15 @@ async function setHeadset(headsetId, { reloadAssets = true, resyncDefaults = tru
       erEl.value = String(hs.defaultEr);
       $("valEyeRelief").textContent = `${hs.defaultEr.toFixed(1)} mm`;
     }
+  }
+  const ipdEl = $("ipdAudit");
+  if (ipdEl) {
+    const [ipdLo, ipdHi] = Array.isArray(hs.ipdClampMm) && hs.ipdClampMm.length === 2 ? hs.ipdClampMm : [58.0, 72.0];
+    ipdEl.min = ipdLo.toFixed(1);
+    ipdEl.max = ipdHi.toFixed(1);
+    const curIpd = Math.round(Math.min(ipdHi, Math.max(ipdLo, Number(ipdEl.value) || 64.0)) * 10) / 10;
+    ipdEl.value = curIpd.toFixed(1);
+    if ($("valIpdAudit")) $("valIpdAudit").textContent = `${curIpd.toFixed(1)} mm`;
   }
   const spEl = $("spacerDz");
   if (spEl) {
@@ -1307,19 +1362,29 @@ function openStepCard(targetCard) {
   // When opening Step 2 (Landmarks & IPD Check) before a generated mesh exists, hide headset shell so face + dots are unobstructed
   if (targetCard && targetCard.id === "secLandmarks" && state.scanJobId && !state.activeJobId) {
     const hsMeta = state.layerMeta.find((x) => x.id === "ref_headset");
+    const lensMeta = state.layerMeta.find((x) => x.id === "ref_lens_L");
+    let changed = false;
     if (hsMeta && hsMeta.visible) {
       hsMeta.visible = false;
       setLayerGroupVisible(hsMeta, false);
       syncHeadsetVisorLayer(false);
       syncNoseBlockerVisibility(true);
-      renderLayerPanel();
+      changed = true;
     }
+    if (lensMeta && lensMeta.visible) {
+      lensMeta.visible = false;
+      setLayerGroupVisible(lensMeta, false);
+      changed = true;
+    }
+    if (changed) renderLayerPanel();
     viewer.setCameraPreset("face");
   }
   // When opening Print Options & Hardware, pop the Steam Frame headset & Light Blocker back into view
   if (targetCard && (targetCard.id === "secAddons" || targetCard.id === "secHardware" || targetCard.id === "secGenerate")) {
     if (state.activePick) setPickMode(null);
     const hsMeta = state.layerMeta.find((x) => x.id === "ref_headset");
+    const lensMeta = state.layerMeta.find((x) => x.id === "ref_lens_L");
+    let changed = false;
     if (hsMeta && !hsMeta.visible) {
       hsMeta.visible = true;
       setLayerGroupVisible(hsMeta, true);
@@ -1327,8 +1392,14 @@ function openStepCard(targetCard) {
         viewer.setLayerAlpha("ref_headset", 1.0);
       }
       syncHeadsetVisorLayer(true, 1.0);
-      renderLayerPanel();
+      changed = true;
     }
+    if (lensMeta && !lensMeta.visible) {
+      lensMeta.visible = true;
+      setLayerGroupVisible(lensMeta, true);
+      changed = true;
+    }
+    if (changed) renderLayerPanel();
     syncNoseBlockerVisibility(false);
   }
 }
@@ -1484,10 +1555,17 @@ function syncConditionalControls() {
   const isMagnetic = hs.mountType === "magnetic";
   const supportedModes = Array.isArray(hs.supportedModes) ? hs.supportedModes : ["custom_1piece_tpu", "custom_face"];
   const is1Piece = state.mode === "custom_1piece_tpu";
-  const isCustom = state.mode === "custom_face" || is1Piece;
+  const allowVelcroCushion = hs.id === "steam_frame";
+  if (!allowVelcroCushion && state.cushionMountType === "velcro") {
+    state.cushionMountType = hs.defaultCushionMountType === "magnets" ? "magnets" : "pegs";
+    setSegmented("segCushionMountType", state.cushionMountType);
+  }
+  const is2Piece = state.mode === "custom_face" || state.mode === "stock_2piece";
+  const isVelcroMount = allowVelcroCushion && is2Piece && state.cushionMountType === "velcro";
+  const isVelcroPad = isVelcroMount && !!$("optVelcroThirdParty")?.checked;
+  const isCustom = (state.mode === "custom_face" && (!isVelcroPad || !!state.scanJobId)) || is1Piece;
   const isSpacer = hasCustomSpacer && state.mode === "stock_spacer";
   const isIpdOnly = hasIpdPlates && state.mode === "bsb1_ipd_plates";
-  const is2Piece = state.mode === "custom_face" || state.mode === "stock_2piece";
 
   // Show only interface modes physically supported by the active headset:
   // rigid-clip headsets (Quest 1/2/3) show 2-Piece TPU vs Silicone 2-Piece side by side!
@@ -1503,14 +1581,29 @@ function syncConditionalControls() {
       btn.classList.toggle("active", btn.dataset.mode === state.mode);
     }
   });
+  if ($("velcroPadControls")) {
+    $("velcroPadControls").classList.toggle("hidden", !isVelcroMount);
+    if (isVelcroMount) {
+      const hasScan = !!state.scanJobId;
+      if ($("wrapVelcroAdapterDz")) $("wrapVelcroAdapterDz").classList.toggle("hidden", !isVelcroPad || hasScan);
+      if ($("wrapVelcroPadThick")) $("wrapVelcroPadThick").classList.toggle("hidden", !isVelcroPad || !hasScan);
+      if ($("velcroPadStatusNote")) {
+        $("velcroPadStatusNote").innerHTML = !isVelcroPad
+          ? "<b>Custom Velcro 2-piece:</b> smooth pegless Velcro mating faces on both the rigid carrier and your custom-printed TPU/silicone cushion."
+          : hasScan
+            ? "<b>Face-contoured 3rd-party carrier:</b> shaped to your face scan with a smooth rear Velcro face (skips printed cushion &amp; mold)."
+            : "<b>Flat 3rd-party adapter (no scan needed):</b> solid rear Velcro face with 6× front magnets. Add a face scan in Step 1 anytime to contour it to your face.";
+      }
+    }
+  }
   if ($("modeSummary") && state.mode === "custom_face") {
     $("modeSummary").innerHTML = buildMoldOn
       ? "<b>Outputs:</b> Rigid face-fitted Carrier + 2-part ASA silicone cast mold + optional Fit-Check STL."
       : "<b>Outputs:</b> Rigid face-fitted Carrier + direct-print <b>TPU Cushion</b> (no mold - fastest generation!).";
   }
 
-  // Keep Steps 1 & 2 visible (muted when Spacer or standalone BSB1 IPD Plates is selected)
-  $("secFaceScan").classList.toggle("step-optional", !isCustom);
+  // Keep Steps 1 & 2 visible (muted when Spacer, standalone BSB1 IPD Plates, or no-scan 3rd-Party Pad is selected)
+  $("secFaceScan").classList.toggle("step-optional", !isCustom && !isVelcroPad);
   if ($("secLandmarks")) $("secLandmarks").classList.toggle("step-optional", !isCustom);
   $("wrapCushionDepth").classList.toggle("hidden", !is2Piece);
   if ($("wrapNoseFlaps")) $("wrapNoseFlaps").classList.toggle("hidden", !hasNoseFlaps || state.mode !== "custom_1piece_tpu");
@@ -1544,7 +1637,9 @@ function syncConditionalControls() {
             ? "Step 3: Acknowledge IPD Plate Risk →"
             : isIpdOnly
               ? "Generate IPD Plates & Audit"
-              : "Generate & Run 3D Audit";
+              : isVelcroPad
+                ? (state.scanJobId ? "Generate Velcro Carrier & Audit" : "Generate Velcro Adapter & Audit")
+                : "Generate & Run 3D Audit";
     }
   }
 
@@ -1555,6 +1650,22 @@ function syncConditionalControls() {
 
   const hasSpacer = hasCustomSpacer && (isSpacer || (isCustom && !!state.buildExtraSpacer));
   $("spacerControls").classList.toggle("hidden", !hasSpacer);
+  if ($("hwTinkerWrap")) {
+    $("hwTinkerWrap").style.display = "";
+    $("hwTinkerWrap").style.flexDirection = "";
+  }
+  if ($("extrasGroup")) {
+    $("extrasGroup").style.order = "";
+  }
+  const spDzEl = $("spacerDz");
+  if (spDzEl && hs.id === "steam_frame") {
+    const minDz = hs.spacerMin || 6.0;
+    spDzEl.min = String(minDz);
+    if (Number(spDzEl.value) < minDz) {
+      spDzEl.value = String(minDz);
+      if ($("valSpacerDz")) $("valSpacerDz").textContent = `${minDz.toFixed(1)} mm`;
+    }
+  }
   if ($("lblFrontMagnet")) {
     $("lblFrontMagnet").textContent = isSpacer ? "Front Magnet Size (6× seats, headset side)" : "Magnet Size (6× seats)";
   }
@@ -1594,16 +1705,21 @@ function syncConditionalControls() {
   $("customMagnetWrap").classList.toggle("hidden", isIpdOnly || !isMagnetic || $("magnetPreset").value !== "custom");
   if ($("wrapPrintTarget")) $("wrapPrintTarget").classList.toggle("hidden", is1Piece || !hsCap("mjf_hollow", hs));
   if ($("wrapMjfWall")) $("wrapMjfWall").classList.toggle("hidden", is1Piece || !hsCap("mjf_hollow", hs) || state.printTarget === "fdm");
+  if ($("btnCushionMountVelcro")) {
+    $("btnCushionMountVelcro").classList.toggle("hidden", !allowVelcroCushion);
+  }
   const isCushMag = state.cushionMountType === "magnets";
-  $("pegControls").classList.toggle("hidden", !is2Piece);
-  $("pegOptionsWrap").classList.toggle("hidden", !is2Piece || isCushMag);
-  $("customPegDimsWrap").classList.toggle("hidden", isCushMag || $("pegPreset").value !== "custom");
+  const showPegControls = is2Piece && (allowVelcroCushion || state.hwTinkerMode === "tinker" || hs.defaultCushionMountType === "magnets");
+  const showDetailControls = state.hwTinkerMode === "tinker" || hs.defaultCushionMountType === "magnets";
+  $("pegControls").classList.toggle("hidden", !showPegControls);
+  $("pegOptionsWrap").classList.toggle("hidden", !showPegControls || !showDetailControls || isCushMag || isVelcroMount);
+  $("customPegDimsWrap").classList.toggle("hidden", !showPegControls || !showDetailControls || isCushMag || isVelcroMount || $("pegPreset").value !== "custom");
   if ($("cushionMagnetWrap")) {
-    $("cushionMagnetWrap").classList.toggle("hidden", !is2Piece || !isCushMag);
+    $("cushionMagnetWrap").classList.toggle("hidden", !showPegControls || !isCushMag);
   }
   if ($("customCushionMagnetWrap")) {
-    const cmpVal = $("cushionMagnetPreset") ? $("cushionMagnetPreset").value : "5x2";
-    $("customCushionMagnetWrap").classList.toggle("hidden", !is2Piece || !isCushMag || cmpVal !== "custom");
+    const cmpVal = $("cushionMagnetPreset") ? $("cushionMagnetPreset").value : "5x3";
+    $("customCushionMagnetWrap").classList.toggle("hidden", !showPegControls || !isCushMag || cmpVal !== "custom");
   }
 
   const scanNextBtn = $("btnScanContinue");
@@ -1905,10 +2021,19 @@ document.querySelectorAll("#segPegMode .seg-btn").forEach((b) => {
 });
 document.querySelectorAll("#segCushionMountType .seg-btn").forEach((b) => {
   b.addEventListener("click", () => {
-    state.cushionMountType = b.dataset.val === "magnets" ? "magnets" : "pegs";
+    const v = b.dataset.val;
+    state.cushionMountType = v === "magnets" ? "magnets" : (v === "velcro" ? "velcro" : "pegs");
     setSegmented("segCushionMountType", state.cushionMountType);
     syncConditionalControls();
     commitHistory(`Cushion attachment → ${b.textContent}`);
+  });
+});
+document.querySelectorAll("#segSpacerRearMount .seg-btn").forEach((b) => {
+  b.addEventListener("click", () => {
+    state.spacerRearMount = b.dataset.val === "velcro" ? "velcro" : "magnets";
+    setSegmented("segSpacerRearMount", state.spacerRearMount);
+    syncConditionalControls();
+    commitHistory(`Spacer rear mount → ${b.textContent}`);
   });
 });
 
@@ -2111,11 +2236,17 @@ function highlightMatchingMaterialPreset() {
 function updateLiveEditorVisibility() {
   const isCustom = state.mode === "custom_1piece_tpu" || state.mode === "custom_face";
   const hasRenderedResult = !!(state.activeJobId && state.lastAudit);
-  $("liveEditorCard").classList.toggle("hidden", !(isCustom && hasRenderedResult));
+  const showTuner = isCustom && hasRenderedResult;
+  const liveCard = $("liveEditorCard");
+  const wasHidden = liveCard.classList.contains("hidden");
+  liveCard.classList.toggle("hidden", !showTuner);
   $("auditDrawer").classList.toggle("hidden", !hasRenderedResult);
+  if (showTuner && wasHidden) {
+    openStepCard(null);
+  }
   const pvExtras = $("layersPreviewExtras");
   if (pvExtras) {
-    pvExtras.classList.toggle("hidden", !(isCustom && hasRenderedResult));
+    pvExtras.classList.toggle("hidden", !showTuner);
   }
   const nbWrap = $("wrapNoseBlockerPreview");
   if (nbWrap) {
@@ -3127,7 +3258,9 @@ async function updateFaceTransformPreview(opts = {}) {
       }
     }
     if ($("liveStatNose")) $("liveStatNose").textContent = `${d.nose_to_lens_plane_mm.toFixed(3)} mm`;
-    const clampedIpd = Math.round(Math.min(72, Math.max(58, d.measured_ipd_mm)) * 2) / 2;
+    const hsCur = getActiveHeadset();
+    const [ipdLo, ipdHi] = Array.isArray(hsCur.ipdClampMm) && hsCur.ipdClampMm.length === 2 ? hsCur.ipdClampMm : [58.0, 72.0];
+    const clampedIpd = Math.round(Math.min(ipdHi, Math.max(ipdLo, d.measured_ipd_mm)) * 10) / 10;
     $("ipdAudit").value = clampedIpd.toFixed(1);
     $("valIpdAudit").textContent = `${clampedIpd.toFixed(1)} mm`;
     syncBsb1IpdInputsFromScan(false);
@@ -3143,6 +3276,24 @@ async function updateFaceTransformPreview(opts = {}) {
   }
 }
 
+// Bind 3rd-Party Velcro Pad checkbox & sliders
+if ($("optVelcroThirdParty")) {
+  $("optVelcroThirdParty").addEventListener("change", () => {
+    syncConditionalControls();
+    commitHistory("Toggle 3rd-party Velcro cushion");
+  });
+}
+if ($("velcroAdapterDz")) {
+  $("velcroAdapterDz").addEventListener("input", () => {
+    if ($("valVelcroAdapterDz")) $("valVelcroAdapterDz").textContent = `${Number($("velcroAdapterDz").value).toFixed(1)} mm`;
+  });
+}
+if ($("velcroPadThick")) {
+  $("velcroPadThick").addEventListener("input", () => {
+    if ($("valVelcroPadThick")) $("valVelcroPadThick").textContent = `${Number($("velcroPadThick").value).toFixed(1)} mm`;
+  });
+}
+
 // ------------------------------------------------------------ Gather Config & Generate
 function buildConfigFromUI() {
   const pegPreset = $("pegPreset").value;
@@ -3152,10 +3303,12 @@ function buildConfigFromUI() {
   const nl = Math.max(1.6, Number($("pegNeckLen").value));
   const hl = Math.max(1.8, Number($("pegHeadLen").value));
   const is1Piece = state.mode === "custom_1piece_tpu";
-  const isSpacer = state.mode === "stock_spacer";
+  const isVelcroMount = state.headset === "steam_frame" && state.mode === "custom_face" && state.cushionMountType === "velcro";
+  const isVelcroPad = isVelcroMount && !!$("optVelcroThirdParty")?.checked;
+  const effectiveMode = isVelcroPad ? (state.scanJobId ? "custom_face" : "stock_spacer") : state.mode;
   return {
     headset: state.headset,
-    mode: state.mode,
+    mode: effectiveMode,
     enable_amvr_clearance: !!$("optAmvrClearance")?.checked,
     print_target: "fdm",
     fit_tolerance: state.fitTolerance,
@@ -3172,12 +3325,14 @@ function buildConfigFromUI() {
     rear_magnet_preset: $("rearMagnetPreset").value,
     rear_magnet_d: Number($("rearMagnetD").value),
     rear_magnet_depth: Number($("rearMagnetDepth").value),
-    spacer_dz_mm: Number($("spacerDz").value),
-    cushion_mount_type: is1Piece ? "pegs" : (state.cushionMountType || "pegs"),
+    spacer_dz_mm: isVelcroPad && !state.scanJobId ? Number($("velcroAdapterDz")?.value || 4.5) : Number($("spacerDz").value),
+    spacer_rear_mount: (isVelcroPad && !state.scanJobId) ? "velcro" : "magnets",
+    cushion_mount_type: isVelcroMount ? "velcro" : (is1Piece ? "pegs" : (state.cushionMountType || "pegs")),
+    velcro_third_party_cushion: isVelcroPad,
     cushion_magnet_preset: $("cushionMagnetPreset") ? $("cushionMagnetPreset").value : "5x2",
     cushion_magnet_d: $("cushionMagnetD") ? Number($("cushionMagnetD").value) : 5.30,
     cushion_magnet_depth: $("cushionMagnetDepth") ? Number($("cushionMagnetDepth").value) : 2.20,
-    peg_mode: is1Piece ? "velcro_pegless" : "pegged",
+    peg_mode: (is1Piece || isVelcroMount) ? "velcro_pegless" : "pegged",
     peg_preset: pegPreset,
     peg_count: Number($("pegCount").value),
     peg_neck_d: nd,
@@ -3190,7 +3345,7 @@ function buildConfigFromUI() {
     base_pitch_deg: state.basePitchDeg,
     face_pitch_deg: Number($("facePitch").value),
     shift_xyz: [Number($("shiftX").value), Number($("shiftY").value), Number($("shiftZ").value)],
-    cushion_target_mm: Number($("cushionTarget").value),
+    cushion_target_mm: (isVelcroPad && state.scanJobId) ? Number($("velcroPadThick")?.value || 10.0) : Number($("cushionTarget").value),
     edge_round_mm: Number($("edgeRound").value),
     squeeze_mm: Number($("squeezeMm").value),
     temple_squeeze_mm: Number($("templeSqueeze").value),
@@ -3297,7 +3452,8 @@ async function runGenerate(existingOp = null) {
     showToast(`${hs.name} interface generation is coming soon.`);
     return;
   }
-  const isCustomMode = state.mode === "custom_face" || state.mode === "custom_1piece_tpu";
+  const isVelcroNoScan = state.headset === "steam_frame" && state.mode === "custom_face" && state.cushionMountType === "velcro" && !!$("optVelcroThirdParty")?.checked && !state.scanJobId;
+  const isCustomMode = (state.mode === "custom_face" && !isVelcroNoScan) || state.mode === "custom_1piece_tpu";
   if (isCustomMode && !state.scanJobId) {
     state.downloadAfterGenerate = false;
     openStepCard($("secFaceScan"));
@@ -3321,6 +3477,10 @@ async function runGenerate(existingOp = null) {
   }
   const validOp = (existingOp && typeof existingOp.id === "number" && "cancelled" in existingOp) ? existingOp : null;
   const op = validOp || beginAuditOp("generate");
+  if (isCustomMode && state.scanJobId && state.landmarks) {
+    await updateFaceTransformPreview();
+    if (op.cancelled) return;
+  }
   const cfg = buildConfigFromUI();
   setProgress(true, "Starting parametric CAD & 3D collision audit...", 4);
   try {
@@ -3415,12 +3575,6 @@ async function loadJobResultsInto3D(jobId, manifest, audit) {
     taskFns.push(async () => addSceneLayer("gen_extra_spacer", await jobUrl(parts.extra_spacer_fdm.file),
       `Magnetic Spacer (${dzLbl} mm)`, [0.51, 0.63, 0.76], "#81a1c1", { alpha: 0.92, format: "stl", deferRender: true }));
   }
-  if (parts.fit_check_ring) {
-    registerLazySceneLayer("gen_fitring", "1-Piece Fit-Check Ring", "#818cf8", async () => {
-      await viewer.loadLayer("gen_fitring", await jobUrl(parts.fit_check_ring.file), { color: [0.58, 0.52, 0.94], alpha: 0.85, visible: true, format: "stl" });
-      syncExtraSpacerPreviewShift();
-    });
-  }
   if (parts.mold_halfA) {
     registerLazySceneLayer("gen_moldA", "ASA Mold Half A", "#94a3b8", async () => {
       await viewer.loadLayer("gen_moldA", await jobUrl(parts.mold_halfA.file), { color: [0.64, 0.74, 0.84], alpha: 0.80, visible: true, format: "stl" });
@@ -3480,6 +3634,12 @@ async function loadJobResultsInto3D(jobId, manifest, audit) {
   }
   const ngMetaRes = state.layerMeta.find((x) => x.id === "ref_nose_gasket");
   if (ngMetaRes) ngMetaRes.visible = true;
+  // Auto-hide reference Clip Flange once the generated carrier is displayed so they never z-fight
+  const clipMetaRes = state.layerMeta.find((x) => x.id === "ref_clip_flange");
+  if (clipMetaRes && (parts.carrier_fdm || parts.carrier_mjf || parts.gasket_1piece_tpu)) {
+    clipMetaRes.visible = false;
+    setLayerGroupVisible(clipMetaRes, false);
+  }
   syncNoseBlockerVisibility(false);
   renderLayerPanel();
 
@@ -3608,6 +3768,10 @@ async function runVerifiedAutofix(jobId, conflictIds = null) {
       return;
     }
     applyConfigToUI(data.patch);
+    if (state.scanJobId && state.landmarks) {
+      await updateFaceTransformPreview();
+      if (op.cancelled) return;
+    }
     commitHistory(`Auto-Fix: ${data.summary}`);
     showToast(`⚡ ${data.summary}`);
     if (state.mode === "stock_spacer" || state.scanJobId) {
@@ -3980,8 +4144,13 @@ function applyConfigToUI(cfg) {
   if (cfg.rear_magnet_d != null) $("rearMagnetD").value = cfg.rear_magnet_d;
   if (cfg.rear_magnet_depth != null) $("rearMagnetDepth").value = cfg.rear_magnet_depth;
   if (cfg.cushion_mount_type) {
-    state.cushionMountType = cfg.cushion_mount_type === "magnets" ? "magnets" : "pegs";
+    const cmtVal = String(cfg.cushion_mount_type).toLowerCase();
+    state.cushionMountType = cmtVal === "magnets" ? "magnets" : (cmtVal === "velcro" ? "velcro" : "pegs");
     setSegmented("segCushionMountType", state.cushionMountType);
+  }
+  if (cfg.spacer_rear_mount) {
+    state.spacerRearMount = String(cfg.spacer_rear_mount).toLowerCase() === "velcro" ? "velcro" : "magnets";
+    setSegmented("segSpacerRearMount", state.spacerRearMount);
   }
   if (cfg.cushion_magnet_preset && $("cushionMagnetPreset")) $("cushionMagnetPreset").value = cfg.cushion_magnet_preset;
   if (cfg.cushion_magnet_d != null && $("cushionMagnetD")) $("cushionMagnetD").value = cfg.cushion_magnet_d;
@@ -4219,12 +4388,6 @@ if ($("btnStartStudio")) $("btnStartStudio").addEventListener("click", closeWelc
 if ($("welcomeModal")) {
   $("welcomeModal").addEventListener("click", (e) => {
     if (e.target === $("welcomeModal")) closeWelcomeModal();
-  });
-}
-if ($("btnWelcomeStartWebcam")) {
-  $("btnWelcomeStartWebcam").addEventListener("click", () => {
-    closeWelcomeModal();
-    $("btnOpenWebcamScanner")?.click();
   });
 }
 document.addEventListener("keydown", (e) => {

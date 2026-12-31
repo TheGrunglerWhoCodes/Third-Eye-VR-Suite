@@ -1231,10 +1231,15 @@ body.is-rainbow-party .brand-info-btn {
 .layer-item label { flex: 1; cursor: pointer; display: flex; align-items: center; gap: 6px; }
 .layer-item input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
 
-/* Bottom-Left Floating Stack: Live Cushion Tuner (above) + Audit Drawer (below) */
+/* Docked Sidebar Stack: Live Cushion Tuner (above) + Audit Drawer (below) */
 .bottom-left-stack {
-  position: absolute; left: 12px; bottom: 12px; width: min(460px, calc(100% - 24px));
-  display: flex; flex-direction: column; gap: 8px; pointer-events: none; z-index: 12;
+  position: static;
+  width: 100%;
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: auto;
 }
 .live-editor-card {
   pointer-events: auto;
@@ -1274,8 +1279,8 @@ body.is-rainbow-party .brand-info-btn {
   color: #ffffff;
 }
 .live-heatmap-pill.active {
-  background: linear-gradient(90deg, #38f9ff 0%, #ffe626 36%, #ff7a0d 70%, #ff1461 100%);
-  border-color: rgba(255, 255, 255, 0.85);
+  background: linear-gradient(90deg, #0a706b 0%, #fde047 38%, #ff7a0d 72%, #ff1461 100%);
+  border-color: rgba(255, 255, 255, 0.72);
   color: #091824;
   text-shadow: 0 0 2px rgba(255, 255, 255, 0.35);
   box-shadow: 0 0 10px rgba(255, 122, 13, 0.35);
@@ -1673,11 +1678,14 @@ details.sub-details[open] summary { margin-bottom: 7px; color: #cbd5e1; }
 }
 .sidebar-privacy-foot {
   margin-top: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 10px;
   line-height: 1.35;
   color: #7dd3fc;
-  text-align: center;
-  text-wrap: balance;
+  text-align: left;
   opacity: 0.9;
 }
 .sidebar-exp-warn {
@@ -2666,7 +2674,49 @@ input[type="checkbox"]:checked::after {
     border-right: none;
   }
   .sidebar .brand {
+    display: block;
+    flex-shrink: 0;
+    padding: 7px 10px 7px;
+  }
+  .sidebar .brand .brand-banner-wrap {
     display: none;
+  }
+  .sidebar .brand .headset-picker {
+    margin-top: 0;
+    gap: 6px;
+  }
+  .sidebar .brand .headset-subpicker {
+    margin-top: 5px;
+    padding-top: 5px;
+    gap: 6px;
+  }
+  .sidebar .brand .headset-seg,
+  .sidebar .brand .headset-sub-seg {
+    min-width: 0;
+    gap: 4px;
+  }
+  .sidebar .brand .headset-btn,
+  .sidebar .brand .headset-sub-btn {
+    min-height: 40px;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    white-space: normal;
+    line-height: 1.15;
+    padding: 4px 5px;
+    font-size: 11px;
+  }
+  .sidebar .brand .exp-dot,
+  .sidebar .brand .soon-dot {
+    flex-shrink: 0;
+    margin-left: 4px;
+  }
+  .sidebar .brand .cad-credit {
+    margin-top: 5px;
+    font-size: 9.5px;
+    line-height: 1.3;
   }
   .sidebar-scroll {
     padding: 10px 10px 16px;
@@ -2810,12 +2860,10 @@ input[type="checkbox"]:checked::after {
     z-index: 25;
   }
 
-  /* Full-width scrollable floating Live Cushion Tuner, Audit Drawer & Export Row */
+  /* Docked Sidebar Live Cushion Tuner & Audit Drawer on Mobile */
   .bottom-left-stack {
-    left: 8px;
-    right: 8px;
-    bottom: max(8px, env(safe-area-inset-bottom));
-    width: auto;
+    width: 100%;
+    margin-top: 6px;
     gap: 6px;
   }
   .bottom-left-stack #exportActions {
@@ -2909,6 +2957,27 @@ input[type="checkbox"]:checked::after {
   .welcome-foot .btn-primary {
     width: 100%;
     text-align: center;
+  }
+}
+
+@media (max-width: 520px) {
+  .sidebar .brand {
+    padding: 6px 8px 6px;
+  }
+  .sidebar .brand .headset-picker-lbl {
+    display: none;
+  }
+  .sidebar .brand .headset-btn,
+  .sidebar .brand .headset-sub-btn {
+    font-size: 10.5px;
+    padding: 4px 3px;
+  }
+}
+
+@media (max-width: 900px) and (max-height: 700px) {
+  .layout[data-mobile-view="split"] .viewport-wrap {
+    flex: 0 0 34dvh;
+    min-height: 150px;
   }
 }
 
@@ -4759,7 +4828,7 @@ body.is-third-eye-glow .brand-banner-img {
   height: 5px;
   width: 100%;
   border-radius: 999px;
-  background: linear-gradient(to right, #d8f3ff 0%, #00e5c0 24%, #fde047 52%, #ff6b10 78%, #ef4444 100%);
+  background: linear-gradient(to right, #0a706b 0%, #fde047 38%, #ff7a0d 72%, #ff1461 100%);
   border: 1px solid rgba(255, 255, 255, 0.14);
 }
 .layers-heatmap-labels {

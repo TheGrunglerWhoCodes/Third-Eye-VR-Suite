@@ -4,9 +4,9 @@
 
 For 400 random GNM v4 identities, measure (in head frame, mm) the depth from the forehead surface point at
 height h above the pupil midpoint and lateral offset x, back to the ENTRANCE pupil plane
-(GNM pupil + 2.20 mm, matching `ENTRANCE_PUPIL_DEPTH_OFFSET_MM` in webcam_reconstruct.py):
+(GNM pupil + 3.0537 mm, matching `ENTRANCE_PUPIL_DEPTH_OFFSET_MM` in webcam_reconstruct.py):
 
-    dz(h, x) = z_forehead(h, x) - z_pupil_mid + 2.20
+    dz(h, x) = z_forehead(h, x) - z_pupil_mid + 3.0537
 
 and print a JS literal table (population mean + sd) over h = 0..70 mm, x = -20..20 mm.
 """
@@ -19,7 +19,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 GNM = HERE.parent / "assets" / "webcam_scanner" / "gnm_face_basis.npz"
-EP_OFFSET = 2.20
+EP_OFFSET = 3.0537
 HS = np.arange(0.0, 70.01, 2.5)
 XS = np.arange(-20.0, 20.01, 5.0)
 

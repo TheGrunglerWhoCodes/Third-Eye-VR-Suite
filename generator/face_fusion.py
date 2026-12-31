@@ -772,6 +772,36 @@ def guess_landmarks(fused: SimpleMesh, approx_tip: np.ndarray) -> dict:
     if best_pair is None:
         best_pair = ((cands_L[0][0], cands_L[0][1]), (cands_R[0][0], cands_R[0][1]))
 
+    def _subgrid_peak_2d(xy: tuple[float, float]) -> tuple[float, float]:
+        """3x3 2D quadratic Taylor sub-grid peak refinement on `score_map` (eliminates 0.75 mm grid quantization)."""
+        ix0 = int(round((xy[0] - x_min) / step))
+        iy0 = int(round((xy[1] - y_min) / step))
+        if not (1 <= ix0 <= nx - 2 and 1 <= iy0 <= ny - 2):
+            return xy
+        f00 = float(score_map[iy0, ix0])
+        fx = 0.5 * float(score_map[iy0, ix0 + 1] - score_map[iy0, ix0 - 1])
+        fy = 0.5 * float(score_map[iy0 + 1, ix0] - score_map[iy0 - 1, ix0])
+        fxx = float(score_map[iy0, ix0 + 1] - 2.0 * f00 + score_map[iy0, ix0 - 1])
+        fyy = float(score_map[iy0 + 1, ix0] - 2.0 * f00 + score_map[iy0 - 1, ix0])
+        fxy = 0.25 * float(
+            score_map[iy0 + 1, ix0 + 1]
+            - score_map[iy0 + 1, ix0 - 1]
+            - score_map[iy0 - 1, ix0 + 1]
+            + score_map[iy0 - 1, ix0 - 1]
+        )
+        det = fxx * fyy - fxy * fxy
+        if fxx < -1e-6 and fyy < -1e-6 and det > 1e-10:
+            dx = -(fyy * fx - fxy * fy) / det
+            dy = -(-fxy * fx + fxx * fy) / det
+            if math.hypot(dx, dy) <= 0.85:
+                return (
+                    float(xs_1d[ix0] + float(np.clip(dx, -0.65, 0.65)) * step),
+                    float(ys_1d[iy0] + float(np.clip(dy, -0.65, 0.65)) * step),
+                )
+        dx1 = float(np.clip(-fx / fxx, -0.5, 0.5)) if fxx < -1e-6 else 0.0
+        dy1 = float(np.clip(-fy / fyy, -0.5, 0.5)) if fyy < -1e-6 else 0.0
+        return (float(xs_1d[ix0] + dx1 * step), float(ys_1d[iy0] + dy1 * step))
+
     def _snap_to_surface(xy):
         d2 = np.hypot(vr[:, 0] - xy[0], vr[:, 1] - xy[1])
         near = d2 < 2.2
@@ -781,8 +811,8 @@ def guess_landmarks(fused: SimpleMesh, approx_tip: np.ndarray) -> dict:
         j = int(np.argmin(d2))
         return vr[j].tolist()
 
-    pL = _snap_to_surface(best_pair[0])
-    pR = _snap_to_surface(best_pair[1])
+    pL = _snap_to_surface(_subgrid_peak_2d(best_pair[0]))
+    pR = _snap_to_surface(_subgrid_peak_2d(best_pair[1]))
     return dict(
         nose_tip=[round(float(x), 3) for x in nose_tip],
         pupil_L=[round(float(x), 3) for x in pL],
@@ -957,7 +987,15 @@ def fuse_face_scans(scan_paths: list[str | Path], out_dir: Path,
     ref_idx = 0
     if len(meshes) > 1:
         roi_counts = [int(_rigid_face_roi(m.vertices, t).sum()) for m, t in zip(meshes, tips)]
-        ref_idx = int(np.argmax(roi_counts))
+        # Prefer calibrated metric scans (with embedded landmarks) as the ICP reference frame
+        cal_indices = [
+            idx_i for idx_i, inf in enumerate(scan_infos)
+            if inf.get("embedded_landmarks") is not None
+        ]
+        if cal_indices:
+            ref_idx = max(cal_indices, key=lambda idx_i: roi_counts[idx_i])
+        else:
+            ref_idx = int(np.argmax(roi_counts))
 
     if progress_cb:
         progress_cb(f"Aligning {len(meshes)} scan(s) via point-to-plane ICP...", 35)
@@ -996,15 +1034,18 @@ def fuse_face_scans(scan_paths: list[str | Path], out_dir: Path,
         T, fitness, rmse = icp_point_to_plane(src_pts, src_nrms, tgt_pts, tgt_nrms, T0)
         m.transform(T)  # Transform in-place to avoid duplicating full meshes in WASM RAM
         aligned.append(m)
-        if emb_i:
+        if emb_i and float(fitness) >= 0.20 and float(rmse) <= 8.0:
             pts_e = np.array([emb_i["pupil_L"], emb_i["pupil_R"], emb_i["nose_tip"]], dtype=np.float64)
-            pts_t = (T[:3, :3] @ pts_e.T).T + T[:3, 3]
-            aligned_embedded_lms.append({
-                "pupil_L": pts_t[0].tolist(),
-                "pupil_R": pts_t[1].tolist(),
-                "nose_tip": pts_t[2].tolist(),
-                "source": str(emb_i.get("source", "baked_ply_header")),
-            })
+            if np.all(np.isfinite(pts_e)):
+                pts_t = (T[:3, :3] @ pts_e.T).T + T[:3, 3]
+                emb_ipd = float(np.linalg.norm(pts_t[0] - pts_t[1]))
+                if 42.0 <= emb_ipd <= 88.0:
+                    aligned_embedded_lms.append({
+                        "pupil_L": pts_t[0].tolist(),
+                        "pupil_R": pts_t[1].tolist(),
+                        "nose_tip": pts_t[2].tolist(),
+                        "source": str(emb_i.get("source", "baked_ply_header")),
+                    })
         icp_reports.append(dict(
             scan=scan_infos[i]["filename"], role="aligned",
             fitness=round(float(fitness), 4),
@@ -1044,10 +1085,40 @@ def fuse_face_scans(scan_paths: list[str | Path], out_dir: Path,
     aligned.clear()
     gc.collect()
     if aligned_embedded_lms:
-        pL_avg = np.mean([e["pupil_L"] for e in aligned_embedded_lms], axis=0)
-        pR_avg = np.mean([e["pupil_R"] for e in aligned_embedded_lms], axis=0)
-        nt_avg = np.mean([e["nose_tip"] for e in aligned_embedded_lms], axis=0)
-        src_set = {str(e.get("source", "baked_ply_header")) for e in aligned_embedded_lms}
+        def _tukey_mean_3d(pts_seq) -> np.ndarray:
+            arr = np.asarray(pts_seq, dtype=np.float64)
+            arr = arr[np.all(np.isfinite(arr), axis=1)]
+            if len(arr) == 0:
+                return np.zeros(3, dtype=np.float64)
+            if len(arr) <= 2:
+                return np.mean(arr, axis=0)
+            med = np.median(arr, axis=0)
+            d = np.linalg.norm(arr - med[None, :], axis=1)
+            mad = max(float(1.4826 * np.median(d)), 0.35)
+            u = d / (4.685 * mad)
+            w = np.where(u < 1.0, (1.0 - u * u) ** 2, 0.02)
+            return (w[:, None] * arr).sum(axis=0) / max(float(w.sum()), 1e-9)
+
+        # Gate multi-scan embedded IPD scale outliers via MAD before Tukey landmark fusion
+        lms_use = aligned_embedded_lms
+        if len(aligned_embedded_lms) >= 3:
+            emb_ipds = np.array([
+                float(np.linalg.norm(np.asarray(e["pupil_L"], dtype=np.float64) - np.asarray(e["pupil_R"], dtype=np.float64)))
+                for e in aligned_embedded_lms
+            ], dtype=np.float64)
+            med_emb_ipd = float(np.median(emb_ipds))
+            mad_emb_ipd = max(float(1.4826 * np.median(np.abs(emb_ipds - med_emb_ipd))), 0.45)
+            keep_lms = [
+                e for e, ipd_e in zip(aligned_embedded_lms, emb_ipds)
+                if abs(float(ipd_e) - med_emb_ipd) <= max(2.2, 3.0 * mad_emb_ipd)
+            ]
+            if len(keep_lms) >= 2:
+                lms_use = keep_lms
+
+        pL_avg = _tukey_mean_3d([e["pupil_L"] for e in lms_use])
+        pR_avg = _tukey_mean_3d([e["pupil_R"] for e in lms_use])
+        nt_avg = _tukey_mean_3d([e["nose_tip"] for e in lms_use])
+        src_set = {str(e.get("source", "baked_ply_header")) for e in lms_use}
         lm_source = "hidden_landmark_dot_map" if "hidden_landmark_dot_map" in src_set else "baked_ply_header"
         landmarks = dict(
             nose_tip=[round(float(x), 3) for x in nt_avg],
@@ -1126,7 +1197,8 @@ def compute_headset_transform(pupil_L, pupil_R, nose_tip,
                               shift_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0),
                               known_ipd_mm: float | None = None,
                               base_pitch_deg: float = 0.0,
-                              headset: str = "steam_frame") -> tuple[np.ndarray, dict]:
+                              headset: str = "steam_frame",
+                              nasion=None) -> tuple[np.ndarray, dict]:
     """Compute 4x4 transform placing the fused face into canonical headset coordinates.
 
     Headset coords: +X wearer's left, +Y up, +Z forward toward visor.
@@ -1140,20 +1212,30 @@ def compute_headset_transform(pupil_L, pupil_R, nose_tip,
     lens_plane_z = float(prof["lens_plane_z"])
     opt_y = float(prof["opt_y"])
 
-    pL = np.asarray(pupil_L, dtype=np.float64)
-    pR = np.asarray(pupil_R, dtype=np.float64)
-    nose = np.asarray(nose_tip, dtype=np.float64)
+    pL = np.asarray(pupil_L, dtype=np.float64).ravel()
+    pR = np.asarray(pupil_R, dtype=np.float64).ravel()
+    nose = np.asarray(nose_tip, dtype=np.float64).ravel()
+    shift_arr = np.asarray(shift_xyz, dtype=np.float64).ravel()
+    if pL.size != 3 or pR.size != 3 or nose.size != 3 or not np.all(np.isfinite([pL, pR, nose])):
+        raise ValueError("Non-finite or malformed 3D landmark coordinates (pupil_L, pupil_R, nose_tip).")
+    if shift_arr.size != 3 or not (
+        np.all(np.isfinite(shift_arr))
+        and math.isfinite(float(eye_relief_mm))
+        and math.isfinite(float(face_pitch_deg))
+        and math.isfinite(float(base_pitch_deg))
+    ):
+        raise ValueError("Non-finite headset placement parameters.")
     mid = 0.5 * (pL + pR)
     raw_ipd = float(np.linalg.norm(pL - pR))
     scale_factor = 1.0
-    if known_ipd_mm is not None and float(known_ipd_mm) > 0.0:
-        if raw_ipd < 1.0:
+    if known_ipd_mm is not None and math.isfinite(float(known_ipd_mm)) and float(known_ipd_mm) > 0.0:
+        if not (raw_ipd >= 1.0):
             raise ValueError(f"Pupil markers overlap ({raw_ipd:.2f} mm). Click Left & Right Pupil centers first!")
         target_ipd = float(np.clip(float(known_ipd_mm), 48.0, 82.0))
         scale_factor = float(np.clip(target_ipd / raw_ipd, 0.15, 6.0))
         ipd = raw_ipd * scale_factor
     else:
-        if raw_ipd < 35.0 or raw_ipd > 90.0:
+        if not (32.0 <= raw_ipd <= 95.0):
             raise ValueError(
                 f"Unusual pupil distance ({raw_ipd:.1f} mm). Verify Left & Right Pupil clicks, "
                 "scan units, or enable Android / Photogrammetry IPD Scale Calibration!"
@@ -1203,9 +1285,16 @@ def compute_headset_transform(pupil_L, pupil_R, nose_tip,
     pL_h = T[:3, :3] @ pL + T[:3, 3]
     pR_h = T[:3, :3] @ pR + T[:3, 3]
     nose_h = T[:3, :3] @ nose + T[:3, 3]
-    # Monocular Left / Right PD relative to nose-bridge X centerline (sums to measured_ipd_mm)
-    pd_left = max(0.0, float(pL_h[0] - nose_h[0]))
-    pd_right = max(0.0, float(nose_h[0] - pR_h[0]))
+    # Monocular Left / Right PD anchored to bony nasion (if provided) or headset/cushion optical
+    # frame centerline X=0 (NEVER cartilaginous nose_tip, which shifts BSB1 optical plates on deviated tips!).
+    midline_x = 0.0
+    if nasion is not None:
+        nas_arr = np.asarray(nasion, dtype=np.float64).ravel()
+        if nas_arr.size == 3 and np.all(np.isfinite(nas_arr)):
+            nas_h = T[:3, :3] @ nas_arr + T[:3, 3]
+            midline_x = float(nas_h[0])
+    pd_left = max(0.0, float(pL_h[0] - midline_x))
+    pd_right = max(0.0, float(midline_x - pR_h[0]))
     return T, dict(
         headset=prof["id"],
         raw_ipd_mm=round(raw_ipd, 2),

@@ -3,7 +3,7 @@
     .venv/bin/python -m generator.third_eye_bench.test_sphere_contact_anchor
 
 For several random identities and ball placement heights, synthesizes 3 Step-1 ball shots (exact tangent-cone
-rim samples + dot, 0.15 px / 0.3 px noise, entrance pupils 2.2 mm behind the GNM pupil, near-camera vergence) plus
+rim samples + dot, 0.15 px / 0.3 px noise, entrance pupils 3.0537 mm behind the GNM pupil, near-camera vergence) plus
 a 5-view head turn, runs the real `reconstruct_webcam_face()` with contact anchoring OFF and ON, and reports
 the error of both the sphere-frame IPD (`card_est_ipd_mm`) and the bundle-adjusted IPD (`solved_ipd_mm`).
 """
@@ -19,7 +19,7 @@ from scipy.spatial.transform import Rotation
 import generator.webcam_reconstruct as WR
 from generator.test_webcam_reconstruct import _extract_true_profile_contour, _synth_face_mesh
 
-EP_OFFSET = 2.20
+EP_OFFSET = WR.ENTRANCE_PUPIL_DEPTH_OFFSET_MM
 
 
 def run_case(seed: int, h_mm: float, anchor: bool, hfov: float = 70.4) -> dict:
@@ -52,13 +52,12 @@ def run_case(seed: int, h_mm: float, anchor: bool, hfov: float = 70.4) -> dict:
     def landmarks(rv, tv, R, noise):
         lm = np.zeros((478, 3))
         lm[:468] = mp468
-        ep = eyes - np.array([0.0, 0.0, EP_OFFSET])  # entrance pupils sit 2.2 mm behind the GNM pupil
-        mid = 0.5 * (ep[0] + ep[1])
-        half = 0.5 * (ep[0] - ep[1])
-        d = max(float((R @ mid + tv)[2]), 180.0)
-        kv = d / (d + WR.EYE_ROTATION_CENTER_OFFSET_MM)
-        lm[468] = mid - kv * half
-        lm[473] = mid + kv * half
+        c_rot_off = np.array([0.0, 0.0, EP_OFFSET + WR.EYE_ROTATION_CENTER_OFFSET_MM])
+        for eye_idx, lm_idx in ((1, 468), (0, 473)):
+            c_rot_cam = R @ (eyes[eye_idx] - c_rot_off) + tv
+            dist_rot = max(float(np.linalg.norm(c_rot_cam)), 1e-6)
+            ep_cam = c_rot_cam * (1.0 - WR.EYE_ROTATION_CENTER_OFFSET_MM / dist_rot)
+            lm[lm_idx] = R.T @ (ep_cam - tv)
         px, _ = WR._project_points(lm, rv, tv, f_true, cx, cy, k1)
         return px + rng.normal(0.0, noise, px.shape)
 

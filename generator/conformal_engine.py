@@ -45,6 +45,109 @@ from .headsets import (
 from .mesh_ops import RaycastingScene, read_mesh
 
 _GRID_CACHE: dict[tuple[str, str], dict] = {}
+_OBSTACLE_KEEPOUT_CACHE: dict[tuple[str, float, float, float], mf.Manifold | None] = {}
+
+
+def _tm_to_manifold_local(tm: trimesh.Trimesh) -> mf.Manifold:
+    v = np.ascontiguousarray(np.asarray(tm.vertices, dtype=np.float32)[:, :3])
+    f = np.ascontiguousarray(np.asarray(tm.faces, dtype=np.uint32)[:, :3])
+    mm = mf.Mesh(vert_properties=v, tri_verts=f)
+    if hasattr(mm, "merge"):
+        mm.merge()
+    return mf.Manifold(mm)
+
+
+def _build_conformal_obstacle_keepout(
+    prof: dict[str, Any],
+    cfg: dict[str, Any],
+    clearance_mm: float = 0.25,
+) -> mf.Manifold | None:
+    """Build & cache a dilated 3D keepout manifold for declarative optics/ET/prox obstacles at user IPD."""
+    obs_specs = prof.get("obstacles") or []
+    if not obs_specs:
+        return None
+    hid = str(prof["id"])
+    nom_ipd = float(prof.get("nominal_ipd_mm", 64.0))
+    user_ipd = float(cfg.get("ipd_mm", nom_ipd) or nom_ipd)
+    can_slide = bool(prof.get("adjustable_ipd", False))
+    dx_L = 0.5 * (user_ipd - nom_ipd) if can_slide else 0.0
+    dx_R = -dx_L
+
+    if (prof.get("capabilities") or {}).get("bsb1_ipd_plates") and bool(cfg.get("build_ipd_plates", False)):
+        try:
+            from .bsb_ipd_plates import resolve_bsb1_ipd_targets
+            t_ipd = resolve_bsb1_ipd_targets(cfg)
+            dx_L = float(t_ipd.get("dx_left_mm", 0.0))
+            dx_R = float(t_ipd.get("dx_right_mm", 0.0))
+            can_slide = True
+        except Exception:
+            pass
+
+    ck = (hid, round(dx_L, 2), round(dx_R, 2), round(float(clearance_mm), 2))
+    if ck in _OBSTACLE_KEEPOUT_CACHE:
+        return _OBSTACLE_KEEPOUT_CACHE[ck]
+
+    pack_dir = resolve_headset_pack(hid)
+    c = float(clearance_mm)
+    offsets = (
+        (0.0, 0.0, 0.0),
+        (c, 0.0, 0.0), (-c, 0.0, 0.0),
+        (0.0, c, 0.0), (0.0, -c, 0.0),
+        (0.0, 0.0, c), (0.0, 0.0, -c),
+    )
+    # Sweep +Z slightly so any inner optical barrel relief stays +Z-monotone (zero mold demold undercuts)
+    z_sweeps = (0.0, 1.8)
+    solids: list[mf.Manifold] = []
+
+    for spec in obs_specs:
+        if spec.get("kind") not in ("optics", "eye_tracker", "proximity_sensor"):
+            continue
+        if spec.get("check_cushion") is False:
+            continue
+        asset_L = spec.get("asset_L") or spec.get("asset")
+        if not asset_L:
+            continue
+        pL = pack_dir / asset_L
+        if not pL.is_file():
+            continue
+        tm_L = trimesh.load(str(pL), force="mesh", process=False)
+        use_slide = can_slide and (bool(spec.get("ipd_slide", False)) or hid == "bsb1")
+        sL = dx_L if use_slide else 0.0
+        sR = dx_R if use_slide else 0.0
+
+        mL = _tm_to_manifold_local(tm_L)
+        if abs(sL) > 1e-5:
+            mL = mL.translate([sL, 0.0, 0.0])
+        lr_parts = [mL]
+
+        if spec.get("mirror_R", False):
+            tm_R = tm_L.copy()
+            tm_R.vertices = np.asarray(tm_R.vertices, dtype=np.float64).copy()
+            tm_R.vertices[:, 0] *= -1.0
+            tm_R.faces = np.asarray(tm_R.faces, dtype=np.int64)[:, [0, 2, 1]]
+            mR = _tm_to_manifold_local(tm_R)
+            if abs(sR) > 1e-5:
+                mR = mR.translate([sR, 0.0, 0.0])
+            lr_parts.append(mR)
+        elif spec.get("asset_R") and (pack_dir / spec["asset_R"]).is_file():
+            tm_R = trimesh.load(str(pack_dir / spec["asset_R"]), force="mesh", process=False)
+            mR = _tm_to_manifold_local(tm_R)
+            if abs(sR) > 1e-5:
+                mR = mR.translate([sR, 0.0, 0.0])
+            lr_parts.append(mR)
+
+        for mp in lr_parts:
+            if mp.status() != mf.Error.NoError or mp.is_empty():
+                continue
+            for ox, oy, oz in offsets:
+                for zs in z_sweeps:
+                    solids.append(mp.translate([ox, oy, oz + zs]))
+
+    keepout = mf.Manifold.batch_boolean(solids, mf.OpType.Add) if solids else None
+    if len(_OBSTACLE_KEEPOUT_CACHE) >= 16:
+        _OBSTACLE_KEEPOUT_CACHE.pop(next(iter(_OBSTACLE_KEEPOUT_CACHE)))
+    _OBSTACLE_KEEPOUT_CACHE[ck] = keepout
+    return keepout
 
 
 # --------------------------------------------------------------------------- Grid & Mating Surface Loading
@@ -172,12 +275,52 @@ def make_z_front_evaluator(
         shape = np.broadcast_shapes(xa.shape, ya.shape)
         xb = np.broadcast_to(xa, shape)
         yb = np.broadcast_to(ya, shape)
-        z = interp(np.column_stack([yb.ravel(), xb.ravel()])).reshape(shape)
+        # Nearest-edge clamping prevents discontinuous jump to fill_value on wide flares
+        xc = np.clip(xb, float(grid["xs"][0]), float(grid["xs"][-1]))
+        yc = np.clip(yb, float(grid["ys"][0]), float(grid["ys"][-1]))
+        z = interp(np.column_stack([yc.ravel(), xc.ravel()])).reshape(shape)
         if channels:
             z = z - _eval_relief_channels(xb, yb, channels)
         return z
 
     return _eval_grid
+
+
+def _clamped_grid_interp(
+    xs: np.ndarray,
+    ys: np.ndarray,
+    values: np.ndarray,
+    fill_value: float = 0.0,
+) -> Callable[[np.ndarray], np.ndarray]:
+    """Build a 2D interpolator that clamps out-of-bounds XY to the nearest grid edge."""
+    x_lo, x_hi = float(xs[0]), float(xs[-1])
+    y_lo, y_hi = float(ys[0]), float(ys[-1])
+    rgi = RegularGridInterpolator((ys, xs), values, bounds_error=False, fill_value=fill_value)
+
+    def _eval(yx: np.ndarray) -> np.ndarray:
+        arr = np.asarray(yx, dtype=np.float64)
+        yc = np.clip(arr[:, 0], y_lo, y_hi)
+        xc = np.clip(arr[:, 1], x_lo, x_hi)
+        return rgi(np.column_stack([yc, xc]))
+
+    return _eval
+
+
+def _sampling_grid_bounds(grid: dict, prof: dict[str, Any], cfg: dict) -> tuple[float, float, float]:
+    """Expand sampling bounds beyond mating grid by max flare + margin to kill Z-cliffs."""
+    fspec = (prof.get("conformal_spec") or {}).get("carrier_flare_spec") or {}
+    pad_x = 0.0
+    pad_y = 0.0
+    if fspec.get("enabled", False):
+        max_tf = max(float(fspec.get("max_temple_flare_mm", 0.0)), float(cfg.get("carrier_temple_flare_mm") or 0.0))
+        max_bf = max(float(fspec.get("max_brow_flare_mm", 0.0)), float(cfg.get("carrier_brow_flare_mm") or 0.0))
+        fl_out = max(0.0, float(cfg.get("flare_out_mm", 1.5)))
+        pad_x = max_tf + fl_out + 4.0
+        pad_y = max_bf + fl_out + 4.0
+    x_lim = float(max(abs(grid["xs"][0]), abs(grid["xs"][-1]))) + pad_x
+    y_lo = float(grid["ys"][0]) - pad_y
+    y_hi = float(grid["ys"][-1]) + pad_y
+    return x_lim, y_lo, y_hi
 
 
 # --------------------------------------------------------------------------- Wide-Forehead Diffeomorphic Flare Field
@@ -248,10 +391,14 @@ def _make_xy_flare_warp(
     brow_flare_mm: float = 0.0,
     cheek_flare_floor: float = 0.35,
     cheek_flare_y0: float = -18.0,
+    strap_arm_keepout: dict[str, Any] | None = None,
 ) -> Callable[[np.ndarray, float], np.ndarray] | None:
     """Build a strictly monotonic, Jacobian >= 1 outward XY flare warp `(xy, s) -> xy_warped`.
 
     Guarantees mathematically zero triangle inversion or self-intersection for any `s in [0, 1]`.
+    When `strap_arm_keepout` is declared, attenuates outward temple flare strictly as a smooth
+    function of `(y, s)` (independent of `x`) so `dx'/dx >= 1` holds everywhere while curving
+    cleanly inside rigid strap arms and preserving full wide-brow and cheek flare.
     """
     tf = float(max(0.0, temple_flare_mm))
     bf = float(max(0.0, brow_flare_mm))
@@ -262,6 +409,34 @@ def _make_xy_flare_warp(
     y_top = float(np.max(outer_xy[:, 1]))
     x_start = 0.45 * x_outer
     y_start = 0.25 * y_top
+
+    # Precompute smooth max |x| profile of the un-warped outer loop as a function of y
+    arm_cfg = strap_arm_keepout if (strap_arm_keepout and strap_arm_keepout.get("y_samples_mm")) else None
+    y_grid_ring = None
+    x_ring_prof = None
+    if arm_cfg is not None:
+        ys_arm = np.asarray(arm_cfg["y_samples_mm"], dtype=np.float64)
+        xf_arm = np.asarray(arm_cfg["x_front_mm"], dtype=np.float64)
+        xr_arm = np.asarray(arm_cfg["x_rear_mm"], dtype=np.float64)
+        arm_margin = float(arm_cfg.get("margin_mm", 1.5))
+        arm_y_lo, arm_y_hi = float(ys_arm[0]), float(ys_arm[-1])
+        arm_fade = float(arm_cfg.get("fade_mm", 5.0))
+        y_min_o, y_max_o = float(np.min(outer_xy[:, 1])), float(np.max(outer_xy[:, 1]))
+        y_grid_ring = np.linspace(y_min_o, y_max_o, 121, dtype=np.float64)
+        ox_abs = np.abs(outer_xy[:, 0])
+        oy = outer_xy[:, 1]
+        x_ring_raw = np.zeros_like(y_grid_ring)
+        for i, yg in enumerate(y_grid_ring):
+            m = np.abs(oy - yg) <= 1.25
+            x_ring_raw[i] = float(np.max(ox_abs[m])) if np.any(m) else 0.0
+        # Fill any sparse row linearly before light smoothing
+        good = x_ring_raw > 1e-3
+        if np.any(good):
+            x_ring_prof = np.interp(y_grid_ring, y_grid_ring[good], x_ring_raw[good])
+            x_ring_prof = ndimage.gaussian_filter1d(x_ring_prof, sigma=1.4, mode="nearest")
+            x_ring_prof = np.maximum(x_ring_prof, x_ring_raw)
+        else:
+            arm_cfg = None
 
     def _warp(xy: np.ndarray, s: float) -> np.ndarray:
         sf = float(np.clip(s, 0.0, 1.0))
@@ -276,7 +451,22 @@ def _make_xy_flare_warp(
             cf = float(np.clip(cheek_flare_floor, 0.0, 1.0))
             y0_cf = float(cheek_flare_y0)
             wy = cf + (1.0 - cf) * _smootherstep((out[:, 1] - y0_cf) / max(y_top - y0_cf, 10.0))
-            out[:, 0] += np.sign(out[:, 0]) * (sf * tf) * wx * wy
+            w_arm = 1.0
+            if arm_cfg is not None and y_grid_ring is not None and x_ring_prof is not None:
+                yy = out[:, 1]
+                # Smoothly interpolate real strap-arm inner wall X(y, s) minus running margin
+                x_safe = ((1.0 - sf) * np.interp(yy, ys_arm, xf_arm) + sf * np.interp(yy, ys_arm, xr_arm)) - arm_margin
+                x_base = np.interp(yy, y_grid_ring, x_ring_prof)
+                # Compute smooth per-y attenuation factor independent of x (preserves dx'/dx >= 1!)
+                req_dx = np.maximum(sf * tf * wy, 1e-6)
+                avail_dx = np.maximum(0.0, x_safe - x_base)
+                ratio = np.clip(avail_dx / req_dx, 0.0, 1.0)
+                # Band weight = 1 inside [arm_y_lo, arm_y_hi], tapering smoothly to 0 outside fade
+                in_lo = _smootherstep((yy - (arm_y_lo - arm_fade)) / max(arm_fade, 1.0))
+                in_hi = _smootherstep(((arm_y_hi + arm_fade) - yy) / max(arm_fade, 1.0))
+                band_w = in_lo * in_hi
+                w_arm = (1.0 - band_w) + band_w * ratio
+            out[:, 0] += np.sign(out[:, 0]) * (sf * tf) * wx * wy * w_arm
         if bf > 1e-3:
             wy_b = _smootherstep((out[:, 1] - y_start) / max(y_top - y_start, 5.0))
             out[:, 1] += (sf * bf) * wy_b
@@ -439,19 +629,29 @@ def _extract_closed_ring_v2(
     xs, ys = grid["xs"], grid["ys"]
     gx, gy = np.meshgrid(xs, ys)
     is_bsb = prof.get("family") == "bsb"
+    mspec = (prof.get("conformal_spec") or {}).get("mount_spec") or {}
+    is_clip_shell = (mspec.get("type") == "clip_shell") or (mspec.get("kind") == "clip_shell")
 
     # Never let positive flare_out_mm shrink the nose arch inward into the user's nose!
+    # On rigid clip_shell mounts, keep the s=0 front mating seam locked flush to the clip flange
+    # (positive flare_out_mm is routed smoothly into the rearward s=0->1 face-side flare instead).
     nose_arch_mask = (
         0.5 * (1.0 + np.tanh((21.0 - np.abs(gx)) / 3.0))
         * 0.5 * (1.0 + np.tanh(((-4.0) - gy) / 3.0))
     )
-    eff_flare = float(np.clip(flare_out_mm, -2.0, 10.0)) * (1.0 - nose_arch_mask)
+    clamped_flare = float(np.clip(flare_out_mm, -2.0, 10.0))
+    if is_clip_shell:
+        clamped_flare = min(clamped_flare, 0.0)
+    eff_flare = clamped_flare * (1.0 - nose_arch_mask)
 
-    # Pre-compensate outer & eye contours by 0.55 mm for the wrapped fillet rim
-    outer_field = grid["outer_sdf"] - eff_flare + 0.55
+    # Pre-compensate outer & eye contours by 0.55 mm for wrapped fillet rims on non-clip headsets;
+    # on rigid clip_shell mounts, keep s=0 locked 0.00 mm flush onto the exact clip-flange contour!
+    fillet_comp = 0.0 if is_clip_shell else 0.55
+    outer_field = grid["outer_sdf"] - eff_flare + fillet_comp
 
     # Face-aware lower nose-wing carving: automatically widens lower nose arch to clear user's 3D nose wings
-    if z_face_grid is not None:
+    # (Skip on clip_shell mounts so s=0 stays locked to the rigid clip-flange contour; open_nose_cutout clears the face side.)
+    if z_face_grid is not None and not is_clip_shell:
         if face_xs is not None and face_ys is not None and (z_face_grid.shape != gx.shape):
             interp_zf = RegularGridInterpolator(
                 (face_ys, face_xs), z_face_grid, bounds_error=False, fill_value=float(np.median(z_face_grid))
@@ -488,6 +688,18 @@ def _extract_closed_ring_v2(
         # Stay 1.4 mm clear of BSB strap hinges at |X| = 66.0 mm
         outer_field = np.maximum(outer_field, np.abs(gx) - 64.05)
 
+    # Declarative strap-arm keepout clamp on the front/socket ring so extreme flare_out_mm stays inside strap arms
+    # (Skip on clip_shell mounts where s=0 already tracks the verified clip flange and _make_xy_flare_warp clamps s=0->1.)
+    arm_cfg = ((prof.get("conformal_spec") or {}).get("carrier_flare_spec") or {}).get("strap_arm_keepout")
+    if arm_cfg and arm_cfg.get("y_samples_mm") and not is_clip_shell:
+        ys_arm = np.asarray(arm_cfg["y_samples_mm"], dtype=np.float64)
+        xf_arm = np.asarray(arm_cfg["x_front_mm"], dtype=np.float64)
+        arm_margin = float(arm_cfg.get("margin_mm", 1.5))
+        arm_y_lo, arm_y_hi = float(ys_arm[0]), float(ys_arm[-1])
+        x_lim_y = np.interp(gy, ys_arm, xf_arm) - arm_margin
+        in_arm = (gy >= arm_y_lo) & (gy <= arm_y_hi)
+        outer_field = np.where(in_arm, np.maximum(outer_field, np.abs(gx) - x_lim_y), outer_field)
+
     outer_field = ndimage.gaussian_filter(outer_field, sigma=1.6)
     outer_field = 0.5 * (outer_field + outer_field[:, ::-1])
 
@@ -497,7 +709,7 @@ def _extract_closed_ring_v2(
         * np.exp(-0.5 * ((gy - (-3.0)) / 6.8) ** 2)
     )
     eye_field = ndimage.gaussian_filter(
-        grid["eye_sdf"] + float(np.clip(flare_in_mm, -1.5, 6.0)) - 0.55 - temple_eye_lobe,
+        grid["eye_sdf"] + float(np.clip(flare_in_mm, -1.5, 6.0)) - fillet_comp - temple_eye_lobe,
         sigma=1.3,
     )
     eye_field = 0.5 * (eye_field + eye_field[:, ::-1])
@@ -1106,15 +1318,23 @@ def _apply_mount_adapter(
                 tri_verts=np.asarray(tm.faces, dtype=np.uint32),
             )
         )
+        # Guard against multi-shell or debris-contaminated clip STLs before boolean union
+        comps = clip_m.decompose()
+        if len(comps) > 1:
+            clip_m = max(comps, key=lambda c: c.volume())
         if abs(z_shift) > 1e-6:
             clip_m = clip_m.translate([0.0, 0.0, float(z_shift)])
-        return solid + clip_m
+        merged = solid + clip_m
+        m_comps = merged.decompose()
+        if len(m_comps) > 1:
+            merged = max(m_comps, key=lambda c: c.volume())
+        return merged
 
     # Magnetic socket mount (BSB 6x, Valve Index 4x stepped posts, etc.)
     sockets = list(mspec.get("sockets") or BSB_FACTORY_MAGNETS)
     tol = float(cfg.get("fit_tolerance_mm", 0.0))
     mag_d = float(np.clip(float(cfg.get("magnet_d", 3.25)) + tol, 2.2, 8.5))
-    mag_depth = float(np.clip(float(cfg.get("magnet_depth", 2.20)), 0.8, 5.0))
+    mag_depth = float(np.clip(float(cfg.get("magnet_depth", 2.20)), 0.8, 8.5))
     rad = 0.5 * mag_d
     default_boss_r = max(rad + 1.05, 2.65)
 
@@ -1127,7 +1347,8 @@ def _apply_mount_adapter(
         if side == "front":
             if zf > z_surf + 0.30:
                 h_cyl = (zf - 0.45) - (z_surf - 2.6)
-                b1 = mf.Manifold.cylinder(h_cyl, boss_r + 0.35, boss_r, 36, center=False).translate([mx, my, z_surf - 2.6])
+                r_base = boss_r if m.get("straight_peg") else (boss_r + 0.35)
+                b1 = mf.Manifold.cylinder(h_cyl, r_base, boss_r, 36, center=False).translate([mx, my, z_surf - 2.6])
                 b2 = mf.Manifold.cylinder(0.45, boss_r, boss_r - 0.35, 36, center=False).translate([mx, my, zf - 0.45])
                 bosses.extend([b1, b2])
             c1 = mf.Manifold.cylinder(mag_depth + 2.5, rad, rad, 36, center=False).translate([mx, my, zf - mag_depth])
@@ -1188,6 +1409,8 @@ def _enforce_mount_backing(
 # --------------------------------------------------------------------------- Automatic Medial Peg Placement
 def _is_open_nose_cutout_enabled(cfg: dict, prof: dict[str, Any]) -> bool:
     """Resolve whether the face-side open nose cutout is active for this build."""
+    if bool((prof.get("capabilities") or {}).get("open_nose_only", False)):
+        return True
     default_open = bool(prof.get("default_open_nose_cutout", prof.get("family") == "meta"))
     if "open_nose_cutout" in cfg and cfg["open_nose_cutout"] is not None:
         return bool(cfg["open_nose_cutout"])
@@ -1226,20 +1449,34 @@ def _build_open_nose_cutter(
     z_min: float,
     z_max: float,
 ) -> mf.Manifold:
-    """Build a smooth rounded-top arch cutter that opens the nose bay while preserving cheek pads."""
-    r_top = min(float(half_w) * 0.65, 12.5)
-    cy = float(y_top) - r_top
-    # Smooth semicircular top cap transitioning into gently flared cheek walls down to y=-120
-    ang = np.linspace(0.0, np.pi, 33)
-    arc_x = r_top * np.cos(ang)
-    arc_y = cy + r_top * np.sin(ang)
-    pts = list(zip(arc_x, arc_y))
-    pts.extend([
-        (-float(half_w), cy - 14.0),
-        (-float(half_w), -120.0),
-        (float(half_w), -120.0),
-        (float(half_w), cy - 14.0),
-    ])
+    """Build a smooth rounded-tip open-C nose cutter that rounds both inner and lower cheek ends.
+
+    Instead of a narrow-top diagonal wedge (which leaves sharp shark-fin horns on the inner
+    eye rim), the sidewalls bow smoothly inward at mid-cheek (y ~ -39 mm) and flare gently
+    outward toward both the inner eye rim and bottom cheek edge, leaving soft rounded C-tips.
+    """
+    hw = float(half_w)
+    yt = float(y_top)
+    y_mid = min(yt - 18.0, -39.0)
+    # Sample smooth C-tip rounding curve from bottom (-70 mm) up to y_top
+    ys_wall = np.linspace(-72.0, yt, 41)
+    # Parabolic/cosine flare: narrowest (hw - 1.5 mm) at mid-cheek, flaring smoothly +6.5 mm
+    # at the inner eye rim and +4.5 mm at the lower cheek edge to round off sharp corners
+    dy = ys_wall - y_mid
+    flare = np.where(
+        dy >= 0.0,
+        6.5 * np.minimum(1.0, (np.maximum(0.0, dy) / max(yt - y_mid, 10.0)) ** 1.8),
+        4.5 * np.minimum(1.0, (np.maximum(0.0, -dy) / 14.0) ** 1.8),
+    )
+    xs_right = (hw - 1.0) + flare
+    pts = []
+    # Bottom bar -> right curved wall (bottom to top) -> top bar -> left curved wall (top to bottom)
+    pts.append((float(xs_right[0]), -120.0))
+    for xw, yw in zip(xs_right, ys_wall):
+        pts.append((float(xw), float(yw)))
+    for xw, yw in zip(xs_right[::-1], ys_wall[::-1]):
+        pts.append((-float(xw), float(yw)))
+    pts.append((-float(xs_right[0]), -120.0))
     poly = shg.Polygon(pts).buffer(0)
     return _polygon_to_extruded_manifold(poly, float(z_min), float(z_max))
 
@@ -1347,52 +1584,111 @@ def _auto_place_pegs(
             (-56.0,   4.0), ( 56.0,   4.0),
             (-36.0, -25.0), ( 36.0, -25.0),
         ]
-    # Generic parametric peg/magnet placement along eroded ring centerline (works for ANY headset & flared wide carrier!)
-    eroded = ring_poly.buffer(-float(min_edge_margin), join_style=1)
-    for fb_margin in (3.0, 1.8, 0.8, 0.35):
-        if not eroded.is_empty:
-            break
-        if fb_margin < float(min_edge_margin):
-            eroded = ring_poly.buffer(-fb_margin, join_style=1)
-    if eroded.is_empty:
-        return []
-    bx0, by0, bx1, by1 = eroded.bounds
+    # Generic parametric peg/magnet placement along eroded ring centerline (works for ANY headset & flared wide carrier!).
+    # Uses normalized ellipse coordinates + strict bilateral L/R mirror symmetry so sites are evenly distributed
+    # around the entire perimeter (zero brow bunching, zero off-center drift) and always populate thinner temple/cheek
+    # walls via a per-sector centerline fallback (which automatically receives watertight coaxial bosses when needed).
+    bx0, by0, bx1, by1 = ring_poly.bounds
     cx = 0.5 * (bx0 + bx1)
     cy = 0.5 * (by0 + by1)
-    # Sample interior candidate points on a fine grid and select best point near 7 balanced angular sectors
-    step_mm = 1.0 if eroded.area < 600.0 else 1.5
-    gx = np.arange(bx0, bx1 + step_mm, step_mm)
-    gy = np.arange(by0, by1 + step_mm, step_mm)
-    XX, YY = np.meshgrid(gx, gy)
-    pts = np.column_stack([XX.ravel(), YY.ravel()])
-    pts = pts[_contains_xy(eroded, pts[:, 0], pts[:, 1])]
-    if nose_cutout_xy is not None and len(pts) > 0:
-        nhw, ny_top = float(nose_cutout_xy[0]), float(nose_cutout_xy[1])
-        keep = ~((np.abs(pts[:, 0]) < nhw + 4.5) & (pts[:, 1] < ny_top + 4.5))
-        pts = pts[keep]
-    if len(pts) == 0:
+    rx = max(0.5 * (bx1 - bx0), 1.0)
+    ry = max(0.5 * (by1 - by0), 1.0)
+    is_sym_x = abs(cx) <= 1.5
+
+    def _sample_pool(margin_mm: float) -> np.ndarray:
+        poly = ring_poly.buffer(-float(margin_mm), join_style=1) if margin_mm > 0.0 else ring_poly
+        if poly.is_empty:
+            return np.empty((0, 2), dtype=np.float64)
+        pbx0, pby0, pbx1, pby1 = poly.bounds
+        step_mm = 0.85 if poly.area < 900.0 else 1.25
+        gx = np.arange(pbx0, pbx1 + step_mm, step_mm)
+        gy = np.arange(pby0, pby1 + step_mm, step_mm)
+        XX, YY = np.meshgrid(gx, gy)
+        pts = np.column_stack([XX.ravel(), YY.ravel()])
+        pts = pts[_contains_xy(poly, pts[:, 0], pts[:, 1])]
+        if nose_cutout_xy is not None and len(pts) > 0:
+            nhw, ny_top = float(nose_cutout_xy[0]), float(nose_cutout_xy[1])
+            keep = ~((np.abs(pts[:, 0]) < nhw + 4.5) & (pts[:, 1] < ny_top + 4.5))
+            pts = pts[keep]
+        return pts
+
+    # Primary pool respects full min_edge_margin; secondary centerline pools rescue thinner temples/cheeks (e.g. 6x3 mm magnets)
+    pools: list[np.ndarray] = []
+    for m_try in (float(min_edge_margin), min(float(min_edge_margin), 2.2), 1.35, 0.70):
+        if pools and any(abs(m_try - prev_m) < 0.15 for prev_m in [float(min_edge_margin), 2.2, 1.35, 0.70][:len(pools)]):
+            continue
+        p = _sample_pool(m_try)
+        if len(p) > 0:
+            pools.append(p)
+    if not pools:
         return []
 
     sockets = ((prof.get("conformal_spec") or {}).get("mount_spec") or {}).get("sockets") or []
     sock_xy = np.array([[float(m["x"]), float(m["y"])] for m in sockets], dtype=np.float64) if sockets else None
-
-    target_angles_deg = [90.0, 48.0, 132.0, 8.0, 172.0, -45.0, -135.0]
-    angs = np.degrees(np.arctan2(pts[:, 1] - cy, pts[:, 0] - cx))
-    # Distance to boundary of ring_poly to keep pegs well-centered in wall thickness
     bdy = ring_poly.boundary
+
+    def _safe_from_sockets(cand: np.ndarray, check_mirror: bool = False) -> np.ndarray:
+        if sock_xy is None or len(cand) == 0:
+            return cand
+        d_sock = np.min(np.hypot(cand[:, None, 0] - sock_xy[None, :, 0], cand[:, None, 1] - sock_xy[None, :, 1]), axis=1)
+        m_ok = d_sock >= float(min_sock_dist)
+        if check_mirror:
+            d_sock_m = np.min(np.hypot((-cand[:, None, 0]) - sock_xy[None, :, 0], cand[:, None, 1] - sock_xy[None, :, 1]), axis=1)
+            m_ok = m_ok & (d_sock_m >= float(min_sock_dist))
+        safe = cand[m_ok]
+        return safe if len(safe) else cand
+
+    def _pick_sector_pt(deg: float, lock_center: bool = False, require_pos_x: bool = False) -> tuple[float, float] | None:
+        for pool in pools:
+            angs = np.degrees(np.arctan2((pool[:, 1] - cy) / ry, (pool[:, 0] - cx) / rx))
+            diff = np.abs(((angs - deg + 180.0) % 360.0) - 180.0)
+            if lock_center:
+                cand_mask = (np.abs(pool[:, 0] - (0.0 if is_sym_x else cx)) <= 1.25) & (pool[:, 1] > cy)
+                cand = pool[cand_mask]
+                if len(cand) == 0:
+                    cand = pool[diff <= 8.0]
+            else:
+                cand_mask = diff <= 7.5
+                if require_pos_x:
+                    cand_mask = cand_mask & (pool[:, 0] >= 2.0)
+                cand = pool[cand_mask]
+            if len(cand) == 0:
+                continue
+            cand = _safe_from_sockets(cand, check_mirror=(require_pos_x and is_sym_x))
+            cand_angs = np.degrees(np.arctan2((cand[:, 1] - cy) / ry, (cand[:, 0] - cx) / rx))
+            cand_diff = np.abs(((cand_angs - deg + 180.0) % 360.0) - 180.0)
+            # Balance radial wall centering against angular sector centering (prevents drifting to wedge edge on flat brow!)
+            best_i = max(
+                range(len(cand)),
+                key=lambda i: bdy.distance(shg.Point(float(cand[i, 0]), float(cand[i, 1]))) - 0.35 * float(cand_diff[i]),
+            )
+            px, py = float(cand[best_i, 0]), float(cand[best_i, 1])
+            if lock_center and is_sym_x:
+                px = 0.0
+            return (px, py)
+        return None
+
+    raw_sites: list[tuple[float, float]] = []
+    # 1) Exact center-brow site (X = 0.0)
+    c_pt = _pick_sector_pt(90.0, lock_center=True)
+    if c_pt is not None:
+        raw_sites.append(c_pt)
+    # 2) 3 evenly-spaced bilateral pairs on normalized ellipse: outer brow (44 deg), lower-mid temple (-14 deg), lower cheek (-56 deg)
+    for deg_pos in (44.0, -14.0, -56.0):
+        pt_r = _pick_sector_pt(deg_pos, require_pos_x=True)
+        if pt_r is not None:
+            raw_sites.append(pt_r)
+            if is_sym_x and ring_poly.contains(shg.Point(-pt_r[0], pt_r[1])):
+                raw_sites.append((-pt_r[0], pt_r[1]))
+            else:
+                deg_neg = ((180.0 - deg_pos + 180.0) % 360.0) - 180.0
+                pt_l = _pick_sector_pt(deg_neg, require_pos_x=False)
+                if pt_l is not None:
+                    raw_sites.append(pt_l)
+
     sites: list[tuple[float, float]] = []
-    for deg in target_angles_deg:
-        diff = np.abs(((angs - deg + 180.0) % 360.0) - 180.0)
-        cand = pts[diff <= 14.0]
-        if len(cand) == 0:
-            continue
-        if sock_xy is not None:
-            d_sock = np.min(np.hypot(cand[:, None, 0] - sock_xy[None, :, 0], cand[:, None, 1] - sock_xy[None, :, 1]), axis=1)
-            safe = cand[d_sock >= float(min_sock_dist)]
-            if len(safe):
-                cand = safe
-        best = max(cand, key=lambda p: bdy.distance(shg.Point(float(p[0]), float(p[1]))))
-        pt_arr = np.array([[float(best[0]), float(best[1])]], dtype=np.float64)
+    for px, py in raw_sites:
+        pt_arr = np.array([[px, py]], dtype=np.float64)
         if xy_warp_fn is not None and flare_s_split > 1e-4:
             pt_arr = xy_warp_fn(pt_arr, flare_s_split)
         sites.append((float(pt_arr[0, 0]), float(pt_arr[0, 1])))
@@ -1505,8 +1801,7 @@ def build_fast_conformal_preview_stl(
     grid = load_conformal_grid(headset_id)
     z_front_fn = make_z_front_evaluator(prof, grid)
 
-    x_lim = float(max(abs(grid["xs"][0]), abs(grid["xs"][-1])))
-    y_lo, y_hi = float(grid["ys"][0]), float(grid["ys"][-1])
+    x_lim, y_lo, y_hi = _sampling_grid_bounds(grid, prof, cfg)
     xs = np.linspace(-x_lim, x_lim, 105, dtype=np.float64)
     ys = np.linspace(y_lo, y_hi, 51, dtype=np.float64)
 
@@ -1521,14 +1816,22 @@ def build_fast_conformal_preview_stl(
         z_face_grid=z_face_grid, face_xs=xs, face_ys=ys,
     )
     temple_fl, brow_fl = _estimate_face_width_flare(prof, outer_xy, z_face_grid, xs, ys, cfg)
+    mspec_p = (prof.get("conformal_spec") or {}).get("mount_spec") or {}
+    is_clip_shell_p = (mspec_p.get("type") == "clip_shell") or (mspec_p.get("kind") == "clip_shell")
     fspec = (prof.get("conformal_spec") or {}).get("carrier_flare_spec") or {}
+    if is_clip_shell_p and flare_out > 0.0:
+        max_tf_p = float(fspec.get("max_temple_flare_mm", 12.0))
+        max_bf_p = float(fspec.get("max_brow_flare_mm", 6.0))
+        temple_fl = float(np.clip(temple_fl + flare_out, 0.0, max_tf_p))
+        brow_fl = float(np.clip(brow_fl + 0.5 * flare_out, 0.0, max_bf_p))
     xy_warp = _make_xy_flare_warp(
         outer_xy, temple_fl, brow_fl,
         cheek_flare_floor=float(fspec.get("cheek_flare_floor", 0.35)),
         cheek_flare_y0=float(fspec.get("cheek_flare_y0", -18.0)),
+        strap_arm_keepout=fspec.get("strap_arm_keepout"),
     )
     flare_start_t = float(fspec.get("flare_start_t", 0.16))
-    interp_face = RegularGridInterpolator((ys, xs), z_face_grid, bounds_error=False, fill_value=-18.0)
+    interp_face = _clamped_grid_interp(xs, ys, z_face_grid, fill_value=float(np.median(z_face_grid)))
 
     body = _build_conformal_solid(
         ring_poly, outer_xy, hole_xys,
@@ -1544,13 +1847,17 @@ def build_fast_conformal_preview_stl(
     )
     if _is_open_nose_cutout_enabled(cfg, prof):
         nhw, ny_top = _estimate_open_nose_cutout_bounds(z_face_grid, xs, ys)
+        if is_clip_shell_p:
+            nhw = min(nhw, 19.6)
         bb = body.bounding_box()
-        mspec = (prof.get("conformal_spec") or {}).get("mount_spec") or {}
-        is_clip_shell = (mspec.get("type") == "clip_shell") or (mspec.get("kind") == "clip_shell")
-        z_front_nose = float(np.asarray(z_front_fn(0.0, -24.0)).reshape(-1)[0])
-        z_cut_hi = (z_front_nose + 1.0) if is_clip_shell else (z_front_nose - 2.6)
+        z_cut_hi = float(bb[5]) + 8.0
         if z_cut_hi > float(bb[2]) + 1.0:
             body = body - _build_open_nose_cutter(nhw, ny_top, float(bb[2]) - 8.0, z_cut_hi)
+    obs_keepout_p = _build_conformal_obstacle_keepout(prof, cfg, clearance_mm=0.25)
+    if obs_keepout_p is not None:
+        body = body - obs_keepout_p
+    if is_clip_shell_p:
+        body = _apply_mount_adapter(body, prof, z_front_fn, cfg, side="front", z_shift=0.0)
 
     mm = body.to_mesh()
     tm = trimesh.Trimesh(
@@ -1691,8 +1998,7 @@ def generate_conformal_interface(
             "ultra":    (209, 101, 0.65, 1.25),
         }
         nx, ny, loop_sp, int_sp = q_map.get(quality, q_map["standard"])
-        x_lim = float(max(abs(grid["xs"][0]), abs(grid["xs"][-1])))
-        y_lo, y_hi = float(grid["ys"][0]), float(grid["ys"][-1])
+        x_lim, y_lo, y_hi = _sampling_grid_bounds(grid, prof, cfg)
         xs = np.linspace(-x_lim, x_lim, nx, dtype=np.float64)
         ys = np.linspace(y_lo, y_hi, ny, dtype=np.float64)
         gx, gy = np.meshgrid(xs, ys)
@@ -1713,6 +2019,9 @@ def generate_conformal_interface(
             interior_spacing_mm=int_sp,
             apply_edge_round=False,
         )
+        obs_keepout_sp = _build_conformal_obstacle_keepout(prof, cfg, clearance_mm=0.25)
+        if obs_keepout_sp is not None:
+            sp_man = sp_man - obs_keepout_sp
         sp_man = _apply_mount_adapter(sp_man, prof, z_front_fn, cfg, side="front", z_shift=0.0)
         sp_man = _apply_mount_adapter(sp_man, prof, z_front_fn, cfg, side="rear", z_shift=-dz)
         parts["spacer_fdm"] = export_verified_stl(sp_man, out_dir / f"{file_prefix}_spacer_fdm.stl", f"{file_prefix}_spacer_fdm")
@@ -1727,7 +2036,7 @@ def generate_conformal_interface(
         prog("Sampling face scan & applying hairline guard / comfort smoothing...", 24)
         z_face_grid, face_meta = _sample_face_surface(placed_face_mesh, xs, ys, prof, cfg)
         z_face_grid = _enforce_mount_backing(z_face_grid, xs, ys, prof, cfg, min_backing_mm=1.4)
-        interp_face = RegularGridInterpolator((ys, xs), z_face_grid, bounds_error=False, fill_value=-18.0)
+        interp_face = _clamped_grid_interp(xs, ys, z_face_grid, fill_value=float(np.median(z_face_grid)))
 
         prog(f"Building smooth closed-loop {prof['short_name']} contour & face-aware nose arch...", 36)
         ring_poly, outer_xy, hole_xys = _extract_closed_ring_v2(
@@ -1737,12 +2046,20 @@ def generate_conformal_interface(
 
         # Compute optional wide-forehead / face-adaptive 2-profile XY flare (locked at mount side, flared at face side!)
         temple_fl, brow_fl = _estimate_face_width_flare(prof, outer_xy, z_face_grid, xs, ys, cfg)
-        flare_meta = {"temple_flare_mm": round(temple_fl, 2), "brow_flare_mm": round(brow_fl, 2)}
         fspec = (prof.get("conformal_spec") or {}).get("carrier_flare_spec") or {}
+        mspec = (prof.get("conformal_spec") or {}).get("mount_spec") or {}
+        is_clip_shell = (mspec.get("type") == "clip_shell") or (mspec.get("kind") == "clip_shell")
+        if is_clip_shell and flare_out > 0.0:
+            max_tf = float(fspec.get("max_temple_flare_mm", 12.0))
+            max_bf = float(fspec.get("max_brow_flare_mm", 6.0))
+            temple_fl = float(np.clip(temple_fl + flare_out, 0.0, max_tf))
+            brow_fl = float(np.clip(brow_fl + 0.5 * flare_out, 0.0, max_bf))
+        flare_meta = {"temple_flare_mm": round(temple_fl, 2), "brow_flare_mm": round(brow_fl, 2)}
         xy_warp = _make_xy_flare_warp(
             outer_xy, temple_fl, brow_fl,
             cheek_flare_floor=float(fspec.get("cheek_flare_floor", 0.35)),
             cheek_flare_y0=float(fspec.get("cheek_flare_y0", -18.0)),
+            strap_arm_keepout=fspec.get("strap_arm_keepout"),
         )
         flare_start_t = float(fspec.get("flare_start_t", 0.16))
         if temple_fl > 0.25 or brow_fl > 0.25:
@@ -1753,9 +2070,10 @@ def generate_conformal_interface(
 
         open_nose = _is_open_nose_cutout_enabled(cfg, prof)
         nose_cut_hw, nose_cut_ytop = _estimate_open_nose_cutout_bounds(z_face_grid, xs, ys)
+        if is_clip_shell:
+            # Align open nose cutout flush with the FaceCushionIsolated cheek tips (|X| = 18.92..19.97 mm)
+            nose_cut_hw = min(nose_cut_hw, 19.6)
         nose_cutout_xy = (nose_cut_hw, nose_cut_ytop) if open_nose else None
-        mspec = (prof.get("conformal_spec") or {}).get("mount_spec") or {}
-        is_clip_shell = (mspec.get("type") == "clip_shell") or (mspec.get("kind") == "clip_shell")
         z_front_nose = float(np.asarray(z_front_fn(0.0, -24.0)).reshape(-1)[0])
         if open_nose:
             notes.append(
@@ -1779,9 +2097,12 @@ def generate_conformal_interface(
             )
             if open_nose:
                 b_bb = body.bounding_box()
-                z_cut_hi = (z_front_nose + 1.0) if is_clip_shell else (z_front_nose - 2.6)
+                z_cut_hi = float(b_bb[5]) + 10.0
                 if z_cut_hi > float(b_bb[2]) + 1.0:
                     body = body - _build_open_nose_cutter(nose_cut_hw, nose_cut_ytop, float(b_bb[2]) - 10.0, z_cut_hi)
+            obs_keepout = _build_conformal_obstacle_keepout(prof, cfg, clearance_mm=0.25)
+            if obs_keepout is not None:
+                body = body - obs_keepout
             body = _apply_mount_adapter(body, prof, z_front_fn, cfg, side="front", z_shift=0.0)
 
             brow_text = str(cfg.get("brow_text", "") or "").strip()
@@ -1807,26 +2128,42 @@ def generate_conformal_interface(
             cush_mag_d = float(np.clip(float(cfg.get("cushion_magnet_d", 5.30)) + tol_cush, 2.2, 8.5))
             cush_mag_depth = float(np.clip(float(cfg.get("cushion_magnet_depth", 2.20)), 0.8, 5.0))
             carrier_min_base = float(cfg.get("carrier_min_mm", 3.5))
-            if use_cush_mags:
-                carrier_min_base = max(carrier_min_base, min(cush_mag_depth + 1.2, 6.0))
-            carrier_min = float(np.clip(carrier_min_base, 2.5, 8.0))
+            if is_clip_shell:
+                # Rigid clip_shell already carries a 1.65 mm structural cushion-backing flange on z_front_grid.
+                # For normal-aligned magnetic pockets on sloped brow/cheek walls, guarantee >= 1.15 mm solid
+                # backing behind the full magnet pocket depth even at low eye relief (ER = 11 mm).
+                if use_cush_mags:
+                    carrier_min_clip = max(1.80, cush_mag_depth + 0.15)
+                else:
+                    carrier_min_clip = 0.80
+                carrier_min = float(np.clip(carrier_min_clip, 0.70, 5.50))
+                z_split_floor = carrier_min
+            else:
+                if use_cush_mags:
+                    carrier_min_base = max(carrier_min_base, min(cush_mag_depth + 1.2, 6.0))
+                carrier_min = float(np.clip(carrier_min_base, 2.5, 8.0))
+                z_split_floor = 2.4
             z_split_grid = np.minimum(z_front_grid - carrier_min, z_face_grid + cush_target)
             z_split_grid = _enforce_mount_backing(z_split_grid, xs, ys, prof, cfg, min_backing_mm=1.4)
             z_split_grid = np.maximum(z_split_grid, z_face_grid + 3.5)
             z_split_grid = ndimage.gaussian_filter(z_split_grid, sigma=1.8)
-            z_split_grid = np.minimum(z_split_grid, z_front_grid - 2.4)
-            interp_split = RegularGridInterpolator((ys, xs), z_split_grid, bounds_error=False, fill_value=0.0)
+            z_split_grid = np.minimum(z_split_grid, z_front_grid - z_split_floor)
+            interp_split = _clamped_grid_interp(xs, ys, z_split_grid, fill_value=float(np.median(z_split_grid)))
 
             # In 2-piece mode, flare smoothly from headset mount (s=0) -> rigid carrier rear (s=0.65) -> soft cushion face (s=1.0)
             s_split = 0.65 if xy_warp is not None else 0.0
             s_face = 1.0 if xy_warp is not None else 0.0
 
+            # Embed a 0.65 mm positive overlap skirt into rigid clip_shell flange so booleans never kiss coplanarly
+            z_carrier_front_fn = (
+                (lambda x, y: z_front_fn(x, y) + 0.65) if is_clip_shell else z_front_fn
+            )
             carrier_man = _build_conformal_solid(
                 ring_poly, outer_xy, hole_xys,
-                z_front_fn=z_front_fn,
+                z_front_fn=z_carrier_front_fn,
                 z_back_fn=lambda x, y: interp_split(np.column_stack([y, x])),
                 edge_round_mm=0.5,
-                min_wall_mm=2.4,
+                min_wall_mm=1.3 if is_clip_shell else 2.4,
                 interior_spacing_mm=int_sp,
                 apply_edge_round=False,
                 xy_warp_fn=xy_warp,
@@ -1834,21 +2171,31 @@ def generate_conformal_interface(
                 flare_s_back=s_split,
                 flare_start_t=flare_start_t,
             )
-            carrier_man = _apply_mount_adapter(carrier_man, prof, z_front_fn, cfg, side="front", z_shift=0.0)
-            if open_nose:
-                # Cut open nose bay AFTER unioning clip_shell, stopping 7.0 mm behind the front clip nose rim
-                # so the front snap-in nose arch stays 100% closed & rigid while clearing the user's nose & nostrils.
+            if open_nose and is_clip_shell:
+                # Carve open nose bay from the lofted carrier BEFORE unioning clip_shell so zero floating
+                # carrier ribbon remains across the upper nasal bridge while 100% of the clip arch stays intact.
                 c_bb = carrier_man.bounding_box()
-                if is_clip_shell:
-                    cm_mesh = carrier_man.to_mesh()
-                    cv = np.asarray(cm_mesh.vert_properties[:, :3], dtype=np.float64)
-                    nm = (np.abs(cv[:, 0]) <= 14.0) & (cv[:, 1] <= -15.0)
-                    z_clip_front_nose = float(np.percentile(cv[nm, 2], 98)) if np.any(nm) else float(c_bb[5])
-                    z_cut_hi = z_clip_front_nose - 7.0
-                else:
-                    z_cut_hi = z_front_nose - 2.6
+                carrier_man = carrier_man - _build_open_nose_cutter(
+                    nose_cut_hw, nose_cut_ytop, float(c_bb[2]) - 10.0, float(c_bb[5]) + 10.0
+                )
+            carrier_man = _apply_mount_adapter(carrier_man, prof, z_front_fn, cfg, side="front", z_shift=0.0)
+            if open_nose and is_clip_shell:
+                # Smoothly unify the rear cheek tips of the 1.65 mm clip flange pad & lofted carrier into one
+                # clean rounded C-curve strictly behind the closed front nose arch & lower snap hooks (Z <= 22.8 mm).
+                c_bb = carrier_man.bounding_box()
+                z_tip_trim = min(22.8, float(z_front_fn(19.5, -40.0)) + 2.2)
+                if z_tip_trim > float(c_bb[2]) + 1.0:
+                    carrier_man = carrier_man - _build_open_nose_cutter(
+                        nose_cut_hw, nose_cut_ytop, float(c_bb[2]) - 10.0, z_tip_trim
+                    )
+            if open_nose and not is_clip_shell:
+                c_bb = carrier_man.bounding_box()
+                z_cut_hi = float(c_bb[5]) + 10.0
                 if z_cut_hi > float(c_bb[2]) + 1.0:
                     carrier_man = carrier_man - _build_open_nose_cutter(nose_cut_hw, nose_cut_ytop, float(c_bb[2]) - 10.0, z_cut_hi)
+            obs_keepout = _build_conformal_obstacle_keepout(prof, cfg, clearance_mm=0.25)
+            if obs_keepout is not None:
+                carrier_man = carrier_man - obs_keepout
 
             cushion_man = _build_conformal_solid(
                 ring_poly, outer_xy, hole_xys,
@@ -1869,6 +2216,8 @@ def generate_conformal_interface(
                 cushion_man = cushion_man - _build_open_nose_cutter(
                     nose_cut_hw, nose_cut_ytop, float(cu_bb[2]) - 10.0, float(cu_bb[5]) + 10.0
                 )
+            if obs_keepout is not None:
+                cushion_man = cushion_man - obs_keepout
 
             mold_core_pins: list[mf.Manifold] = []
             if str(cfg.get("peg_mode", "pegged")) == "pegged":
@@ -1882,46 +2231,148 @@ def generate_conformal_interface(
                     )
                     car_bosses, cush_bosses = [], []
                     car_pockets, cush_pockets = [], []
-                    bdy_ring = ring_poly.boundary
-                    boss_r = cush_mag_r + 1.15
-                    for px, py in mag_sites:
+                    if xy_warp is not None and s_split > 1e-4:
+                        split_poly = shg.Polygon(
+                            xy_warp(outer_xy, s_split),
+                            [xy_warp(h, s_split) for h in hole_xys],
+                        ).buffer(0)
+                        if split_poly.is_empty:
+                            split_poly = ring_poly
+                        s_cb = max(0.0, 0.55 * s_split)
+                        s_ub = min(1.0, s_split + 0.35 * (s_face - s_split))
+                        car_bot_poly = shg.Polygon(
+                            xy_warp(outer_xy, s_cb),
+                            [xy_warp(h, s_cb) for h in hole_xys],
+                        ).buffer(0)
+                        cush_bot_poly = shg.Polygon(
+                            xy_warp(outer_xy, s_ub),
+                            [xy_warp(h, s_ub) for h in hole_xys],
+                        ).buffer(0)
+                        if car_bot_poly.is_empty:
+                            car_bot_poly = split_poly
+                        if cush_bot_poly.is_empty:
+                            cush_bot_poly = split_poly
+                    else:
+                        split_poly = ring_poly
+                        car_bot_poly = ring_poly
+                        cush_bot_poly = ring_poly
+
+                    # Smooth local surface normals of z_split_grid so every magnet pocket is drilled
+                    # strictly perpendicular to the curved split face (zero buried/half-moon oblique holes!).
+                    z_sp_smooth = ndimage.gaussian_filter(z_split_grid, sigma=1.2)
+                    dx_g = float(xs[1] - xs[0])
+                    dy_g = float(ys[1] - ys[0])
+                    dz_dy_sp, dz_dx_sp = np.gradient(z_sp_smooth, dy_g, dx_g)
+                    interp_gx = _clamped_grid_interp(xs, ys, dz_dx_sp, fill_value=0.0)
+                    interp_gy = _clamped_grid_interp(xs, ys, dz_dy_sp, fill_value=0.0)
+
+                    # Require >= 0.75 mm solid surrounding wall on BOTH carrier and cushion (mouth to bottom)
+                    # so magnets NEVER seep through thin temple walls or require bulging outer bosses.
+                    min_rim_wall = 0.75
+                    chamf_w = min(0.35, 0.14 * cush_mag_r)
+                    n_seg = 64
+                    flange_thick = 1.65 if is_clip_shell else 0.0
+                    rim_ang = np.linspace(0.0, 2.0 * np.pi, 16, endpoint=False)
+                    rim_cos, rim_sin = np.cos(rim_ang), np.sin(rim_ang)
+
+                    def _signed_poly_dist(poly: shg.Polygon, x_pt: float, y_pt: float) -> float:
+                        pt_s = shg.Point(float(x_pt), float(y_pt))
+                        d_b = float(poly.boundary.distance(pt_s))
+                        return d_b if poly.contains(pt_s) else -d_b
+
+                    def _eval_mag_site(px: float, py: float) -> dict | None:
                         zs = float(interp_split([[py, px]])[0])
-                        zf = float(np.asarray(z_front_fn(np.array([px]), np.array([py]))).ravel()[0])
-                        zface = float(interp_face([[py, px]])[0])
-                        car_avail = zf - zs
-                        cush_avail = zs - zface
-                        if car_avail < 1.6 or cush_avail < 2.0:
+                        gx = float(interp_gx([[py, px]])[0])
+                        gy = float(interp_gy([[py, px]])[0])
+                        n_hat = np.array([-gx, -gy, 1.0], dtype=np.float64)
+                        n_hat /= max(float(np.linalg.norm(n_hat)), 1e-8)
+                        ref_v = np.array([1.0, 0.0, 0.0]) if abs(n_hat[0]) < 0.8 else np.array([0.0, 1.0, 0.0])
+                        u_hat = np.cross(ref_v, n_hat)
+                        u_hat /= max(float(np.linalg.norm(u_hat)), 1e-8)
+                        v_hat = np.cross(n_hat, u_hat)
+                        p0 = np.array([float(px), float(py), zs], dtype=np.float64)
+                        mat = np.array([
+                            [u_hat[0], v_hat[0], n_hat[0], p0[0]],
+                            [u_hat[1], v_hat[1], n_hat[1], p0[1]],
+                            [u_hat[2], v_hat[2], n_hat[2], p0[2]],
+                        ], dtype=np.float64)
+
+                        # Measure true normal-axis backing across full pocket bottom disk (center + 16 rim pts)
+                        disk_off = cush_mag_r * (rim_cos[:, None] * u_hat[None, :] + rim_sin[:, None] * v_hat[None, :])
+                        car_bot_pts = np.vstack([p0 + cush_mag_depth * n_hat, (p0 + cush_mag_depth * n_hat)[None, :] + disk_off])
+                        cush_bot_pts = np.vstack([p0 - cush_mag_depth * n_hat, (p0 - cush_mag_depth * n_hat)[None, :] + disk_off])
+                        zf_bot = np.asarray(z_front_fn(car_bot_pts[:, 0], car_bot_pts[:, 1]), dtype=np.float64).ravel() + flange_thick
+                        zfa_bot = np.asarray(interp_face(np.column_stack([cush_bot_pts[:, 1], cush_bot_pts[:, 0]])), dtype=np.float64).ravel()
+                        car_avail_n = float(cush_mag_depth + np.min((zf_bot - car_bot_pts[:, 2]) * n_hat[2]))
+                        cush_avail_n = float(cush_mag_depth + np.min((cush_bot_pts[:, 2] - zfa_bot) * n_hat[2]))
+                        if car_avail_n < 1.6 or cush_avail_n < 2.0:
+                            return None
+                        d_car = min(cush_mag_depth, max(0.8, car_avail_n - 1.00))
+                        d_cush = min(cush_mag_depth, max(0.8, cush_avail_n - 1.10))
+
+                        # Check true lateral rim wall thickness across split mouth, carrier bottom, and cushion bottom!
+                        # Skip any thin-wall site (e.g. narrow Quest 3 temples) instead of letting pockets seep through.
+                        p_cb = p0 + d_car * n_hat
+                        p_ub = p0 - d_cush * n_hat
+                        w_split = _signed_poly_dist(split_poly, px, py)
+                        w_car_b = _signed_poly_dist(car_bot_poly, p_cb[0], p_cb[1])
+                        w_cush_b = _signed_poly_dist(cush_bot_poly, p_ub[0], p_ub[1])
+                        if min(w_split, w_car_b, w_cush_b) < (cush_mag_r + min_rim_wall):
+                            return None
+                        return {"mat": mat, "d_car": d_car, "d_cush": d_cush}
+
+                    # Group sites into center + exact L/R mirror pairs so skipping a thin site stays 100% L/R symmetric!
+                    grouped_sites: list[list[tuple[float, float]]] = []
+                    used_idx: set[int] = set()
+                    for i_s, (sx, sy) in enumerate(mag_sites):
+                        if i_s in used_idx:
                             continue
-                        d_car = min(cush_mag_depth, max(0.8, car_avail - 1.0))
-                        d_cush = min(cush_mag_depth, max(0.8, cush_avail - 1.2))
-                        # If local rim wall is thinner than pocket + 1.15 mm (e.g. thin clip-shell headsets),
-                        # add coaxial local magnet bosses so the pockets stay fully enclosed & watertight.
-                        w_local = float(bdy_ring.distance(shg.Point(px, py)))
-                        if w_local < boss_r:
-                            car_boss_h = min(car_avail - 0.15, d_car + 1.10)
-                            cush_boss_h = min(cush_avail - 0.15, d_cush + 1.10)
-                            if car_boss_h > d_car + 0.3:
-                                car_bosses.append(
-                                    mf.Manifold.cylinder(car_boss_h, boss_r, boss_r, 32, center=False)
-                                    .translate([px, py, zs])
-                                )
-                            if cush_boss_h > d_cush + 0.3:
-                                cush_bosses.append(
-                                    mf.Manifold.cylinder(cush_boss_h, boss_r, boss_r, 32, center=False)
-                                    .translate([px, py, zs - cush_boss_h])
-                                )
-                        car_pockets.append(
-                            mf.Manifold.cylinder(d_car + 0.60, cush_mag_r, cush_mag_r, 32, center=False)
-                            .translate([px, py, zs - 0.60])
-                        )
-                        cush_pockets.append(
-                            mf.Manifold.cylinder(d_cush + 0.60, cush_mag_r, cush_mag_r, 32, center=False)
-                            .translate([px, py, zs - d_cush])
-                        )
-                        mold_core_pins.append(
-                            mf.Manifold.cylinder(d_cush + 1.50, cush_mag_r, cush_mag_r, 32, center=False)
-                            .translate([px, py, zs - d_cush])
-                        )
+                        if abs(sx) <= 0.5:
+                            grouped_sites.append([(sx, sy)])
+                            used_idx.add(i_s)
+                        else:
+                            partner = None
+                            for j_s in range(i_s + 1, len(mag_sites)):
+                                if j_s in used_idx:
+                                    continue
+                                tx, ty = mag_sites[j_s]
+                                if abs(tx + sx) < 0.5 and abs(ty - sy) < 0.5:
+                                    partner = j_s
+                                    break
+                            if partner is not None:
+                                grouped_sites.append([(sx, sy), mag_sites[partner]])
+                                used_idx.add(i_s)
+                                used_idx.add(partner)
+                            else:
+                                grouped_sites.append([(sx, sy)])
+                                used_idx.add(i_s)
+
+                    skipped_thin = 0
+                    for grp in grouped_sites:
+                        evals = [_eval_mag_site(px, py) for (px, py) in grp]
+                        if any(ev is None for ev in evals):
+                            skipped_thin += len(grp)
+                            continue
+                        for ev in evals:
+                            mat = ev["mat"]
+                            d_car = ev["d_car"]
+                            d_cush = ev["d_cush"]
+                            # Crisp 64-segment normal-aligned pockets with 4.5 mm open-air clearance (zero bridging roof!)
+                            # + smooth 45-deg lead-in entry chamfer right at s = 0 for clean printing & press-fit seating.
+                            car_bore = mf.Manifold.cylinder(d_car + 4.50, cush_mag_r, cush_mag_r, n_seg, center=False).translate([0.0, 0.0, -4.50])
+                            car_chamf = mf.Manifold.cylinder(chamf_w + 0.45, cush_mag_r + chamf_w + 0.45, cush_mag_r, n_seg, center=False).translate([0.0, 0.0, -0.45])
+                            car_pockets.append((car_bore + car_chamf).transform(mat))
+
+                            cush_bore = mf.Manifold.cylinder(d_cush + 4.50, cush_mag_r, cush_mag_r, n_seg, center=False).translate([0.0, 0.0, -d_cush])
+                            cush_chamf = mf.Manifold.cylinder(chamf_w + 0.45, cush_mag_r, cush_mag_r + chamf_w + 0.45, n_seg, center=False).translate([0.0, 0.0, -chamf_w])
+                            cush_pockets.append((cush_bore + cush_chamf).transform(mat))
+
+                            # Coaxial mold core pin anchored cleanly into Mold Half B (+n_hat) with matching entry chamfer & gentle 0.05 mm demold draft
+                            r_tip = max(cush_mag_r - 0.05, 0.8)
+                            pin_tip = mf.Manifold.cylinder(d_cush, r_tip, cush_mag_r, n_seg, center=False).translate([0.0, 0.0, -d_cush])
+                            pin_fillet = mf.Manifold.cylinder(chamf_w, cush_mag_r, cush_mag_r + chamf_w, n_seg, center=False).translate([0.0, 0.0, -chamf_w])
+                            pin_root = mf.Manifold.cylinder(3.60, cush_mag_r + chamf_w, cush_mag_r + chamf_w, n_seg, center=False)
+                            mold_core_pins.append((pin_tip + pin_fillet + pin_root).transform(mat))
                     if car_bosses:
                         carrier_man = carrier_man + mf.Manifold.batch_boolean(car_bosses, mf.OpType.Add)
                     if cush_bosses:
@@ -1929,22 +2380,46 @@ def generate_conformal_interface(
                     if car_pockets:
                         carrier_man = carrier_man - mf.Manifold.batch_boolean(car_pockets, mf.OpType.Add)
                         cushion_man = cushion_man - mf.Manifold.batch_boolean(cush_pockets, mf.OpType.Add)
+                        skip_txt = f" (skipped {skipped_thin} thin-wall sites to prevent cushion seepage)" if skipped_thin else ""
                         notes.append(
-                            f"Carrier-to-cushion magnetic coupling: {len(car_pockets)} coaxial "
-                            f"Ø{cush_mag_d:.2f} x {cush_mag_depth:.2f} mm magnet pockets + mold core pins."
+                            f"Carrier-to-cushion magnetic coupling: {len(mold_core_pins)} coaxial "
+                            f"Ø{cush_mag_d:.2f} x {cush_mag_depth:.2f} mm magnet pockets + mold core pins{skip_txt}."
                         )
                 else:
                     peg_sites = _auto_place_pegs(
                         ring_poly, prof, xy_warp_fn=xy_warp, flare_s_split=s_split,
                         nose_cutout_xy=nose_cutout_xy,
                     )
-                    peg_solids, sock_solids = [], []
+                    peg_solids, sock_solids, peg_car_bosses, peg_cush_bosses = [], [], [], []
+                    if xy_warp is not None and s_split > 1e-4:
+                        split_poly = shg.Polygon(
+                            xy_warp(outer_xy, s_split),
+                            [xy_warp(h, s_split) for h in hole_xys],
+                        ).buffer(0)
+                        bdy_ring = split_poly.boundary if not split_poly.is_empty else ring_poly.boundary
+                    else:
+                        bdy_ring = ring_poly.boundary
                     for px, py in peg_sites:
                         zs = float(interp_split([[py, px]])[0])
+                        zf = float(np.asarray(z_front_fn(np.array([px]), np.array([py]))).ravel()[0])
+                        zface = float(interp_face([[py, px]])[0])
+                        # Add smooth coaxial bosses if local rim wall distance < 2.8 mm
+                        w_local = float(bdy_ring.distance(shg.Point(px, py)))
+                        if w_local < 2.80:
+                            car_h = max(0.0, min(zf - zs - 0.15, 2.2))
+                            cush_h = max(0.0, min(zs - zface - 0.25, 3.6))
+                            if car_h > 0.6:
+                                peg_car_bosses.append(mf.Manifold.cylinder(car_h, 2.65, 2.65, 24, center=False).translate([px, py, zs]))
+                            if cush_h > 1.8:
+                                peg_cush_bosses.append(mf.Manifold.cylinder(cush_h, 2.65, 2.65, 24, center=False).translate([px, py, zs - cush_h]))
                         peg_solids.append(mf.Manifold.cylinder(2.65, 1.45, 1.45, 24, center=False).translate([px, py, zs - 1.85]))
                         peg_solids.append(mf.Manifold.cylinder(1.50, 2.05, 1.45, 24, center=False).translate([px, py, zs - 3.00]))
                         sock_solids.append(mf.Manifold.cylinder(2.65, 1.60, 1.60, 24, center=False).translate([px, py, zs - 1.85]))
                         sock_solids.append(mf.Manifold.cylinder(1.70, 2.25, 1.60, 24, center=False).translate([px, py, zs - 3.20]))
+                    if peg_car_bosses:
+                        carrier_man = carrier_man + mf.Manifold.batch_boolean(peg_car_bosses, mf.OpType.Add)
+                    if peg_cush_bosses:
+                        cushion_man = cushion_man + mf.Manifold.batch_boolean(peg_cush_bosses, mf.OpType.Add)
                     if peg_solids:
                         carrier_man = carrier_man + mf.Manifold.batch_boolean(peg_solids, mf.OpType.Add)
                         cushion_man = cushion_man - mf.Manifold.batch_boolean(sock_solids, mf.OpType.Add)
@@ -1985,7 +2460,43 @@ def generate_conformal_interface(
                     fit_ring = fit_ring - _build_open_nose_cutter(
                         nose_cut_hw, nose_cut_ytop, float(fr_bb[2]) - 10.0, float(fr_bb[5]) + 10.0
                     )
+                if obs_keepout is not None:
+                    fit_ring = fit_ring - obs_keepout
                 parts["fit_check_ring"] = export_verified_stl(fit_ring, out_dir / f"{file_prefix}_fit_check_ring.stl", f"{file_prefix}_fit_check_ring")
+                if is_clip_shell:
+                    # Export the flat-backed quick-print Clip-Flange Test Ring STL so users can test
+                    # physical 4-hook clip retention on the headset in ~15 min before printing the full carrier.
+                    prebuilt_tr = resolve_headset_pack(prof["id"]) / f"{file_prefix}_clip_test_ring.stl"
+                    if prebuilt_tr.is_file():
+                        tm_tr = trimesh.load(str(prebuilt_tr), force="mesh", process=True)
+                        tm_tr.merge_vertices()
+                        tm_tr.remove_unreferenced_vertices()
+                        clip_test = mf.Manifold(
+                            mf.Mesh(
+                                vert_properties=np.asarray(tm_tr.vertices, dtype=np.float32),
+                                tri_verts=np.asarray(tm_tr.faces, dtype=np.uint32),
+                            )
+                        )
+                    else:
+                        z_flat_clip = float(np.min(z_front_grid)) - 2.50
+                        clip_skirt = _build_conformal_solid(
+                            ring_poly, outer_xy, hole_xys,
+                            z_front_fn=z_carrier_front_fn,
+                            z_back_fn=lambda x, y: np.full_like(np.asarray(x, dtype=np.float64), z_flat_clip),
+                            edge_round_mm=0.4,
+                            min_wall_mm=1.8,
+                            interior_spacing_mm=int_sp,
+                            apply_edge_round=False,
+                        )
+                        if open_nose:
+                            cs_bb = clip_skirt.bounding_box()
+                            clip_skirt = clip_skirt - _build_open_nose_cutter(
+                                nose_cut_hw, nose_cut_ytop, float(cs_bb[2]) - 10.0, float(cs_bb[5]) + 10.0
+                            )
+                        clip_test = _apply_mount_adapter(clip_skirt, prof, z_front_fn, cfg, side="front", z_shift=0.0)
+                    parts["clip_test_ring"] = export_verified_stl(
+                        clip_test, out_dir / f"{file_prefix}_clip_test_ring.stl", f"{file_prefix}_clip_test_ring"
+                    )
 
         if nose_clearance_mm is not None:
             if nose_clearance_mm < 0.0:

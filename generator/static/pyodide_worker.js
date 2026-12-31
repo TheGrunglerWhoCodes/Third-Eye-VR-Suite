@@ -160,6 +160,28 @@ function createManifoldHelper(wasm) {
       if (typeof m.getProperties === "function") return m.getProperties().volume;
       return 0.0;
     },
+    boundingBox(m) {
+      if (typeof m.boundingBox === "function") {
+        const bb = m.boundingBox();
+        return [
+          bb.min[0], bb.min[1], bb.min[2],
+          bb.max[0], bb.max[1], bb.max[2],
+        ];
+      }
+      const mesh = m.getMesh();
+      const np = mesh.numProp || 3;
+      const vp = mesh.vertProperties;
+      if (!vp || vp.length < np) return [0, 0, 0, 0, 0, 0];
+      let x0 = Infinity, y0 = Infinity, z0 = Infinity;
+      let x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+      for (let i = 0; i < vp.length; i += np) {
+        const x = vp[i], y = vp[i + 1], z = vp[i + 2];
+        if (x < x0) x0 = x; if (x > x1) x1 = x;
+        if (y < y0) y0 = y; if (y > y1) y1 = y;
+        if (z < z0) z0 = z; if (z > z1) z1 = z;
+      }
+      return [x0, y0, z0, x1, y1, z1];
+    },
     status(m) {
       if (typeof m.status !== "function") return 0;
       const st = m.status();
@@ -230,7 +252,7 @@ async function ensureHeadsetPackMounted(headsetId, progressFn = null) {
   }
   if (progressFn) progressFn(`Loading ${pack.replace(/_cad$/, "").toUpperCase()} CAD reference pack...`, 6);
   const fs = pyodide.FS;
-  const bufs = await Promise.all(items.map((item) => fetchBytes(item.src, false)));
+  const bufs = await Promise.all(items.map((item) => fetchBytes(item.src, true)));
   for (let i = 0; i < items.length; i++) {
     const dst = `/app/${items[i].dst}`;
     ensureDir(fs, dst.slice(0, dst.lastIndexOf("/")));
@@ -622,6 +644,16 @@ def _solve_tight_fit(payload_json):
     gc.collect()
     return json.dumps(res)
 
+def _solve_webcam_coarse(payload_json, progress_fn):
+    from generator.webcam_reconstruct import solve_coarse_shape_from_views
+    payload = json.loads(payload_json)
+    rep = solve_coarse_shape_from_views(
+        payload,
+        progress_cb=lambda s, p: progress_fn(str(s), int(p)),
+    )
+    gc.collect()
+    return json.dumps(rep)
+
 def _reconstruct_webcam_scan(scan_id, payload_json, progress_fn):
     from generator.webcam_reconstruct import reconstruct_webcam_face
     _prune_old_scans(scan_id)
@@ -750,6 +782,24 @@ self.onmessage = async (ev) => {
       return;
     }
 
+    if (cmd === "solve_webcam_coarse") {
+      const coarseJobId = payload?.coarse_job_id ?? null;
+      const progressFn = (stage, pct) => {
+        self.postMessage({ type: "rpc_progress", id, stage, pct });
+      };
+      await ensureWebcamBasisMounted(payload?.basis_model || "gnm", progressFn);
+      const repJson = pyodide.globals.get("_solve_webcam_coarse")(
+        JSON.stringify(payload || {}),
+        progressFn,
+      );
+      self.postMessage({
+        id,
+        ok: true,
+        result: { coarse_job_id: coarseJobId, coarse_state: JSON.parse(repJson) },
+      });
+      return;
+    }
+
     if (cmd === "reconstruct_webcam_scan") {
       const scanId = Math.random().toString(16).slice(2, 12);
       const progressFn = (stage, pct) => {
@@ -761,18 +811,6 @@ self.onmessage = async (ev) => {
         scanId,
         JSON.stringify(payload || {}),
         progressFn,
-      );
-      self.postMessage({ id, ok: true, result: { scan_job_id: scanId, report: JSON.parse(repJson) } });
-      return;
-    }
-
-    if (cmd === "reblend_webcam_scan") {
-      const scanId = String(payload?.scan_job_id || "");
-      await ensureWebcamBasisMounted(payload?.basis_model || "gnm");
-      const repJson = pyodide.globals.get("_reblend_webcam_scan")(
-        scanId,
-        JSON.stringify(payload?.fits || []),
-        payload?.basis_model || "gnm",
       );
       self.postMessage({ id, ok: true, result: { scan_job_id: scanId, report: JSON.parse(repJson) } });
       return;

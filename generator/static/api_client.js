@@ -66,7 +66,7 @@ export class StudioApiClient {
     // Fall back to 100% client-side GitHub Pages / Browser Pyodide + manifold-3d WASM!
     this.mode = "browser";
     this._emitInit("Starting browser CAD Web Worker...", 3, "loading");
-    this.worker = new Worker(new URL("./pyodide_worker.js?v=6", import.meta.url), { type: "module" });
+    this.worker = new Worker(new URL("./pyodide_worker.js?v=7", import.meta.url), { type: "module" });
     this.worker.onmessage = (ev) => this._onWorkerMessage(ev.data);
     this.worker.onerror = (err) => {
       const msg = err?.message || "Browser Web Worker crashed or failed to start";
@@ -268,6 +268,24 @@ export class StudioApiClient {
           : null,
       },
     );
+  }
+
+  async solveWebcamCoarse(payload, onProgress) {
+    if (this.mode === "flask") {
+      if (onProgress) onProgress("Solving background coarse 3D face shape...", 25);
+      const res = await fetch("/api/scans/webcam/coarse", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Coarse webcam shape solve failed");
+      if (onProgress) onProgress("Coarse 3D face geometry ready", 100);
+      return data;
+    }
+
+    await this.ensureReady();
+    return this._rpc("solve_webcam_coarse", payload, { onProgress });
   }
 
   async reconstructWebcamScan(payload, onProgress) {

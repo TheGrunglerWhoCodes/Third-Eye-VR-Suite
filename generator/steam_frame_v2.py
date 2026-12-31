@@ -1530,8 +1530,9 @@ def build_steam_frame_shared_rim(
     _, man_cush_pure = _assert_clean_manifold(V_cush, F_cush, "cushion_pure")
 
     # Ultra-fast sub-50 ms Mirror-Symmetric Blind Mushroom Peg OR Coaxial Magnet Pocket Placement
+    is_velcro_carrier = str(cfg.get("cushion_mount_type", "pegs")).lower() == "velcro"
     pegs, carrier_mag_pockets, sockets_sil, sockets_tpu, peg_info = [], [], [], [], []
-    if cfg.get("peg_mode", "pegged") == "pegged":
+    if cfg.get("peg_mode", "pegged") == "pegged" and not is_velcro_carrier:
         use_cush_mags = str(cfg.get("cushion_mount_type", "pegs")).lower() == "magnets"
         if progress_cb:
             if use_cush_mags:
@@ -1791,16 +1792,21 @@ def build_steam_frame_shared_rim(
         cus_sil_m = (man_cush_pure - mf.Manifold.batch_boolean(sockets_sil, mf.OpType.Add)) if sockets_sil else man_cush_pure
         cus_tpu_m = (man_cush_pure - mf.Manifold.batch_boolean(sockets_tpu, mf.OpType.Add)) if sockets_tpu else man_cush_pure
 
-    if amvr_cut is not None:
-        cus_sil_m = cus_sil_m - amvr_cut
-        cus_tpu_m = cus_tpu_m - amvr_cut
-    if flat_face:
-        cus_sil_m = apply_flat_print_face(cus_sil_m, is_cushion=True)
-        cus_tpu_m = apply_flat_print_face(cus_tpu_m, is_cushion=True)
-
+    skip_cushion_export = is_velcro_carrier and bool(cfg.get("velcro_third_party_cushion", False))
     parts_out = {}
-    parts_out["cushion_silicone"] = export_structured_stl(cus_sil_m, out_dir / "cushion_silicone.stl", "cushion_silicone")
-    parts_out["cushion_tpu"] = export_structured_stl(cus_tpu_m, out_dir / "cushion_tpu.stl", "cushion_tpu")
+    if not skip_cushion_export:
+        if amvr_cut is not None:
+            cus_sil_m = cus_sil_m - amvr_cut
+            cus_tpu_m = cus_tpu_m - amvr_cut
+        if flat_face:
+            cus_sil_m = apply_flat_print_face(cus_sil_m, is_cushion=True)
+            cus_tpu_m = apply_flat_print_face(cus_tpu_m, is_cushion=True)
+
+        parts_out["cushion_silicone"] = export_structured_stl(cus_sil_m, out_dir / "cushion_silicone.stl", "cushion_silicone")
+        parts_out["cushion_tpu"] = export_structured_stl(cus_tpu_m, out_dir / "cushion_tpu.stl", "cushion_tpu")
+    else:
+        cus_sil_m = None
+        cus_tpu_m = None
 
     # Optional 1-piece magnetic fit-check ring
     if cfg.get("build_fit_check_ring", False):
@@ -1865,7 +1871,7 @@ def build_steam_frame_shared_rim(
 
     # Optional Open C-Shape Conformal Poisson 2-Part Silicone Mold
     mold_summary = None
-    if cfg.get("build_mold", False):
+    if cfg.get("build_mold", False) and not skip_cushion_export and cus_sil_m is not None:
         if progress_cb:
             progress_cb("Building open C-shape 2-part silicone casting mold...", 90)
         dz_riser = np.array([0.0, 0.0, 5.0], dtype=np.float64)
@@ -1920,8 +1926,8 @@ def build_steam_frame_shared_rim(
             bilateral_hair_pct=0.0,
             core_hair_pct=0.0,
             hair_warning=False,
-            cushion_sil_genus=int(cus_sil_m.genus()),
-            cushion_tpu_genus=int(cus_tpu_m.genus()),
+            cushion_sil_genus=int(cus_sil_m.genus()) if cus_sil_m is not None else 0,
+            cushion_tpu_genus=int(cus_tpu_m.genus()) if cus_tpu_m is not None else 0,
             carrier_genus=int(car_solid.genus()),
         ),
     )

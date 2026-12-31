@@ -54,9 +54,13 @@ MAGNET_PRESETS = {
     "3x1": dict(magnet_d=3.25, magnet_depth=1.20),
     "3x2": dict(magnet_d=3.25, magnet_depth=2.20),
     "4x2": dict(magnet_d=4.25, magnet_depth=2.20),
+    "4x3_stack": dict(magnet_d=4.25, magnet_depth=6.20),
+    "4x2_stack": dict(magnet_d=4.25, magnet_depth=6.20),
+    "3_16_oem": dict(magnet_d=5.00, magnet_depth=7.80),
     "5x2": dict(magnet_d=5.30, magnet_depth=2.20),
     "5x3": dict(magnet_d=5.30, magnet_depth=3.20),
     "6x2": dict(magnet_d=6.30, magnet_depth=2.20),
+    "6x3": dict(magnet_d=6.30, magnet_depth=3.20),
     "7x2": dict(magnet_d=7.30, magnet_depth=2.25),
 }
 
@@ -101,7 +105,8 @@ def default_config(mode: str = "custom_face", headset: str = "steam_frame") -> d
     def_mp = prof["default_spacer_magnet_preset"] if is_spacer else prof["default_magnet_preset"]
     def_md = MAGNET_PRESETS[def_mp]["magnet_d"]
     def_mdep = MAGNET_PRESETS[def_mp]["magnet_depth"]
-    def_cmp = "3x2" if prof.get("family") == "bsb" else "5x2"
+    def_cmt = str(prof.get("default_cushion_mount_type") or "pegs")
+    def_cmp = str(prof.get("default_cushion_magnet_preset") or ("3x2" if prof.get("family") == "bsb" else "5x2"))
     def_cmd = MAGNET_PRESETS[def_cmp]["magnet_d"]
     def_cmdep = MAGNET_PRESETS[def_cmp]["magnet_depth"]
     return dict(
@@ -127,9 +132,11 @@ def default_config(mode: str = "custom_face", headset: str = "steam_frame") -> d
         rear_magnet_depth=MAGNET_PRESETS[prof["default_spacer_magnet_preset"]]["magnet_depth"],
         # Spacer parameters (stock_spacer mode)
         spacer_dz_mm=float(prof["default_spacer_dz_mm"]),
+        spacer_rear_mount="magnets",  # "magnets" | "velcro"
         receiver_xy_clearance_mm=0.22,
         # Peg / cushion attachment configuration (2-piece modes)
-        cushion_mount_type="pegs",  # "pegs" | "magnets"
+        cushion_mount_type=def_cmt,  # "pegs" | "magnets" | "velcro"
+        velcro_third_party_cushion=False,
         cushion_magnet_preset=def_cmp,
         cushion_magnet_d=def_cmd,
         cushion_magnet_depth=def_cmdep,
@@ -212,32 +219,40 @@ def normalize_config(raw: dict | None) -> dict:
     if mode == "bsb1_ipd_plates":
         headset = "bsb1"
     cfg = default_config(mode, headset=headset)
+    def_md = cfg["magnet_d"]
+    def_mdep = cfg["magnet_depth"]
+    def_rmd = cfg["rear_magnet_d"]
+    def_rmdep = cfg["rear_magnet_depth"]
+    def_cmd = cfg["cushion_magnet_d"]
+    def_cmdep = cfg["cushion_magnet_depth"]
     if raw:
         for k, v in raw.items():
             if v is not None:
                 cfg[k] = copy.deepcopy(v)
     cfg["headset"] = headset
 
-    # Apply magnet preset unless custom
+    # Apply magnet preset unless custom (also resolves when caller mutates magnet_preset on a default_config dict)
     mp = cfg.get("magnet_preset", "custom")
-    if mp in MAGNET_PRESETS and (raw is None or "magnet_d" not in raw):
+    if mp in MAGNET_PRESETS and (raw is None or "magnet_d" not in raw or raw.get("magnet_d") == def_md):
         cfg["magnet_d"] = MAGNET_PRESETS[mp]["magnet_d"]
-    if mp in MAGNET_PRESETS and (raw is None or "magnet_depth" not in raw):
+    if mp in MAGNET_PRESETS and (raw is None or "magnet_depth" not in raw or raw.get("magnet_depth") == def_mdep):
         cfg["magnet_depth"] = MAGNET_PRESETS[mp]["magnet_depth"]
 
     rmp = cfg.get("rear_magnet_preset", "custom")
-    if rmp in MAGNET_PRESETS and (raw is None or "rear_magnet_d" not in raw):
+    if rmp in MAGNET_PRESETS and (raw is None or "rear_magnet_d" not in raw or raw.get("rear_magnet_d") == def_rmd):
         cfg["rear_magnet_d"] = MAGNET_PRESETS[rmp]["magnet_d"]
-    if rmp in MAGNET_PRESETS and (raw is None or "rear_magnet_depth" not in raw):
+    if rmp in MAGNET_PRESETS and (raw is None or "rear_magnet_depth" not in raw or raw.get("rear_magnet_depth") == def_rmdep):
         cfg["rear_magnet_depth"] = MAGNET_PRESETS[rmp]["magnet_depth"]
 
-    # Resolve 2-piece cushion attachment mode ("pegs" | "magnets") & magnet preset
+    # Resolve 2-piece cushion attachment mode ("pegs" | "magnets" | "velcro") & magnet preset
     cmt = str(cfg.get("cushion_mount_type", "pegs")).lower()
-    cfg["cushion_mount_type"] = "magnets" if cmt == "magnets" else "pegs"
+    cfg["cushion_mount_type"] = cmt if cmt in ("pegs", "magnets", "velcro") else "pegs"
+    srm = str(cfg.get("spacer_rear_mount", "magnets")).lower()
+    cfg["spacer_rear_mount"] = "velcro" if srm == "velcro" else "magnets"
     cmp = cfg.get("cushion_magnet_preset", "custom")
-    if cmp in MAGNET_PRESETS and (raw is None or "cushion_magnet_d" not in raw):
+    if cmp in MAGNET_PRESETS and (raw is None or "cushion_magnet_d" not in raw or raw.get("cushion_magnet_d") == def_cmd):
         cfg["cushion_magnet_d"] = MAGNET_PRESETS[cmp]["magnet_d"]
-    if cmp in MAGNET_PRESETS and (raw is None or "cushion_magnet_depth" not in raw):
+    if cmp in MAGNET_PRESETS and (raw is None or "cushion_magnet_depth" not in raw or raw.get("cushion_magnet_depth") == def_cmdep):
         cfg["cushion_magnet_depth"] = MAGNET_PRESETS[cmp]["magnet_depth"]
     cfg["cushion_magnet_d"] = float(np.clip(float(cfg.get("cushion_magnet_d", 5.30)), 2.20, 8.50))
     cfg["cushion_magnet_depth"] = float(np.clip(float(cfg.get("cushion_magnet_depth", 2.20)), 0.80, 5.00))
@@ -415,6 +430,47 @@ def _has_float32_nonmanifold_edges(v32: np.ndarray, f32: np.ndarray) -> bool:
     return bool(np.any(keys[0::2] != keys[1::2]) or np.any(keys[1:-1:2] == keys[2::2]))
 
 
+def _de_pinch_indexed_float32(v_in: np.ndarray, f_in: np.ndarray) -> np.ndarray:
+    """Separate distinct topological vertices that share a float32 / 1e-5 mm cell by ~0.3 um inward.
+
+    Manifold3D represents pinched vertices/edges as distinct indexed vertices with identical coordinates
+    (valid 2-manifold in indexed form), which binary STL triangle soup would otherwise weld back together.
+    """
+    v = np.asarray(v_in, dtype=np.float64).copy()
+    f = np.asarray(f_in, dtype=np.int64)
+    for step_mm in (3.0e-4, 8.0e-4, 2.0e-3):
+        v32 = v.astype(np.float32)
+        q = np.round(v32.astype(np.float64) * 1e5).astype(np.int64)
+        _, inv, cnts = np.unique(q, axis=0, return_inverse=True, return_counts=True)
+        colliding = np.where(cnts[inv] > 1)[0]
+        if len(colliding) == 0:
+            break
+        t0, t1, t2 = v[f[:, 0]], v[f[:, 1]], v[f[:, 2]]
+        fn = np.cross(t1 - t0, t2 - t0)
+        fc = (t0 + t1 + t2) / 3.0
+        vn = np.zeros_like(v)
+        vc_sum = np.zeros_like(v)
+        deg = np.zeros(len(v), dtype=np.float64)
+        for k in range(3):
+            np.add.at(vn, f[:, k], fn)
+            np.add.at(vc_sum, f[:, k], fc)
+            np.add.at(deg, f[:, k], 1.0)
+        for vi in colliding:
+            n = vn[vi]
+            nl = float(np.linalg.norm(n))
+            pull = (vc_sum[vi] / max(deg[vi], 1.0)) - v[vi]
+            pl = float(np.linalg.norm(pull))
+            d_vec = np.zeros(3, dtype=np.float64)
+            if nl > 1e-18:
+                d_vec -= (n / nl) * 0.7
+            if pl > 1e-18:
+                d_vec += (pull / pl) * 0.7
+            dl = float(np.linalg.norm(d_vec))
+            if dl > 1e-12:
+                v[vi] += (d_vec / dl) * step_mm
+    return np.ascontiguousarray(v, dtype=np.float32)
+
+
 def export_verified_stl(man: mf.Manifold, path: Path, name: str, simplify_eps: float = 2.5e-3) -> dict:
     """Float32-roundtrip clean export guaranteeing 1 watertight 2-manifold shell with minimal peak RAM."""
     if simplify_eps > 0:
@@ -443,33 +499,41 @@ def export_verified_stl(man: mf.Manifold, path: Path, name: str, simplify_eps: f
     del comps2
 
     m2 = man2.to_mesh64()
-    v_out = np.ascontiguousarray(np.asarray(m2.vert_properties, dtype=np.float32)[:, :3])
+    v64 = np.asarray(m2.vert_properties, dtype=np.float64)[:, :3]
+    v_out = np.ascontiguousarray(v64, dtype=np.float32)
     f_out = np.ascontiguousarray(np.asarray(m2.tri_verts, dtype=np.int32))
     del m2
 
     # Rare float32-quantization pinched-edge guard (< 2 ms when clean; eliminates slicer non-manifold warnings!)
     if _has_float32_nonmanifold_edges(v_out, f_out):
-        for eps_fix in (max(simplify_eps, 2.5e-3), 6.0e-3, 1.5e-2):
-            mm_fix = mf.Mesh(vert_properties=v_out, tri_verts=np.ascontiguousarray(f_out, dtype=np.uint32))
-            if hasattr(mm_fix, "merge"):
-                mm_fix.merge()
-            cand = mf.Manifold(mm_fix).simplify(eps_fix)
-            if cand.status() != mf.Error.NoError or cand.is_empty():
-                continue
-            cc = cand.decompose()
-            if len(cc) > 1:
-                cand = cc[int(np.argmax([c.volume() for c in cc]))]
-            mc = cand.to_mesh64()
-            vc = np.ascontiguousarray(np.asarray(mc.vert_properties, dtype=np.float32)[:, :3])
-            fc = np.ascontiguousarray(np.asarray(mc.tri_verts, dtype=np.int32))
-            if not _has_float32_nonmanifold_edges(vc, fc):
+        v_dp = _de_pinch_indexed_float32(v64, f_out)
+        if not _has_float32_nonmanifold_edges(v_dp, f_out):
+            v_out = v_dp
+        else:
+            for eps_fix in (max(simplify_eps, 2.5e-3), 6.0e-3, 1.5e-2):
+                mm_fix = mf.Mesh(vert_properties=v_out, tri_verts=np.ascontiguousarray(f_out, dtype=np.uint32))
+                if hasattr(mm_fix, "merge"):
+                    mm_fix.merge()
+                cand = mf.Manifold(mm_fix).simplify(eps_fix)
+                if cand.status() != mf.Error.NoError or cand.is_empty():
+                    continue
+                cc = cand.decompose()
+                if len(cc) > 1:
+                    cand = cc[int(np.argmax([c.volume() for c in cc]))]
+                mc = cand.to_mesh64()
+                vc64 = np.asarray(mc.vert_properties, dtype=np.float64)[:, :3]
+                fc = np.ascontiguousarray(np.asarray(mc.tri_verts, dtype=np.int32))
+                vc = _de_pinch_indexed_float32(vc64, fc)
+                if not _has_float32_nonmanifold_edges(vc, fc):
+                    man2, v_out, f_out, shells = cand, vc, fc, 1
+                    break
                 man2, v_out, f_out, shells = cand, vc, fc, 1
-                break
-            man2, v_out, f_out, shells = cand, vc, fc, 1
+    del v64
 
+    has_nm = _has_float32_nonmanifold_edges(v_out, f_out)
     _write_binary_stl_fast(path, v_out, f_out)
     vol_mm3 = float(man2.volume())
-    is_valid = (man2.status() == mf.Error.NoError) and (not man2.is_empty()) and (vol_mm3 > 0.0)
+    is_valid = (man2.status() == mf.Error.NoError) and (not man2.is_empty()) and (vol_mm3 > 0.0) and (not has_nm)
     bmin = v_out.min(axis=0).astype(float) if len(v_out) else np.zeros(3)
     bmax = v_out.max(axis=0).astype(float) if len(v_out) else np.zeros(3)
     extents = bmax - bmin
@@ -482,7 +546,7 @@ def export_verified_stl(man: mf.Manifold, path: Path, name: str, simplify_eps: f
         path=str(path),
         watertight=bool(is_valid),
         shells=int(shells),
-        non_manifold_edges=0 if is_valid else 1,
+        non_manifold_edges=1 if has_nm else 0,
         tris=n_faces,
         volume_cm3=round(vol_mm3 / 1000.0, 3),
         bbox_mm=[np.round(bmin, 2).tolist(), np.round(bmax, 2).tolist()],
@@ -1384,7 +1448,7 @@ def hollow_box_beam_sdf(man: mf.Manifold, peg_pts: np.ndarray, mag_pts: np.ndarr
         ("temple", 62.0, (12.0, 32.0), 1.60, None),
         ("cheek", 58.0, (-32.0, -10.0), 1.55, None),
     ]
-    for p in cav_all.split(only_watertight=False):
+    for p in cav_all.split(only_watertight=False, repair=False):
         if not p.is_watertight or abs(p.volume) < 400.0:
             continue
         p.fix_normals()
@@ -1939,8 +2003,12 @@ def _build_stock_spacer(cfg: dict, out_dir: Path, sg8: trimesh.Trimesh, sg7: tri
     )))
     sg8_m = _get_cached_sg8_manifold(sg8)
 
+    is_velcro_spacer = str(cfg.get("spacer_rear_mount", "magnets")).lower() == "velcro"
     if progress_cb:
-        progress_cb("Boring 6 front & 6 rear magnetic sockets...", 38)
+        if is_velcro_spacer:
+            progress_cb("Boring 6 front magnetic sockets (solid rear Velcro pad face)...", 38)
+        else:
+            progress_cb("Boring 6 front & 6 rear magnetic sockets...", 38)
 
     eff_mag_d = max(3.0, float(cfg["magnet_d"]) + tol)
     eff_rear_mag_d = max(3.0, float(cfg["rear_magnet_d"]) + tol)
@@ -1957,27 +2025,28 @@ def _build_stock_spacer(cfg: dict, out_dir: Path, sg8: trimesh.Trimesh, sg7: tri
         )
         front_pockets.append(orient(f_pock, mface, ma))
 
-        cface_sh = cc - np.array([0.0, 0.0, dz]) - ma * (m["chassis_t"] / 2.0)
-        r_pock = mf.Manifold.cylinder(cfg["rear_magnet_depth"] + 2.5, eff_rear_mag_d / 2.0, eff_rear_mag_d / 2.0, 64).translate(
-            [0, 0, -2.5]
-        )
-        rear_pockets.append(orient(r_pock, cface_sh, ma))
+        if not is_velcro_spacer:
+            cface_sh = cc - np.array([0.0, 0.0, dz]) - ma * (m["chassis_t"] / 2.0)
+            r_pock = mf.Manifold.cylinder(cfg["rear_magnet_depth"] + 2.5, eff_rear_mag_d / 2.0, eff_rear_mag_d / 2.0, 64).translate(
+                [0, 0, -2.5]
+            )
+            rear_pockets.append(orient(r_pock, cface_sh, ma))
 
-        # Flush rear relief strictly inside the 6 OEM Ø7.0 mm magnet discs at Z=-dz (zero outer-wall contact!)
-        oem_c = orient(
-            mf.Manifold.cylinder(m["t"] + 0.16, m["d"] / 2.0 + mag_r_clear, m["d"] / 2.0 + mag_r_clear, 48, center=True),
-            mc - np.array([0.0, 0.0, dz]),
-            ma,
-        )
-        oem_mag_clears.append(oem_c)
-        oem_mag_clears.append(oem_c.translate([0.0, 0.0, -0.8]))
+            # Flush rear relief strictly inside the 6 OEM Ø7.0 mm magnet discs at Z=-dz (zero outer-wall contact!)
+            oem_c = orient(
+                mf.Manifold.cylinder(m["t"] + 0.16, m["d"] / 2.0 + mag_r_clear, m["d"] / 2.0 + mag_r_clear, 48, center=True),
+                mc - np.array([0.0, 0.0, dz]),
+                ma,
+            )
+            oem_mag_clears.append(oem_c)
+            oem_mag_clears.append(oem_c.translate([0.0, 0.0, -0.8]))
 
     flat_face = bool(cfg.get("flat_print_face", False))
 
     # Trim ONLY optional flat print pad if it protrudes outside SG08's XY footprint against the
     # stock facial interface straight-pull (-Z) envelope; NEVER nibble spacer_solid's walls!
     addon_rx_cut = None
-    if flat_face:
+    if flat_face and not is_velcro_spacer:
         sg7_0 = to_manifold(sg7).translate([0.0, 0.0, -dz])
         sg8_0 = sg8_m.translate([0.0, 0.0, -dz])
         sg7_d = mf.Manifold.batch_boolean([
@@ -2955,10 +3024,11 @@ def _build_two_piece(cfg: dict, out_dir: Path, sg8: trimesh.Trimesh, sg7: trimes
 
     carrier_base = fill_voids(mf.Manifold.batch_boolean([sgm, rim] + plugs, mf.OpType.Add))
 
-    # Optional mushroom pegs or coaxial magnet pockets (pegged vs velcro_pegless)
+    # Optional mushroom pegs or coaxial magnet pockets (pegged vs velcro_pegless / 3rd-party velcro carrier)
+    is_velcro_carrier = str(cfg.get("cushion_mount_type", "pegs")).lower() == "velcro"
     pegs, carrier_mag_pockets, sockets_sil, sockets_tpu, peg_info = [], [], [], [], []
     mag_centers = np.array([m["center"] for m in mags.values()])
-    if cfg["peg_mode"] == "pegged":
+    if cfg["peg_mode"] == "pegged" and not is_velcro_carrier:
         use_cush_mags = str(cfg.get("cushion_mount_type", "pegs")) == "magnets"
         if progress_cb:
             if use_cush_mags:
@@ -3143,27 +3213,32 @@ def _build_two_piece(cfg: dict, out_dir: Path, sg8: trimesh.Trimesh, sg7: trimes
                 sockets_tpu = [sockets_tpu[k_] for k_ in order]
                 peg_info = [peg_info[k_] for k_ in order]
 
-    # Export cushions (silicone & foaming TPU)
+    # Export cushions (silicone & foaming TPU) unless using a 3rd-party Velcro cushion
+    skip_cushion_export = is_velcro_carrier and bool(cfg.get("velcro_third_party_cushion", False))
     parts_out = {}
     amvr_cut_2p = None
     if cfg.get("enable_amvr_clearance", False):
         amvr_cut_2p = _build_amvr_clearance_cut(core_dir, float(cfg.get("ipd_mm", 64.0)), clearance_mm=0.65) - sgm
-    if sockets_sil:
-        cus_sil_m = cushion_raw - mf.Manifold.batch_boolean(sockets_sil, mf.OpType.Add)
-        cus_tpu_m = cushion_raw - mf.Manifold.batch_boolean(sockets_tpu, mf.OpType.Add)
-    else:
-        cus_sil_m = cushion_raw
-        cus_tpu_m = cushion_raw
-    if amvr_cut_2p is not None:
-        cus_sil_m = cus_sil_m - amvr_cut_2p
-        cus_tpu_m = cus_tpu_m - amvr_cut_2p
-    if flat_face:
-        cus_sil_m = apply_flat_print_face(cus_sil_m, is_cushion=True)
-        cus_tpu_m = apply_flat_print_face(cus_tpu_m, is_cushion=True)
+    cus_sil_m = None
+    cus_tpu_m = None
+    cus_sil_tm = None
+    if not skip_cushion_export:
+        if sockets_sil:
+            cus_sil_m = cushion_raw - mf.Manifold.batch_boolean(sockets_sil, mf.OpType.Add)
+            cus_tpu_m = cushion_raw - mf.Manifold.batch_boolean(sockets_tpu, mf.OpType.Add)
+        else:
+            cus_sil_m = cushion_raw
+            cus_tpu_m = cushion_raw
+        if amvr_cut_2p is not None:
+            cus_sil_m = cus_sil_m - amvr_cut_2p
+            cus_tpu_m = cus_tpu_m - amvr_cut_2p
+        if flat_face:
+            cus_sil_m = apply_flat_print_face(cus_sil_m, is_cushion=True)
+            cus_tpu_m = apply_flat_print_face(cus_tpu_m, is_cushion=True)
 
-    parts_out["cushion_silicone"] = export_verified_stl(cus_sil_m, out_dir / "cushion_silicone.stl", "cushion_silicone")
-    parts_out["cushion_tpu"] = export_verified_stl(cus_tpu_m, out_dir / "cushion_tpu.stl", "cushion_tpu")
-    cus_sil_tm = trimesh.load(str(out_dir / "cushion_silicone.stl"), process=True)
+        parts_out["cushion_silicone"] = export_verified_stl(cus_sil_m, out_dir / "cushion_silicone.stl", "cushion_silicone")
+        parts_out["cushion_tpu"] = export_verified_stl(cus_tpu_m, out_dir / "cushion_tpu.stl", "cushion_tpu")
+        cus_sil_tm = trimesh.load(str(out_dir / "cushion_silicone.stl"), process=True)
 
     # Optional 1-piece magnetic fit-check ring (custom_face mode)
     if is_custom and cfg.get("build_fit_check_ring", False):
@@ -3225,7 +3300,7 @@ def _build_two_piece(cfg: dict, out_dir: Path, sg8: trimesh.Trimesh, sg7: trimes
         parts_out["carrier_mjf"] = export_verified_stl(car_mjf_hol, out_dir / "carrier_mjf_pa12.stl", "carrier_mjf_pa12")
 
     mold_summary = None
-    if cfg.get("build_mold", False):
+    if cfg.get("build_mold", False) and not skip_cushion_export and cus_sil_m is not None and cus_sil_tm is not None:
         if progress_cb:
             progress_cb("Building print-ready 2-part ASA silicone casting mold...", 92)
         mold_summary = build_two_part_mold(st, cus_sil_m, cus_sil_tm, peg_info, out_dir)
@@ -3257,8 +3332,8 @@ def _build_two_piece(cfg: dict, out_dir: Path, sg8: trimesh.Trimesh, sg7: trimes
             bilateral_hair_pct=hair_stats.get("bilateral_hair_pct", 0.0),
             core_hair_pct=hair_stats.get("core_hair_pct", 0.0),
             hair_warning=bool(hair_stats.get("hair_warning", False)),
-            cushion_sil_genus=int(cus_sil_m.genus()),
-            cushion_tpu_genus=int(cus_tpu_m.genus()),
+            cushion_sil_genus=int(cus_sil_m.genus()) if cus_sil_m is not None else 0,
+            cushion_tpu_genus=int(cus_tpu_m.genus()) if cus_tpu_m is not None else 0,
         ),
     )
 
@@ -3272,7 +3347,7 @@ def _get_cached_valve_base(valve_cad_override: str | Path | None = None):
         return vc, hit[0], hit[1], hit[2]
     sg8 = trimesh.load(str(vc["head_strap"] / "SOFT_GOODS__08.stl"), process=True)
     sg7_raw = trimesh.load(str(vc["head_strap"] / "SOFT_GOODS__07.stl"), process=True)
-    sg7 = max(sg7_raw.split(only_watertight=False), key=lambda m: len(m.faces))
+    sg7 = max(sg7_raw.split(only_watertight=False, repair=False), key=lambda m: len(m.faces))
     mags = json.load(open(vc["magnets_json"]))
     with _SG08_CACHE_LOCK:
         _VALVE_MESH_CACHE[key] = (sg8, sg7, mags)

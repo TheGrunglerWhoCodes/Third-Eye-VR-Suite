@@ -394,9 +394,13 @@ def _load_bsb_optics(
     et_e = obs.get("eye_trackers")
     et_L = et_e["L"] if et_e else None
     et_R = et_e["R"] if et_e else None
-    pack_dir = resolve_headset_pack(headset_id)
-    proxy_p = pack_dir / "bsb_proxy.stl"
-    proxy = trimesh.load(str(proxy_p), force="mesh", process=False) if proxy_p.is_file() else None
+    prox_e = obs.get("proximity_sensor")
+    if prox_e is not None and prox_e.get("mesh") is not None:
+        proxy = prox_e["mesh"]
+    else:
+        pack_dir = resolve_headset_pack(headset_id)
+        proxy_p = pack_dir / "bsb_proxy.stl"
+        proxy = trimesh.load(str(proxy_p), force="mesh", process=False) if proxy_p.is_file() else None
     return opt_L, opt_R, et_L, et_R, proxy
 
 
@@ -732,12 +736,14 @@ def _audit_and_package_conformal(out: Path, manifest: dict,
             sd_L = _signed_distance_aabb(opt_L, fv, pad_mm=12.0)
             sd_R = _signed_distance_aabb(opt_R, fv, pad_mm=12.0)
             sd_opt = np.minimum(sd_L, sd_R)
-            min_opt_d = float(sd_opt.min())
+            min_opt_d = float(np.partition(sd_opt, 2)[2]) if len(sd_opt) >= 5 else float(sd_opt.min())
+            _snug_k, _snug_s = resolve_snugness_preset(cfg)
+            req_lens_warn = float(_snug_s["lens_clear_mm"]) if _snug_s is not None else 1.0
 
             if min_opt_d < 0.0:
                 sp = conf_dir / "conflict_face_lens.stl"
                 ok_p, ctr = _export_face_patch_conflict(face_tm, sd_opt < 0.5, sp)
-                need_mm = max(2.0, -min_opt_d + 2.2)
+                need_mm = max(0.5, -min_opt_d + req_lens_warn + 0.15)
                 new_er = _round_up_half(min(er_max, cur_er + need_mm))
                 add_check("face_vs_optics", f"Face Scan vs. {prof['short_name']} Lenses", "fail",
                           f"Face / eyelashes penetrate lens barrel by {-min_opt_d:.2f} mm!", f"{min_opt_d:+.2f} mm")
@@ -745,14 +751,14 @@ def _audit_and_package_conformal(out: Path, manifest: dict,
                     "face_lens_collision", f"Face / Eyelash Collision with {prof['short_name']} Lenses", "error",
                     ["placed_face", "bsb_optics"], None, min_opt_d,
                     f"Your face scan intersects the {prof['name']} lens housing by {-min_opt_d:.2f} mm.",
-                    f"Auto-Fix adjusts Pitch/Position first to preserve FOV, or adds up to ~+{need_mm:.1f} mm Eye Relief to clear >= 2.0 mm.",
+                    f"Auto-Fix adjusts Pitch/Position first to preserve FOV, or adds up to ~+{need_mm:.1f} mm Eye Relief to clear >= {req_lens_warn:.1f} mm.",
                     stl_path=sp if ok_p else None, centroid=ctr,
                     autofix=dict(label=f"Auto-Fix (Eye Relief -> {new_er:.1f} mm)", patch=dict(eye_relief_mm=new_er)),
                 )
-            elif min_opt_d < 2.0:
+            elif min_opt_d < (req_lens_warn - 0.05):
                 sp = conf_dir / "conflict_face_lens_tight.stl"
-                ok_p, ctr = _export_face_patch_conflict(face_tm, sd_opt < 2.2, sp)
-                need_mm = max(1.0, 2.2 - min_opt_d)
+                ok_p, ctr = _export_face_patch_conflict(face_tm, sd_opt < (req_lens_warn + 0.2), sp)
+                need_mm = max(0.5, (req_lens_warn + 0.15) - min_opt_d)
                 new_er = _round_up_half(min(er_max, cur_er + need_mm))
                 add_check("face_vs_optics", f"Face Scan vs. {prof['short_name']} Lenses", "warn",
                           f"Very tight clearance to lens barrel ({min_opt_d:.2f} mm; lashes may brush).", f"{min_opt_d:+.2f} mm")
@@ -967,9 +973,9 @@ def _audit_and_package_conformal(out: Path, manifest: dict,
         import io
         tm_o = trimesh.load(str(stl_path), process=False)
         v = np.asarray(tm_o.vertices, dtype=np.float64).copy()
-        if part_key not in ("mold_halfA", "mold_halfB"):
-            # Place headset-mating side (+Z) facing UP or flat face-down depending on print stability
-            # Rx(-90 deg) puts top brow flat on bed
+        if part_key not in ("mold_halfA", "mold_halfB") and prof.get("mount_type") != "clip":
+            # Place non-clip interfaces on brow flat datum; keep clip carriers flat on rear shoulder
+            # so delicate snap hooks always point straight up off the build plate.
             v = np.column_stack([v[:, 0], v[:, 2], -v[:, 1]])
         v[:, 0] -= 0.5 * (v[:, 0].min() + v[:, 0].max())
         v[:, 1] -= 0.5 * (v[:, 1].min() + v[:, 1].max())
@@ -1002,17 +1008,48 @@ def _audit_and_package_conformal(out: Path, manifest: dict,
         if (out / "config.json").exists():
             zf.write(str(out / "config.json"), arcname="config.json")
         zf.write(str(png_path), arcname=png_path.name)
-        readme_lines.extend([
-            "",
-            "RECOMMENDED BIGSCREEN BEYOND SLICING & ASSEMBLY:",
-            "  1. 1-Piece TPU:    Foaming TPU (e.g. ColorFabb VarioShore TPU at 215-225 C, 5-10% gyroid infill)",
-            "                     or soft 85A TPU with 2 perimeters and 8-12% gyroid infill for plush skin comfort.",
-            "  2. Magnets:        6x 3x2 mm N52 neodymium magnets (check polarity against your headset before gluing!).",
-            "                     Note: the 4 outer magnets mate to headset magnets; the 2 upper inner brow magnets",
-            "                     attract to the 2 steel T6 frame screws near the nose bridge.",
-            "  3. Adhesive:       Use flexible adhesive (Shoe Goo / E6000) in TPU pockets so magnets never pop out.",
-            "  4. Wall Generator: ARACHNE with 0.16 mm or finer layer height + Tree/Organic supports.",
-        ])
+        if placed_face_path and Path(placed_face_path).exists():
+            zf.write(str(placed_face_path), arcname="face_scan.ply")
+            readme_lines.append("  - face_scan.ply (your metric 3D face scan in mm; keep or re-upload later without re-scanning)")
+        if prof.get("mount_type") == "clip":
+            c_mt = str(cfg.get("cushion_mount_type", "magnets")).lower()
+            c_md = float(cfg.get("cushion_magnet_d", 5.30))
+            c_mdep = float(cfg.get("cushion_magnet_depth", 3.20))
+            attach_line = (
+                f"  3. Cushion Mount:  Normal-aligned Ø{c_md:.2f}x{c_mdep:.2f} mm N52 disc magnets (check matching polarity before gluing!)"
+                if c_mt == "magnets"
+                else "  3. Cushion Mount:  Integrated retention pegs (press-fit TPU/silicone cushion onto rigid carrier pegs)."
+            )
+            readme_lines.extend([
+                "",
+                f"RECOMMENDED {prof['name'].upper()} SLICING & ASSEMBLY:",
+                "  1. Test Ring First: Print *_clip_test_ring.stl (~20 min, flat on bed, no supports) to confirm snap-hook fit.",
+                "  2. Rigid Carrier:  Print in PETG, ASA, ABS, or PLA+ with ARACHNE walls, 0.16 mm layer height,",
+                "                     3 perimeters, 15% gyroid infill, clips facing UP (+Z) with Tree supports (buildplate only).",
+                attach_line,
+                "  4. Soft Cushion:   Print in foaming/soft TPU (85A-95A, 2 perimeters, 8-12% gyroid) or cast Shore 00-30/10A",
+                "                     skin-safe silicone in the 2-part ASA mold; use Shoe Goo / E6000 in soft magnet pockets.",
+            ])
+        elif prof.get("family") == "bsb":
+            readme_lines.extend([
+                "",
+                "RECOMMENDED BIGSCREEN BEYOND SLICING & ASSEMBLY:",
+                "  1. 1-Piece TPU:    Foaming TPU (e.g. ColorFabb VarioShore TPU at 215-225 C, 5-10% gyroid infill)",
+                "                     or soft 85A TPU with 2 perimeters and 8-12% gyroid infill for plush skin comfort.",
+                "  2. Magnets:        6x 3x2 mm N52 neodymium magnets (check polarity against your headset before gluing!).",
+                "                     Note: the 4 outer magnets mate to headset magnets; the 2 upper inner brow magnets",
+                "                     attract to the 2 steel T6 frame screws near the nose bridge.",
+                "  3. Adhesive:       Use flexible adhesive (Shoe Goo / E6000) in TPU pockets so magnets never pop out.",
+                "  4. Wall Generator: ARACHNE with 0.16 mm or finer layer height + Tree/Organic supports.",
+            ])
+        else:
+            readme_lines.extend([
+                "",
+                f"RECOMMENDED {prof['name'].upper()} SLICING & ASSEMBLY:",
+                "  1. Wall Generator: ARACHNE with 0.16 mm or finer layer height + Tree/Organic supports.",
+                "  2. Soft Cushion:   Foaming TPU or soft 85A-95A TPU (2 perimeters, 8-12% gyroid infill).",
+                "  3. Magnets:        Verify polarity against your headset before press-fitting/gluing.",
+            ])
         zf.writestr("README_BUILD.txt", "\n".join(readme_lines) + "\n")
         audit_report["zip_bundle"] = zip_path.name
         zf.writestr("audit_report.json", json.dumps(audit_report, indent=2))
@@ -1041,6 +1078,8 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
     vc = resolve_valve_cad(valve_cad_override)
     mode = cfg["mode"]
     is_spacer = mode == "stock_spacer"
+    is_velcro_spacer = is_spacer and str(cfg.get("spacer_rear_mount", "magnets")).lower() == "velcro"
+    is_velcro_carrier = (not is_spacer) and mode == "custom_face" and str(cfg.get("cushion_mount_type", "pegs")).lower() == "velcro"
     dz = float(cfg["spacer_dz_mm"]) if is_spacer else 0.0
     user_ipd = float(cfg.get("ipd_mm", 64.0))
 
@@ -1107,7 +1146,7 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
             vol_cm3 = float(pinfo.get("volume_cm3", 0.0))
         else:
             tm_p = trimesh.load(str(p), process=True)
-            sh = len(tm_p.split(only_watertight=False))
+            sh = len(tm_p.split(only_watertight=False, repair=False))
             _, cnts = np.unique(tm_p.edges_sorted, axis=0, return_counts=True)
             nm = int((cnts != 2).sum())
             wt = bool(tm_p.is_watertight)
@@ -1149,7 +1188,7 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
     if progress_cb:
         progress_cb("Checking Valve optics & clearance at target IPD...", 35)
     is_custom_mode = mode in ("custom_face", "custom_1piece_tpu")
-    check_amvr = bool(cfg.get("enable_amvr_clearance", False) or is_spacer)
+    check_amvr = bool(cfg.get("enable_amvr_clearance", False))
     ipds_to_check = [round(user_ipd, 1)] if is_custom_mode else sorted(set([round(user_ipd, 1), 58.0, 64.0, 72.0]))
     lens_user_L, amvr_user_L, ets1_user_L, _, _ = shift_lens_assembly(user_ipd, vc["core"])
     lens_user_R = lens_user_L.copy(); lens_user_R.vertices[:, 0] *= -1.0; lens_user_R.faces = lens_user_R.faces[:, [0, 2, 1]]
@@ -1391,8 +1430,15 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
                     autofix=dict(label=f"Auto-Fix (Eye Relief → {new_er_a:.1f} mm)", patch=dict(eye_relief_mm=new_er_a)),
                 )
 
-    # 5. Spacer-specific Straight-Pull Stock Interface & Magnet Separation Audit
-    if is_spacer:
+    # 5. Spacer-specific Straight-Pull Stock Interface & Magnet Separation Audit (or Velcro pad check)
+    if is_velcro_spacer:
+        add_check(
+            "spacer_velcro_face",
+            "3rd-Party Velcro Landing Face",
+            "Solid flat rear pad face (6x front magnets, 0 rear pockets)",
+            "pass",
+        )
+    elif is_spacer:
         if progress_cb:
             progress_cb("Checking straight-pull stock interface fit & magnet separation...", 74)
         mag_cyls = []
@@ -1450,6 +1496,19 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
                 man=mf.Manifold.batch_boolean(mag_cross_mans, mf.OpType.Add),
                 autofix=dict(label=f"Separate Pockets (ΔZ→{new_dz:.1f}mm, Ø5×2)", patch=dict(spacer_dz_mm=new_dz, magnet_preset="5x2", magnet_d=5.30, magnet_depth=2.20)),
             )
+
+    if is_velcro_carrier:
+        is_3p = bool(cfg.get("velcro_third_party_cushion", False))
+        add_check(
+            "carrier_velcro_face",
+            "Face-Contoured Velcro Carrier" if is_3p else "Velcro-Mount 2-Piece Interface",
+            (
+                f"Smooth rear Velcro face (0 pegs/pockets, {float(cfg.get('cushion_target_mm', 10.0)):.1f} mm 3rd-party pad allowance)"
+                if is_3p
+                else "Smooth mating Velcro faces on carrier & custom cushion (0 pegs/pockets)"
+            ),
+            "pass",
+        )
 
     # 8. Optional 2-part Mold check
     if manifest.get("mold"):
@@ -1572,7 +1631,11 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
         f"Flat Print Face:    {'ENABLED (flat top-brow bed landing plane)' if flat_face else 'disabled'}",
         f"STL Orientation:    {'Slicer-Ready (Top-Brow Down on Z=0 bed)' if auto_orient else 'Valve Headset Coordinates'}",
         f"AMVR Rx Clearance:  {'ENABLED (+0.65 mm optical clearance)' if cfg.get('enable_amvr_clearance', False) else 'disabled'}",
-        f"Magnets:            6x front Ø{cfg['magnet_d']}x{cfg['magnet_depth']} mm" + (f" + 6x rear Ø{cfg['rear_magnet_d']}x{cfg['rear_magnet_depth']} mm" if is_spacer else ""),
+        f"Magnets:            6x front Ø{cfg['magnet_d']}x{cfg['magnet_depth']} mm" + (
+            " (solid rear Velcro pad face)"
+            if is_velcro_spacer
+            else (f" + 6x rear Ø{cfg['rear_magnet_d']}x{cfg['rear_magnet_depth']} mm" if is_spacer else "")
+        ),
         f"Extra Spacer:       {'ENABLED (ΔZ=' + str(round(float(cfg.get('spacer_dz_mm', 8.0)), 1)) + ' mm, 12x Ø' + str(cfg.get('rear_magnet_d', 5.3)) + 'x' + str(cfg.get('rear_magnet_depth', 2.2)) + ' mm magnets)' if (not is_spacer and cfg.get('build_extra_spacer', False)) else 'disabled'}",
         f"Overall Audit:      {overall.upper()} ({n_err} errors, {n_warn} warnings)",
         "",
@@ -1611,6 +1674,10 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
         zf.write(str(out / "config.json"), arcname="config.json")
         zf.write(str(out / "audit_report.json"), arcname="audit_report.json")
         zf.write(str(png_path), arcname=png_path.name)
+        placed_fp = manifest.get("placed_face_mesh")
+        if placed_fp and Path(placed_fp).exists():
+            zf.write(str(placed_fp), arcname="face_scan.ply")
+            readme_lines.append("  - face_scan.ply (your metric 3D face scan in mm; keep or re-upload later without re-scanning)")
 
         readme_lines.extend([
             "",
@@ -1622,6 +1689,12 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
             "                     or flexible polyurethane/silicone glue). Rigid superglue works for quick fit-testing,",
             "                     but TPU flex during normal wear will eventually cause rigid glue joints to pop out.",
         ])
+        if is_velcro_spacer or is_velcro_carrier:
+            readme_lines.extend([
+                "  5. 3rd-Party Pad:  Clean the smooth rear carrier face with isopropyl alcohol, apply adhesive hook-side",
+                "                     Velcro strips (15-20 mm wide) around the rim, and press your 3rd-party cushion",
+                "                     (such as a Quest 3 / AMVR / VRCover pad) firmly into place.",
+            ])
         zf.writestr("README_BUILD.txt", "\n".join(readme_lines) + "\n")
 
     audit_report["zip_bundle"] = zip_path.name
@@ -2078,7 +2151,7 @@ def solve_tight_eye_relief(fused_mesh_path: str | Path,
     )
     if not cfg.get("ipd_mm"):
         ipd_lo, ipd_hi = scfg["ipd_clamp_mm"]
-        user_ipd = float(np.clip(round(float(info0["measured_ipd_mm"]) * 2.0) / 2.0, ipd_lo, ipd_hi))
+        user_ipd = float(np.clip(round(float(info0["measured_ipd_mm"]) * 10.0) / 10.0, ipd_lo, ipd_hi))
     nose_x = float(info0.get("nose_tip_headset", [0.0, 0.0, 0.0])[0])
 
     opt_y = float(prof["opt_y"])

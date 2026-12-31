@@ -67,12 +67,15 @@ BSB_FACTORY_MAGNETS: list[dict[str, Any]] = [
     {"id": "inner_top_R", "x": -15.00, "y":  17.00, "z_face": 25.40, "z_back": 23.40},
 ]
 
-# Valve Index official 4x stepped magnetic gasket pins (from ValveSoftware/IndexHardware `index_hmd_facegasket.stp`)
+# Valve Index official 4x cylindrical magnetic pegs (from ValveSoftware/IndexHardware `index_hmd_facegasket.stp`)
+# Real OEM pegs measure OD = 6.88-7.00 mm (chamfered to 6.62 mm at tip), protruding to Z_front = 22.42 mm (top)
+# and 14.42 mm (bot). Using straight_peg=True with boss_r=3.35 mm (OD=6.70 mm) gives 0.15 mm/side FDM clearance
+# so the pegs drop cleanly into Valve's HMD sockets without binding, while leaving a 1.22 mm wall for 4 mm magnets.
 INDEX_FACTORY_MAGNETS: list[dict[str, Any]] = [
-    {"id": "top_L", "x":  23.00, "y":  38.00, "z_face": 22.42, "z_back": 19.42, "boss_r": 4.20},
-    {"id": "top_R", "x": -23.00, "y":  38.00, "z_face": 22.42, "z_back": 19.42, "boss_r": 4.20},
-    {"id": "bot_L", "x":  44.00, "y": -40.50, "z_face": 14.42, "z_back": 11.42, "boss_r": 4.20},
-    {"id": "bot_R", "x": -44.00, "y": -40.50, "z_face": 14.42, "z_back": 11.42, "boss_r": 4.20},
+    {"id": "top_L", "x":  23.00, "y":  38.00, "z_face": 22.42, "z_back": 14.66, "boss_r": 3.35, "straight_peg": True},
+    {"id": "top_R", "x": -23.00, "y":  38.00, "z_face": 22.42, "z_back": 14.66, "boss_r": 3.35, "straight_peg": True},
+    {"id": "bot_L", "x":  44.00, "y": -40.50, "z_face": 14.42, "z_back":  6.66, "boss_r": 3.35, "straight_peg": True},
+    {"id": "bot_R", "x": -44.00, "y": -40.50, "z_face": 14.42, "z_back":  6.66, "boss_r": 3.35, "straight_peg": True},
 ]
 
 _STEAM_FRAME_BROW_REF = np.array([
@@ -94,6 +97,86 @@ _STEAM_FRAME_CHEEK_REF = np.array([
     [46.5, -33.16, -1.05], [-46.5, -33.16, -1.05],
     [51.5, -31.54, -3.48], [-51.5, -31.54, -3.48],
 ], dtype=np.float64)
+
+def derive_brow_cheek_refs_from_grid(
+    grid_path: Path,
+    brow_xs: tuple[float, ...] = (5.0, 15.0, 25.0, 35.0, 45.0),
+    cheek_xs: tuple[float, ...] = (22.0, 30.0, 38.0, 46.0, 54.0),
+    brow_y_band: tuple[float, float] = (25.0, 55.0),
+    cheek_y_band: tuple[float, float] = (-47.0, -17.0),
+) -> tuple[np.ndarray, np.ndarray] | tuple[None, None]:
+    """Derive symmetric L/R brow & cheek reference points directly from a mating grid `.npz`."""
+    if not grid_path.is_file():
+        return None, None
+    data = np.load(grid_path)
+    xs = np.asarray(data["xs"], dtype=np.float64)
+    ys = np.asarray(data["ys"], dtype=np.float64)
+    zf = np.asarray(data["z_front"], dtype=np.float64)
+    ring = (np.asarray(data["outer_sdf"]) <= 0.0) & (np.asarray(data["eye_sdf"]) >= 0.0)
+    brow_pts: list[list[float]] = []
+    for ax in brow_xs:
+        col = int(np.argmin(np.abs(xs - ax)))
+        m = ring[:, col] & (ys >= brow_y_band[0]) & (ys <= brow_y_band[1])
+        if np.any(m):
+            ym = float(np.median(ys[m]))
+            zm = float(np.median(zf[m, col]))
+            brow_pts.append([ax, ym, zm])
+            brow_pts.append([-ax, ym, zm])
+    cheek_pts: list[list[float]] = []
+    for ax in cheek_xs:
+        col = int(np.argmin(np.abs(xs - ax)))
+        m = ring[:, col] & (ys >= cheek_y_band[0]) & (ys <= cheek_y_band[1])
+        if np.any(m):
+            ym = float(np.median(ys[m]))
+            zm = float(np.median(zf[m, col]))
+            cheek_pts.append([ax, ym, zm])
+            cheek_pts.append([-ax, ym, zm])
+    if not brow_pts or not cheek_pts:
+        return None, None
+    return np.array(brow_pts, dtype=np.float64), np.array(cheek_pts, dtype=np.float64)
+
+
+# Valve Index mating references derived from official index_mating_grid.npz (fallback if pack absent in WASM startup)
+_INDEX_BROW_REF, _INDEX_CHEEK_REF = derive_brow_cheek_refs_from_grid(
+    GEN_ROOT / "assets" / "index_cad" / "index_mating_grid.npz"
+)
+if _INDEX_BROW_REF is None or _INDEX_CHEEK_REF is None:
+    _INDEX_BROW_REF = np.array([
+        [5.0, 42.5, 15.89], [-5.0, 42.5, 15.89],
+        [15.0, 42.5, 15.23], [-15.0, 42.5, 15.23],
+        [25.0, 42.5, 13.91], [-25.0, 42.5, 13.91],
+        [35.0, 42.5, 11.94], [-35.0, 42.5, 11.94],
+        [45.0, 42.0, 9.31], [-45.0, 42.0, 9.31],
+    ], dtype=np.float64)
+    _INDEX_CHEEK_REF = np.array([
+        [25.0, -38.5, 11.68], [-25.0, -38.5, 11.68],
+        [33.0, -38.5, 10.31], [-33.0, -38.5, 10.31],
+        [41.0, -38.5, 8.51], [-41.0, -38.5, 8.51],
+        [49.0, -38.5, 6.32], [-49.0, -38.5, 6.32],
+        [57.0, -38.0, 3.73], [-57.0, -38.0, 3.73],
+    ], dtype=np.float64)
+
+
+# Quest 3 mating references derived from quest3_mating_grid.npz (fallback if pack absent)
+_Q3_BROW_REF, _Q3_CHEEK_REF = derive_brow_cheek_refs_from_grid(
+    GEN_ROOT / "assets" / "quest3_cad" / "quest3_mating_grid.npz"
+)
+if _Q3_BROW_REF is None or _Q3_CHEEK_REF is None:
+    _Q3_BROW_REF = np.array([
+        [5.0, 39.50, 9.87], [-5.0, 39.50, 9.87],
+        [15.0, 39.25, 9.13], [-15.0, 39.25, 9.13],
+        [25.0, 39.25, 7.75], [-25.0, 39.25, 7.75],
+        [35.0, 38.75, 5.96], [-35.0, 38.75, 5.96],
+        [45.0, 37.50, 4.01], [-45.0, 37.50, 4.01],
+    ], dtype=np.float64)
+    _Q3_CHEEK_REF = np.array([
+        [22.0, -38.75, 6.21], [-22.0, -38.75, 6.21],
+        [30.0, -39.25, 5.21], [-30.0, -39.25, 5.21],
+        [38.0, -38.75, 4.06], [-38.0, -38.75, 4.06],
+        [46.0, -37.75, 2.89], [-46.0, -37.75, 2.89],
+        [54.0, -35.25, 1.80], [-54.0, -35.25, 1.80],
+    ], dtype=np.float64)
+
 
 # Bigscreen Beyond official Cushion Slim / Support Plate mating contact points (Studio Canonical Frame)
 _BSB_BROW_REF = np.array([
@@ -152,7 +235,7 @@ def _make_bsb_scene_layers(
             "alpha": 1.0,
             "visible": True,
             "polygon_offset": True,
-            "linked_ids": ["ref_visor", "ref_lens_L", "ref_lens_R"],
+            "linked_ids": ["ref_visor"],
             "role": "headset",
         },
         {
@@ -168,11 +251,13 @@ def _make_bsb_scene_layers(
         {
             "id": "ref_lens_L",
             "asset": f"bsb/{optic_prefix}_optic_L_preview.ply?v=1",
-            "label": None,
+            "label": "Lenses",
+            "swatch": "#38bdf8",
             "color": [0.22, 0.74, 0.97],
             "alpha": 1.0,
             "visible": True,
             "ipd_slide": "L",
+            "linked_ids": ["ref_lens_R"],
             "role": "lens",
         },
         {
@@ -321,7 +406,7 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
                 "alpha": 1.0,
                 "visible": True,
                 "polygon_offset": True,
-                "linked_ids": ["ref_lens_L", "ref_lens_R", "ref_ets_L", "ref_ets_R"],
+                "linked_ids": ["ref_ets_L", "ref_ets_R"],
                 "role": "headset",
             },
             {
@@ -346,11 +431,13 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
             {
                 "id": "ref_lens_L",
                 "asset": "valve/core/ETS__05_preview.ply?v=2",
-                "label": None,
+                "label": "Lenses",
+                "swatch": "#e2e8f0",
                 "color": [1.0, 1.0, 1.0],
                 "alpha": 1.0,
                 "visible": True,
                 "ipd_slide": "L",
+                "linked_ids": ["ref_lens_R"],
                 "role": "lens",
             },
             {
@@ -719,7 +806,8 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
         "brand": "valve",
         "family": "valve",
         "engine": "conformal_closed_loop",
-        "coming_soon": True,
+        "coming_soon": False,
+        "experimental": True,
         "pack": "index_cad",
         "topology": "closed_loop",
         "mount_type": "magnetic",
@@ -727,9 +815,44 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
         "supported_modes": ["custom_1piece_tpu", "custom_face"],
         "default_mode": "custom_1piece_tpu",
         "zip_prefix": "Custom Valve Index",
-        "preview_asset": None,
-        "cad_credit": "Valve Index support coming soon.",
-        "scene_layers": [],
+        "preview_asset": "index/index_mounts_preview.ply?v=1",
+        "cad_credit": "Magnetic mount coordinates derived from Valve's official ValveSoftware/IndexHardware CAD (CC BY-NC-SA 4.0); parametric canted lens reference (Experimental: physically untested).",
+        "scene_layers": [
+            {
+                "id": "ref_headset",
+                "asset": "index/index_mounts_preview.ply?v=1",
+                "label": "Magnet Mounts",
+                "color": [0.74, 0.78, 0.83],
+                "swatch": "#94a3b8",
+                "alpha": 1.0,
+                "visible": True,
+                "polygon_offset": True,
+                "linked_ids": [],
+                "role": "headset",
+            },
+            {
+                "id": "ref_lens_L",
+                "asset": "index/index_lens_L_preview.ply?v=3",
+                "label": "Lenses",
+                "swatch": "#38bdf8",
+                "color": [0.64, 0.84, 0.96],
+                "alpha": 1.0,
+                "visible": True,
+                "ipd_slide": "L",
+                "linked_ids": ["ref_lens_R"],
+                "role": "lens",
+            },
+            {
+                "id": "ref_lens_R",
+                "asset": "index/index_lens_R_preview.ply?v=3",
+                "label": None,
+                "color": [0.64, 0.84, 0.96],
+                "alpha": 1.0,
+                "visible": True,
+                "ipd_slide": "R",
+                "role": "lens",
+            },
+        ],
         "conformal_spec": {
             "grid_file": "index_mating_grid.npz",
             "z_front_mode": "grid",
@@ -750,10 +873,21 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
                 "rigid_split_follows_flare": True,
             },
         },
-        "obstacles": [],
-        "lens_plane_z": 10.0,
-        "barrel_front_z": 10.0,
-        "opt_y": 0.0,
+        "obstacles": [
+            {
+                "id": "optics",
+                "kind": "optics",
+                "label": "Valve Index Canted Lenses",
+                "asset_L": "index_optic_L.stl",
+                "mirror_R": True,
+                "ipd_slide": True,
+                "warn_clearance_mm": 2.5,
+                "fail_clearance_mm": 0.0,
+            },
+        ],
+        "lens_plane_z": 14.0,
+        "barrel_front_z": 14.0,
+        "opt_y": 3.5,
         "nominal_ipd_mm": 64.0,
         "adjustable_ipd": True,
         "default_eye_relief_mm": 15.0,
@@ -765,12 +899,13 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
         "default_spacer_dz_mm": 6.0,
         "spacer_min_mm": 2.0,
         "spacer_max_mm": 16.0,
-        "default_magnet_preset": "5x3",
-        "default_spacer_magnet_preset": "5x2",
-        "default_open_nose_cutout": False,
+        "default_magnet_preset": "4x3_stack",
+        "default_spacer_magnet_preset": "4x2_stack",
+        "default_open_nose_cutout": True,
         "magnet_presets": {
-            "5x3": {"label": "Ø5×3 mm (standard)", "magnet_d": 5.30, "magnet_depth": 3.20},
-            "5x2": {"label": "Ø5×2 mm (slim)", "magnet_d": 5.30, "magnet_depth": 2.20},
+            "4x3_stack": {"label": "Ø4×3 mm ×2 stack (6 mm deep, Ø7 mm peg)", "magnet_d": 4.25, "magnet_depth": 6.20},
+            "3_16_oem": {"label": "Ø4.76 mm (3/16\") ×2-3 stack (7.8 mm Valve OEM)", "magnet_d": 5.00, "magnet_depth": 7.80},
+            "4x2_stack": {"label": "Ø4×2 mm ×3 stack (6 mm deep, Ø7 mm peg)", "magnet_d": 4.25, "magnet_depth": 6.20},
         },
         "capabilities": {
             "amvr_clearance": False,
@@ -785,17 +920,17 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
             "wide_forehead_carrier": True,
         },
         "sweet_spot": {
-            "brow_ref": _STEAM_FRAME_BROW_REF,
-            "cheek_ref": _STEAM_FRAME_CHEEK_REF,
+            "brow_ref": _INDEX_BROW_REF,
+            "cheek_ref": _INDEX_CHEEK_REF,
             "brow_y_band": (25.0, 55.0),
             "cheek_y_band": (-47.0, -17.0),
             "target_diff_mm": -2.0,
             "min_depth_guard_mm": 10.0,
             "min_depth_rec_mm": 11.5,
-            "lens_radius_mm": 24.0,
-            "lens_rim_z0": 10.0,
+            "lens_radius_mm": 22.5,
+            "lens_rim_z0": 14.0,
             "lens_rim_ky": 0.0,
-            "lens_rim_y0": 0.0,
+            "lens_rim_y0": 3.5,
             "lens_rim_kx": 0.0,
             "lens_rim_x0": 32.0,
         },
@@ -868,12 +1003,14 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
         "opt_y": 0.0,
         "nominal_ipd_mm": 64.0,
         "adjustable_ipd": True,
-        "default_eye_relief_mm": 15.0,
-        "eye_relief_min_mm": 10.0,
+        "default_eye_relief_mm": 14.0,
+        "eye_relief_min_mm": 8.0,
         "eye_relief_max_mm": 24.0,
-        "recommended_er_min_mm": 12.0,
+        "recommended_er_min_mm": 10.0,
         "recommended_er_max_mm": 20.0,
         "default_cushion_target_mm": 8.5,
+        "default_cushion_mount_type": "magnets",
+        "default_cushion_magnet_preset": "5x3",
         "default_spacer_dz_mm": 6.0,
         "spacer_min_mm": 2.0,
         "spacer_max_mm": 16.0,
@@ -977,12 +1114,14 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
         "opt_y": 0.0,
         "nominal_ipd_mm": 63.0,
         "adjustable_ipd": True,
-        "default_eye_relief_mm": 15.0,
-        "eye_relief_min_mm": 10.0,
+        "default_eye_relief_mm": 14.0,
+        "eye_relief_min_mm": 8.0,
         "eye_relief_max_mm": 24.0,
-        "recommended_er_min_mm": 12.0,
+        "recommended_er_min_mm": 10.0,
         "recommended_er_max_mm": 20.0,
         "default_cushion_target_mm": 8.5,
+        "default_cushion_mount_type": "magnets",
+        "default_cushion_magnet_preset": "5x3",
         "default_spacer_dz_mm": 6.0,
         "spacer_min_mm": 2.0,
         "spacer_max_mm": 16.0,
@@ -1050,12 +1189,12 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
         "supported_modes": ["custom_face"],
         "default_mode": "custom_face",
         "zip_prefix": "Custom Quest 3",
-        "preview_asset": "quest3/quest3_headset_preview.ply?v=9",
-        "cad_credit": "Temporary local Quest 3 reference preview mesh (pending source credit verification). Custom 2-piece rigid clip-in interface generator coming soon.",
+        "preview_asset": "quest3/quest3_headset_preview.ply?v=16",
+        "cad_credit": "Meta Quest 3 reference preview mesh & physically test-fitted 2-piece magnetic clip-in carrier (test-print the included quick Clip Test Ring first to confirm filament tolerance).",
         "scene_layers": [
             {
                 "id": "ref_headset",
-                "asset": "quest3/quest3_headset_preview.ply?v=9",
+                "asset": "quest3/quest3_headset_preview.ply?v=16",
                 "label": "Headset",
                 "color": [0.24, 0.28, 0.36],
                 "swatch": "#64748b",
@@ -1067,7 +1206,7 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
             },
             {
                 "id": "ref_clip_flange",
-                "asset": "quest3/quest3_clip_flange.stl?v=1",
+                "asset": "quest3/quest3_clip_flange.stl?v=10",
                 "label": "Clip Flange",
                 "color": [0.0, 0.77, 0.63],
                 "swatch": "#00c5a0",
@@ -1090,20 +1229,68 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
                 "max_cheek_flare_mm": 6.0,
                 "flare_start_t": 0.16,
                 "rigid_split_follows_flare": True,
+                # Measured inner Quest 3 strap-arm X bounds (rear cushion plane Z ~ -32 mm to Z ~ -45 mm)
+                # Keeps temple flare safely inside rigid strap arms while leaving the full cushion flange unclipped.
+                "strap_arm_keepout": {
+                    "y_samples_mm": [2.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 42.0],
+                    "x_front_mm": [85.5, 83.8, 82.0, 82.2, 81.6, 80.9, 80.5, 84.0],
+                    "x_rear_mm": [92.0, 84.3, 83.5, 83.1, 82.5, 81.8, 81.6, 83.5],
+                    "margin_mm": 1.8,
+                    "fade_mm": 5.0,
+                },
             },
         },
-        "obstacles": [],
-        "lens_plane_z": 10.0,
-        "barrel_front_z": 10.0,
+        "obstacles": [
+            {
+                "id": "optics",
+                "kind": "optics",
+                "label": "Quest 3 Pancake Lenses",
+                "asset_L": "quest3_optic_L.stl",
+                "mirror_R": True,
+                "ipd_slide": True,
+                "check_face": True,
+                "check_cushion": True,
+                "face_min_mm": 0.0,
+                "cushion_min_mm": 0.0,
+                "severity": "error",
+            },
+            {
+                "id": "nose_chassis",
+                "kind": "nose_shell",
+                "label": "Quest 3 Hard Visor & Nose Bridge",
+                "asset": "quest3_chassis_collider.stl",
+                "ipd_slide": False,
+                "check_face": True,
+                "check_cushion": False,
+                "face_min_mm": 0.0,
+                "severity": "error",
+            },
+            {
+                "id": "proximity_sensor",
+                "kind": "proximity_sensor",
+                "label": "Quest 3 Center Proximity Sensor",
+                "asset": "quest3_prox_sensor.stl",
+                "ipd_slide": False,
+                "check_face": False,
+                "check_cushion": True,
+                "face_min_mm": 0.0,
+                "cushion_min_mm": 0.0,
+                "severity": "error",
+            },
+        ],
+        "lens_plane_z": 6.5,
+        "barrel_front_z": 6.5,
         "opt_y": 0.0,
         "nominal_ipd_mm": 64.0,
         "adjustable_ipd": True,
         "default_eye_relief_mm": 15.0,
-        "eye_relief_min_mm": 10.0,
+        "eye_relief_min_mm": 8.0,
         "eye_relief_max_mm": 24.0,
-        "recommended_er_min_mm": 12.0,
-        "recommended_er_max_mm": 20.0,
+        "recommended_er_min_mm": 11.0,
+        "recommended_er_max_mm": 21.0,
         "default_cushion_target_mm": 8.5,
+        "default_cushion_mount_type": "magnets",
+        "default_cushion_magnet_preset": "5x3",
         "default_spacer_dz_mm": 6.0,
         "spacer_min_mm": 2.0,
         "spacer_max_mm": 16.0,
@@ -1115,7 +1302,8 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
             "amvr_clearance": False,
             "nose_flaps": False,
             "nose_blocker": False,
-            "open_nose_cutout": True,
+            "open_nose_cutout": False,
+            "open_nose_only": True,
             "mjf_hollow": False,
             "eye_tracking_keepout": False,
             "custom_spacer": False,
@@ -1124,15 +1312,15 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
             "wide_forehead_carrier": True,
         },
         "sweet_spot": {
-            "brow_ref": _STEAM_FRAME_BROW_REF,
-            "cheek_ref": _STEAM_FRAME_CHEEK_REF,
+            "brow_ref": _Q3_BROW_REF,
+            "cheek_ref": _Q3_CHEEK_REF,
             "brow_y_band": (25.0, 55.0),
             "cheek_y_band": (-47.0, -17.0),
             "target_diff_mm": -2.0,
             "min_depth_guard_mm": 10.0,
             "min_depth_rec_mm": 11.5,
-            "lens_radius_mm": 23.0,
-            "lens_rim_z0": 10.0,
+            "lens_radius_mm": 25.0,
+            "lens_rim_z0": 6.46,
             "lens_rim_ky": 0.0,
             "lens_rim_y0": 0.0,
             "lens_rim_kx": 0.0,
@@ -1194,12 +1382,14 @@ HEADSET_PROFILES: dict[str, dict[str, Any]] = {
         "opt_y": 0.0,
         "nominal_ipd_mm": 63.0,
         "adjustable_ipd": True,
-        "default_eye_relief_mm": 15.0,
-        "eye_relief_min_mm": 10.0,
+        "default_eye_relief_mm": 14.0,
+        "eye_relief_min_mm": 8.0,
         "eye_relief_max_mm": 24.0,
-        "recommended_er_min_mm": 12.0,
+        "recommended_er_min_mm": 10.0,
         "recommended_er_max_mm": 20.0,
         "default_cushion_target_mm": 8.5,
+        "default_cushion_mount_type": "magnets",
+        "default_cushion_magnet_preset": "5x3",
         "default_spacer_dz_mm": 6.0,
         "spacer_min_mm": 2.0,
         "spacer_max_mm": 16.0,
@@ -1824,11 +2014,11 @@ def public_headset_profiles() -> dict[str, dict[str, Any]]:
         flare = (p.get("conformal_spec") or {}).get("carrier_flare_spec")
         if flare:
             d["carrier_flare_spec"] = flare
-        # Mark Bigscreen Beyond 1/2/2e as experimental (yellow) until physically tested by community testers
+        # Mark Bigscreen Beyond 1/2/2e as experimental (yellow) for v2.5
         if d.get("brand") == "bsb":
             d["experimental"] = True
-        # Hold Meta & Pico as Coming Soon with preview meshes disabled while CAD assets stay staged for later
-        if d.get("brand") in ("meta", "pico"):
+        # Hold Meta, Pico & Valve Index as Coming Soon with preview meshes disabled for v2.5
+        if d.get("brand") in ("meta", "pico") or hid == "valve_index":
             d["coming_soon"] = True
             d["experimental"] = False
             d["preview_asset"] = None

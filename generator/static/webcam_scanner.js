@@ -13,7 +13,13 @@
  * Zero camera frames ever leave browser RAM; stream tracks stop the instant capture ends.
  */
 
-import { measureThirdEyeBall, contactAnchoredBrowDz } from "./third_eye_solver.js?v=20261224by";
+import {
+  measureThirdEyeBall,
+  contactAnchoredBrowDz,
+  undistortNorm,
+  prewarmQRBasis,
+  fuseStreamingThirdEyePoses,
+} from "./third_eye_solver.js?v=20261227a";
 
 const MEDIAPIPE_VERSION = "0.10.18";
 // Exact pinned immutable upstream module (matches path-scoped CSP; no mutable +esm rebundle)
@@ -35,33 +41,138 @@ const IRIS_RING_POLAR_DEG = 27.0; // Concentric U-groove iris ring at 27.0 deg p
 const IRIS_RING_COS_POLAR = Math.cos((IRIS_RING_POLAR_DEG * Math.PI) / 180.0);
 const IRIS_RING_MID_CHORD_RATIO = 0.448; // 3D mid-groove chord / outer diameter ratio (~17.92 / 40.00 mm; ~0.464 apparent at 50 cm)
 
-// Guided 3-shot multi-distance Step 1 forehead card calibration targets
+// Gullstrand #1 exact schematic eye & monitor-preview gaze geometry (100% parity with webcam_reconstruct.py)
+const EYE_ROTATION_CENTER_OFFSET_MM = 10.4463;
+const CORNEAL_CURVATURE_ROT_OFFSET_MM = 5.8000;
+const CLINICAL_ANGLE_KAPPA_DEG = 5.0;
+const SCREEN_PREVIEW_VERTICAL_OFFSET_MM = 165.0;
+
+/**
+ * Convert 3D near dark-entrance-pupil baseline to Far VR IPD under the active gaze mode:
+ *   - "far": Parallel far gaze (0.0 mm vergence).
+ *   - "screen" / "auto": Monitor preview gaze (~165 mm below top-bezel webcam) with 3D slant distance,
+ *     downward gaze lever foreshortening cos(alpha), and Gullstrand #1 clinical Angle Kappa conversion
+ *     from dark anatomical pupil center to visual-axis / corneal-reflex Far IPD.
+ *   - "lens": Direct convergence onto the physical camera lens pinhole (10.4463 mm rotation-center offset).
+ */
+export function nearToFarIpdForGaze(nearIpdMm, zEpMm, gazeMode = "lens") {
+  const nearVal = Number(nearIpdMm);
+  if (!Number.isFinite(nearVal)) return null;
+  const mode = String(gazeMode || "lens").trim().toLowerCase();
+  if (mode === "far") return nearVal;
+  const zEp = Math.max(Number(zEpMm) || 450.0, 180.0);
+  if (mode === "screen" || mode === "auto") {
+    const dScreen = Math.hypot(zEp, SCREEN_PREVIEW_VERTICAL_OFFSET_MM);
+    const cosAlpha = zEp / dScreen;
+    const kappaRad = (CLINICAL_ANGLE_KAPPA_DEG * Math.PI) / 180.0;
+    const vergMult = 1.0 + (EYE_ROTATION_CENTER_OFFSET_MM * Math.cos(kappaRad)) / dScreen;
+    const kappaShiftMm =
+      2.0 *
+      Math.max(0.0, EYE_ROTATION_CENTER_OFFSET_MM * cosAlpha - CORNEAL_CURVATURE_ROT_OFFSET_MM) *
+      Math.sin(kappaRad);
+    return nearVal * vergMult - kappaShiftMm;
+  }
+  return nearVal * (1.0 + EYE_ROTATION_CENTER_OFFSET_MM / zEp);
+}
+
+// Guided 3-shot multi-distance Step 1 forehead calibration targets (narrow +-4% lean stops prevent AF/perspective drift)
 const CARD_SHOT_TARGETS = [
   {
     id: "normal",
     short: "1. Normal",
     tabShort: "Normal",
     scale: 1.00,
-    label: "HOLD TOP EDGE · LOOK NATURALLY AT SCREEN",
-    prompt: "Shot 1/3 (Normal): Hold card by TOP edge, look naturally at the screen or webcam & hold steady...",
+    label: "HOLD TOP EDGE · STARE AT THE THIRD EYE DOT ON SCREEN",
+    prompt: "Shot 1/3 (Normal): Hold tool by TOP edge, stare at the Third Eye dot on screen & hold steady...",
   },
   {
     id: "closer",
     short: "2. Closer",
     tabShort: "Closer",
-    scale: 1.15,
-    label: "LEAN ~10 CM CLOSER",
-    prompt: "Shot 2/3 (Closer): Lean ~10 cm closer to fill the larger oval & hold steady...",
+    scale: 1.06,
+    label: "LEAN ~3 CM SLIGHTLY CLOSER · STARE AT THE DOT ON SCREEN",
+    prompt: "Shot 2/3 (Closer): Lean ~3 cm slightly closer while staring at the dot on screen & hold steady...",
   },
   {
     id: "farther",
     short: "3. Back",
     tabShort: "Back",
-    scale: 0.87,
-    label: "LEAN ~10 CM BACK",
-    prompt: "Shot 3/3 (Back): Lean ~10 cm back to fit the smaller oval & hold steady...",
+    scale: 0.94,
+    label: "LEAN ~3 CM SLIGHTLY BACK · STARE AT THE DOT ON SCREEN",
+    prompt: "Shot 3/3 (Back): Lean ~3 cm slightly back while staring at the dot on screen & hold steady...",
   },
 ];
+
+// Client-side port of `webcam_reconstruct.py:WEBCAM_FOV_PRIORS` (nominal 16:9 HFOV deg, Brown-Conrady k1, prior weight)
+const WEBCAM_FOV_PRIORS = [
+  [/elgato.*facecam.*pro/i, "Elgato Facecam Pro", 82.0, -0.04, 0.35],
+  [/elgato.*facecam/i, "Elgato Facecam", 74.0, -0.02, 0.35],
+  [/mx\s*brio/i, "Logitech MX Brio", 78.0, -0.03, 0.25],
+  [/brio\s*4k|logitech\s*brio/i, "Logitech Brio", 78.0, -0.04, 0.20],
+  [/streamcam/i, "Logitech StreamCam", 70.0, -0.02, 0.30],
+  [/c930e|c930/i, "Logitech C930e", 82.0, -0.05, 0.30],
+  [/c922|c920|hd\s*pro\s*webcam/i, "Logitech C920/C922", 70.4, -0.03, 0.40],
+  [/c270/i, "Logitech C270", 52.0, -0.02, 0.35],
+  [/c505|c525/i, "Logitech C505/C525", 58.0, -0.02, 0.30],
+  [/razer.*kiyo.*pro/i, "Razer Kiyo Pro", 80.0, -0.05, 0.20],
+  [/razer.*kiyo/i, "Razer Kiyo", 72.0, -0.03, 0.35],
+  [/insta360\s*link/i, "Insta360 Link", 69.0, -0.02, 0.35],
+  [/obsbot.*tiny/i, "OBSBOT Tiny", 75.0, -0.03, 0.25],
+  [/lifecam\s*studio|lifecam\s*cinema/i, "Microsoft LifeCam", 66.0, -0.03, 0.35],
+  [/anker.*powerconf|ankerwork/i, "Anker PowerConf", 78.0, -0.04, 0.25],
+  [/studio\s*display/i, "Apple Studio Display", 78.0, -0.02, 0.20],
+  [/continuity\s*camera/i, "iPhone Continuity Camera", 68.0, -0.01, 0.25],
+  [/facetime\s*hd/i, "Apple FaceTime HD", 74.0, -0.02, 0.15],
+  [/front\s*camera|truedepth/i, "Mobile Front Camera", 68.0, -0.01, 0.15],
+];
+
+export function lookupWebcamPrior(deviceLabel, imgW = 1280, imgH = 720) {
+  const w = Math.max(Number(imgW) || 1280, 160);
+  const h = Math.max(Number(imgH) || 720, 120);
+  const label = String(deviceLabel || "").trim();
+  const aspect = w / h;
+  let hfovDeg = 70.0;
+  let k1 = 0.0;
+  let weight = 0.12;
+  let matched = "Generic Webcam (Auto-Calibrated)";
+
+  if (label) {
+    let hit = false;
+    for (const [rx, name, fov16x9, k1Val, wVal] of WEBCAM_FOV_PRIORS) {
+      if (rx.test(label)) {
+        hit = true;
+        matched = name;
+        const hfovRad16x9 = (fov16x9 * Math.PI) / 180.0;
+        if (aspect < 1.0) {
+          hfovDeg = (2.0 * Math.atan(Math.tan(0.5 * hfovRad16x9) * aspect) * 180.0) / Math.PI;
+        } else {
+          const scaleCrop = Math.min(aspect / (16.0 / 9.0), 1.0);
+          hfovDeg = (2.0 * Math.atan(Math.tan(0.5 * hfovRad16x9) * scaleCrop) * 180.0) / Math.PI;
+        }
+        k1 = k1Val;
+        weight = wVal;
+        break;
+      }
+    }
+    if (!hit && aspect < 1.0) {
+      const vfovRad = (68.0 * Math.PI) / 180.0;
+      hfovDeg = (2.0 * Math.atan(Math.tan(0.5 * vfovRad) * aspect) * 180.0) / Math.PI;
+      matched = "Portrait Camera (Auto-Calibrated)";
+    }
+  } else if (aspect < 1.0) {
+    const vfovRad = (68.0 * Math.PI) / 180.0;
+    hfovDeg = (2.0 * Math.atan(Math.tan(0.5 * vfovRad) * aspect) * 180.0) / Math.PI;
+  }
+
+  const fPx = (0.5 * w) / Math.tan((0.5 * hfovDeg * Math.PI) / 180.0);
+  return {
+    matchedProfile: matched,
+    hfovDegPrior: hfovDeg,
+    fPxPrior: fPx,
+    k1Prior: k1,
+    priorWeight: weight,
+  };
+}
 
 // Guided multi-pose targets (yaw in raw unmirrored camera deg: + = nose points image-right, - = image-left)
 // Ordered as smooth continuous sweeps: Center -> Left (1, 2, 3) -> Right (1, 2, 3) -> Up -> Down.
@@ -189,16 +300,16 @@ async function loadMediaPipe(api, onStatus) {
   return { landmarker, segmenter, delegate: faceLandmarkerDelegate || "CPU" };
 }
 
-/** Extract signed yaw & pitch (degrees) from MediaPipe's 4x4 facial transformation matrix (column-major). */
+/** Extract signed yaw & pitch (degrees) + OpenCV-frame 3D inter-eye unit vector from MediaPipe's 4x4 matrix. */
 function poseAnglesFromMatrix(matData, lmNorm = null) {
   if (!matData || matData.length < 16) return null;
-  // MediaPipe Tasks Vision outputs a column-major 4x4 matrix (m[8], m[9], m[10] = col 2 = +Z face normal)
-  // Fallback check: verify sign against 2D nose-vs-eyes offset so yaw sign is 100% consistent!
+  // MediaPipe Tasks Vision outputs a column-major 4x4 OpenGL matrix (+X right, +Y up, +Z toward cam).
+  // Column 0 = (m[0], m[1], m[2]) is +X head; Column 2 = (m[8], m[9], m[10]) is +Z face normal.
   let fx = matData[8];
   const fy = matData[9];
   const fz = matData[10];
-  if (Math.hypot(fx, fy, fz) < 0.2) {
-    // Row-major fallback just in case
+  const isColMajor = Math.hypot(fx, fy, fz) >= 0.2;
+  if (!isColMajor) {
     fx = matData[2];
   }
   let yawDeg = (Math.atan2(fx, Math.abs(fz) + 1e-6) * 180) / Math.PI;
@@ -206,12 +317,59 @@ function poseAnglesFromMatrix(matData, lmNorm = null) {
   if (lmNorm && lmNorm.length >= 264) {
     const noseX = lmNorm[4].x;
     const eyeMidX = 0.5 * (lmNorm[33].x + lmNorm[263].x);
-    // If nose is clearly shifted to one side (>0.015), ensure yawDeg sign matches nose shift
     if (Math.abs(noseX - eyeMidX) > 0.015 && (noseX - eyeMidX) * yawDeg < 0) {
       yawDeg = -yawDeg;
     }
   }
-  return { yawDeg, pitchDeg };
+  // RV-1 OpenGL -> OpenCV pinhole conversion: negate Y and Z on column 0 `(m[0], -m[1], -m[2])`
+  let eyeAxisCv = null;
+  if (isColMajor) {
+    const ex = Number(matData[0]);
+    const ey = -Number(matData[1]);
+    const ez = -Number(matData[2]);
+    const en = Math.hypot(ex, ey, ez);
+    if (Number.isFinite(en) && en > 0.2) {
+      eyeAxisCv = [ex / en, ey / en, ez / en];
+    }
+  }
+  return { yawDeg, pitchDeg, eyeAxisCv };
+}
+
+/**
+ * Exact 3D off-axis projective inter-eye baseline factor `hypot(ex - ez*xBarN, ey - ez*yBarN)` in OpenCV camera coords.
+ * Cancels off-axis camera parallax `X_m / Z_m * sin(yaw)` identically (`0.000 mm` error vs `1/cos(yaw)` `1-2 mm` bias).
+ */
+function computeOffAxisEyeBaselineDenom(xnOs, ynOs, xnOd, ynOd, cardPose) {
+  const dxN = xnOs - xnOd;
+  const dyN = ynOs - ynOd;
+  const dNorm = Math.hypot(dxN, dyN);
+  if (!(dNorm > 1e-6)) return 1.0;
+  const xBarN = 0.5 * (xnOs + xnOd);
+  const yBarN = 0.5 * (ynOs + ynOd);
+
+  let ex, ey, ez;
+  if (cardPose && Array.isArray(cardPose.eyeAxisCv) && cardPose.eyeAxisCv.length === 3) {
+    ex = cardPose.eyeAxisCv[0];
+    ey = cardPose.eyeAxisCv[1];
+    ez = cardPose.eyeAxisCv[2];
+    if (ex * dxN + ey * dyN < 0) {
+      ex = -ex;
+      ey = -ey;
+      ez = -ez;
+    }
+  } else {
+    const yawRad = ((cardPose?.yawDeg || 0) * Math.PI) / 180.0;
+    const cy = Math.cos(yawRad);
+    const sy = Math.sin(yawRad);
+    const uxE = dxN / dNorm;
+    const uyE = dyN / dNorm;
+    // When yawRad > 0 (nose shifts toward +X_cam), OS (+X_cam) swings deeper into +Z_cam (+sin(yaw))
+    const sgnX = dxN >= 0 ? 1.0 : -1.0;
+    ex = cy * uxE;
+    ey = cy * uyE;
+    ez = sy * sgnX;
+  }
+  return Math.max(0.75, Math.hypot(ex - ez * xBarN, ey - ez * yBarN));
 }
 
 /** Fallback geometric yaw/pitch from 2D landmarks if matrix isn't available. */
@@ -227,6 +385,246 @@ function poseAnglesFromLandmarks(lm) {
   return { yawDeg, pitchDeg };
 }
 
+/**
+ * 22 rigid un-occluded mid-face anchors in the canonical GNM v4 head frame (mm, centered at the neutral pupil
+ * midpoint - identical zero-pitch coordinate frame to `FOREHEAD_DZ_TABLE`).
+ * Excludes all forehead/brow landmarks (occluded by the 40 mm Third Eye ball, ID-1 card, and fingers during Step 1)
+ * and all mobile lower-jaw/mouth landmarks (`y >= -49.15 mm` subnasale).
+ * Format: [mpIdx, xMm, yMm, zMm, weight].
+ */
+const MIDFACE_GNM_ANCHORS = Object.freeze([
+  [33, -43.83, -3.04, -9.38, 1.40],
+  [133, -18.38, -3.79, -4.19, 1.50],
+  [362, 18.47, -3.82, -4.16, 1.50],
+  [263, 43.85, -3.10, -9.45, 1.40],
+  [168, 0.06, 2.62, 8.38, 1.50],
+  [6, 0.07, -11.27, 15.53, 1.50],
+  [197, 0.07, -22.14, 23.94, 1.20],
+  [195, 0.06, -26.98, 27.74, 1.10],
+  [5, 0.12, -30.48, 29.90, 1.00],
+  [4, 0.11, -34.67, 31.34, 0.90],
+  [1, 0.02, -39.87, 30.54, 0.90],
+  [2, 0.05, -49.15, 17.15, 1.00],
+  [98, -16.76, -47.87, 8.16, 1.10],
+  [327, 16.85, -47.85, 8.19, 1.10],
+  [205, -37.85, -43.99, 3.03, 0.90],
+  [425, 37.89, -44.05, 2.96, 0.90],
+  [36, -28.49, -36.74, 4.67, 1.00],
+  [266, 28.54, -36.86, 4.61, 1.00],
+  [123, -62.49, -34.82, -20.05, 0.80],
+  [352, 62.62, -34.95, -20.10, 0.80],
+  [93, -72.00, -40.33, -62.37, 0.65],
+  [323, 71.96, -40.49, -62.51, 0.65],
+]);
+
+/** Solve a 6x6 symmetric positive-definite linear system `A * x = b` via Gaussian elimination with partial pivoting. */
+function solveLinear6x6(A, b) {
+  const M = new Float64Array(42);
+  for (let r = 0; r < 6; r++) {
+    for (let c = 0; c < 6; c++) M[r * 7 + c] = A[r * 6 + c];
+    M[r * 7 + 6] = b[r];
+  }
+  for (let col = 0; col < 6; col++) {
+    let piv = col;
+    let maxV = Math.abs(M[col * 7 + col]);
+    for (let r = col + 1; r < 6; r++) {
+      const v = Math.abs(M[r * 7 + col]);
+      if (v > maxV) {
+        maxV = v;
+        piv = r;
+      }
+    }
+    if (!(maxV > 1e-12)) return null;
+    if (piv !== col) {
+      for (let c = col; c < 7; c++) {
+        const tmp = M[col * 7 + c];
+        M[col * 7 + c] = M[piv * 7 + c];
+        M[piv * 7 + c] = tmp;
+      }
+    }
+    const diag = M[col * 7 + col];
+    for (let r = col + 1; r < 6; r++) {
+      const f = M[r * 7 + col] / diag;
+      if (f === 0) continue;
+      for (let c = col; c < 7; c++) M[r * 7 + c] -= f * M[col * 7 + c];
+    }
+  }
+  const x = new Float64Array(6);
+  for (let r = 5; r >= 0; r--) {
+    let s = M[r * 7 + 6];
+    for (let c = r + 1; c < 6; c++) s -= M[r * 7 + c] * x[c];
+    x[r] = s / M[r * 7 + r];
+  }
+  return x;
+}
+
+/**
+ * Exact intrinsics-aware (`f, cx, cy, k1`), forehead-occlusion-immune 6-DoF GNM mid-face PnP head pose solver.
+ * Eliminates MediaPipe `FaceGeometry`'s hardcoded 63 deg VFOV (`91.7 deg` HFOV at 16:9) perspective/viewing-ray
+ * pitch slope across Step-1 multi-distance shots and ignores occluded forehead/brow landmarks.
+ * Gracefully returns `null` if `lmPx` is synthetic/incomplete so callers fall back to `cardPose`.
+ */
+export function solveMidfaceHeadPose(lmPx, camEye, anchors = MIDFACE_GNM_ANCHORS) {
+  if (!Array.isArray(lmPx) || lmPx.length < 468 || !camEye || !(camEye.f > 50)) return null;
+  const anc = Array.isArray(anchors) && anchors.length >= 16 ? anchors : MIDFACE_GNM_ANCHORS;
+  const p33 = lmPx[33];
+  const p263 = lmPx[263];
+  const p168 = lmPx[168];
+  const p2 = lmPx[2];
+  if (!p33 || !p263 || !p168 || !p2) return null;
+  const eyeSpanPx = Math.hypot(p263[0] - p33[0], p263[1] - p33[1]);
+  const midHeightPx = Math.hypot(p2[0] - p168[0], p2[1] - p168[1]);
+  // Reject degenerate/synthetic landmark arrays (e.g. harnesses that only populate eye/brow landmarks)
+  if (!(eyeSpanPx >= 24.0) || !(midHeightPx >= 0.22 * eyeSpanPx) || midHeightPx > 1.35 * eyeSpanPx) {
+    return null;
+  }
+
+  const N = anc.length;
+  const ux = new Float64Array(N);
+  const uy = new Float64Array(N);
+  let c2x = 0, c2y = 0;
+  let c3x = 0, c3y = 0, c3z = 0;
+  for (let i = 0; i < N; i++) {
+    const a = anc[i];
+    const pt = lmPx[a[0]];
+    if (!pt || !Number.isFinite(pt[0] + pt[1])) return null;
+    const [xn, yn] = undistortNorm(camEye, pt[0], pt[1]);
+    ux[i] = xn;
+    uy[i] = yn;
+    c2x += xn;
+    c2y += yn;
+    c3x += a[1];
+    c3y += a[2];
+    c3z += a[3];
+  }
+  c2x /= N; c2y /= N;
+  c3x /= N; c3y /= N; c3z /= N;
+
+  let sp2Sq = 0, sp3Sq = 0;
+  for (let i = 0; i < N; i++) {
+    const a = anc[i];
+    const dx2 = ux[i] - c2x, dy2 = uy[i] - c2y;
+    const dx3 = a[1] - c3x, dy3 = a[2] - c3y;
+    sp2Sq += dx2 * dx2 + dy2 * dy2;
+    sp3Sq += dx3 * dx3 + dy3 * dy3;
+  }
+  const sp2 = Math.sqrt(sp2Sq / N);
+  const sp3 = Math.sqrt(sp3Sq / N);
+  if (!(sp2 > 1e-4)) return null;
+  const z0 = Math.max(160.0, Math.min(1600.0, sp3 / sp2));
+
+  // Frontal pose in OpenCV camera coords (+X right, +Y down, +Z into scene): R = diag(1, -1, -1)
+  let r00 = 1, r01 = 0, r02 = 0;
+  let r10 = 0, r11 = -1, r12 = 0;
+  let r20 = 0, r21 = 0, r22 = -1;
+  let tx = c2x * z0 - c3x;
+  let ty = c2y * z0 + c3y;
+  let tz = z0 + c3z;
+
+  const JtJ = new Float64Array(36);
+  const Jtr = new Float64Array(6);
+  for (let it = 0; it < 6; it++) {
+    JtJ.fill(0);
+    Jtr.fill(0);
+    for (let i = 0; i < N; i++) {
+      const a = anc[i];
+      const px = a[1], py = a[2], pz = a[3], wi = a[4];
+      const X = r00 * px + r01 * py + r02 * pz + tx;
+      const Y = r10 * px + r11 * py + r12 * pz + ty;
+      const Z = Math.max(50.0, r20 * px + r21 * py + r22 * pz + tz);
+      const iz = 1.0 / Z;
+      const iz2 = iz * iz;
+      const rx = wi * (X * iz - ux[i]);
+      const ry = wi * (Y * iz - uy[i]);
+
+      const jx0 = wi * (-X * Y * iz2);
+      const jx1 = wi * (1.0 + X * X * iz2);
+      const jx2 = wi * (-Y * iz);
+      const jx3 = wi * iz;
+      const jx5 = wi * (-X * iz2);
+
+      const jy0 = wi * (-(1.0 + Y * Y * iz2));
+      const jy1 = wi * (X * Y * iz2);
+      const jy2 = wi * (X * iz);
+      const jy4 = wi * iz;
+      const jy5 = wi * (-Y * iz2);
+
+      const jx = [jx0, jx1, jx2, jx3, 0.0, jx5];
+      const jy = [jy0, jy1, jy2, 0.0, jy4, jy5];
+      for (let r = 0; r < 6; r++) {
+        Jtr[r] += jx[r] * rx + jy[r] * ry;
+        for (let c = r; c < 6; c++) {
+          JtJ[r * 6 + c] += jx[r] * jx[c] + jy[r] * jy[c];
+        }
+      }
+    }
+    for (let r = 0; r < 6; r++) {
+      for (let c = 0; c < r; c++) JtJ[r * 6 + c] = JtJ[c * 6 + r];
+    }
+    JtJ[0] += 1e-4; JtJ[7] += 1e-4; JtJ[14] += 1e-4;
+    JtJ[21] += 1e-7; JtJ[28] += 1e-7; JtJ[35] += 1e-7;
+
+    const negJtr = new Float64Array(6);
+    for (let k = 0; k < 6; k++) negJtr[k] = -Jtr[k];
+    const dx = solveLinear6x6(JtJ, negJtr);
+    if (!dx) return null;
+
+    // Exact Rodrigues left-update dR = exp([w]_x)
+    const wx = dx[0], wy = dx[1], wz = dx[2];
+    const th = Math.hypot(wx, wy, wz);
+    let d00 = 1, d01 = -wz, d02 = wy;
+    let d10 = wz, d11 = 1, d12 = -wx;
+    let d20 = -wy, d21 = wx, d22 = 1;
+    if (th > 1e-8) {
+      const kx = wx / th, ky = wy / th, kz = wz / th;
+      const ct = Math.cos(th), st = Math.sin(th), vt = 1.0 - ct;
+      d00 = ct + kx * kx * vt;      d01 = kx * ky * vt - kz * st; d02 = kx * kz * vt + ky * st;
+      d10 = ky * kx * vt + kz * st; d11 = ct + ky * ky * vt;      d12 = ky * kz * vt - kx * st;
+      d20 = kz * kx * vt - ky * st; d21 = kz * ky * vt + kx * st; d22 = ct + kz * kz * vt;
+    }
+    const n00 = d00 * r00 + d01 * r10 + d02 * r20;
+    const n01 = d00 * r01 + d01 * r11 + d02 * r21;
+    const n02 = d00 * r02 + d01 * r12 + d02 * r22;
+    const n10 = d10 * r00 + d11 * r10 + d12 * r20;
+    const n11 = d10 * r01 + d11 * r11 + d12 * r21;
+    const n12 = d10 * r02 + d11 * r12 + d12 * r22;
+    const n20 = d20 * r00 + d21 * r10 + d22 * r20;
+    const n21 = d20 * r01 + d21 * r11 + d22 * r21;
+    const n22 = d20 * r02 + d21 * r12 + d22 * r22;
+    r00 = n00; r01 = n01; r02 = n02;
+    r10 = n10; r11 = n11; r12 = n12;
+    r20 = n20; r21 = n21; r22 = n22;
+
+    const ntx = d00 * tx + d01 * ty + d02 * tz + dx[3];
+    const nty = d10 * tx + d11 * ty + d12 * tz + dx[4];
+    const ntz = d20 * tx + d21 * ty + d22 * tz + dx[5];
+    tx = ntx; ty = nty; tz = ntz;
+
+    if (th < 1e-5 && Math.hypot(dx[3], dx[4], dx[5]) < 1e-3) break;
+  }
+
+  if (!(tz >= 120.0 && tz <= 2000.0) || !(r22 < -0.15)) return null;
+  let sqErr = 0;
+  for (let i = 0; i < N; i++) {
+    const a = anc[i];
+    const X = r00 * a[1] + r01 * a[2] + r02 * a[3] + tx;
+    const Y = r10 * a[1] + r11 * a[2] + r12 * a[3] + ty;
+    const Z = Math.max(50.0, r20 * a[1] + r21 * a[2] + r22 * a[3] + tz);
+    const ex = X / Z - ux[i];
+    const ey = Y / Z - uy[i];
+    sqErr += ex * ex + ey * ey;
+  }
+  const rmsNorm = Math.sqrt(sqErr / (2 * N));
+  if (!Number.isFinite(rmsNorm) || rmsNorm > 0.030) return null;
+
+  const pitchDeg = (Math.atan2(r12, Math.hypot(r02, -r22) + 1e-9) * 180) / Math.PI;
+  const yawDeg = (Math.atan2(r02, Math.abs(r22) + 1e-9) * 180) / Math.PI;
+  if (Math.abs(pitchDeg) > 45.0 || Math.abs(yawDeg) > 75.0) return null;
+  const en = Math.hypot(r00, r10, r20);
+  const eyeAxisCv = en > 0.2 ? [r00 / en, r10 / en, r20 / en] : null;
+  return { yawDeg, pitchDeg, eyeAxisCv, rmsNorm, source: "gnm_midface_pnp" };
+}
+
 /** Order 4 arbitrary 2D points as [TL, TR, BR, BL] (in raw image coordinates). */
 function orderQuadCorners(pts) {
   const arr = pts.map((p) => [p[0], p[1]]);
@@ -237,7 +635,7 @@ function orderQuadCorners(pts) {
 }
 
 /** Compute live card aspect ratio, perspective skew, and pitch/vergence-compensated Far & Near IPD (mm). */
-function evaluateCardQuadMetrics(rawCorners, lmPx, imgW = 1280, cardPose = null, gazeMode = "lens") {
+function evaluateCardQuadMetrics(rawCorners, lmPx, imgW = 1280, cardPose = null, gazeMode = "lens", imgH = 720, deviceLabel = "", personalGeo = null) {
   const [tl, tr, br, bl] = orderQuadCorners(rawCorners);
   const wTop = Math.hypot(tr[0] - tl[0], tr[1] - tl[1]);
   const wBot = Math.hypot(br[0] - bl[0], br[1] - bl[1]);
@@ -311,23 +709,24 @@ function evaluateCardQuadMetrics(rawCorners, lmPx, imgW = 1280, cardPose = null,
     const dxEye = pOs[0] - pOd[0];
     const dyEye = pOs[1] - pOd[1];
     const ipdPx = Math.hypot(dxEye, dyEye);
-    // Estimate camera distance using resolution-scaled nominal 70 deg HFOV
-    const fEstPx = (0.5 * Math.max(imgW || 1280, 320)) / Math.tan((35.0 * Math.PI) / 180.0);
+    const prior = lookupWebcamPrior(deviceLabel, imgW || 1280, imgH || 720);
+    const fEstPx = (personalGeo?.camIntrinsics?.f > 50 ? personalGeo.camIntrinsics.f : prior.fPxPrior);
+    const k1Est = (personalGeo?.camIntrinsics && Number.isFinite(personalGeo.camIntrinsics.k1) ? personalGeo.camIntrinsics.k1 : prior.k1Prior);
+    const camEye = { f: fEstPx, cx: 0.5 * (imgW || 1280), cy: 0.5 * (imgH || 720), k1: k1Est };
     estDistMm = Math.max(180.0, Math.min(950.0, fEstPx * mmPerPxBrow));
+    const effPose = solveMidfaceHeadPose(lmPx, camEye, personalGeo?.midfaceAnchors) || cardPose;
 
-    // Pitch-compensated forehead-to-entrance-pupil Z offset:
-    // Neutral upright face has forehead ~8.55 mm ahead of cornea + 0.4 mm card + 3.05 mm cornea->entrance pupil = 12.0 mm.
-    // Pitching head down (+pitch) moves forehead (dy~34 mm) closer to camera; looking up (-pitch) moves it back.
-    const pitchRad = ((cardPose?.pitchDeg || 0) * Math.PI) / 180;
-    const yawRad = ((cardPose?.yawDeg || 0) * Math.PI) / 180;
+    // Pitch-compensated forehead-to-entrance-pupil Z offset (Gullstrand #1 d_ep = 3.0537 mm)
+    const pitchRad = ((effPose?.pitchDeg || 0) * Math.PI) / 180;
     browDzMm = Math.max(1.5, Math.min(25.0, 12.0 * Math.cos(pitchRad) + 34.0 * Math.sin(pitchRad)));
-    const cosYaw = Math.max(0.92, Math.cos(yawRad));
 
     const estEpDistMm = estDistMm + browDzMm;
-    nearIpdMm = (ipdPx / cosYaw) * mmPerPxBrow * (1.0 + browDzMm / estDistMm);
-    // Gullstrand near->far vergence (+10.45 mm entrance pupil -> eye rotation center, total 13.50 mm behind cornea)
-    const vergMult = gazeMode === "far" ? 1.0 : 1.0 + 10.45 / estEpDistMm;
-    estIpdMm = nearIpdMm * vergMult;
+    const [xnOs, ynOs] = undistortNorm(camEye, pOs[0], pOs[1]);
+    const [xnOd, ynOd] = undistortNorm(camEye, pOd[0], pOd[1]);
+    const dEyeNorm = Math.hypot(xnOs - xnOd, ynOs - ynOd);
+    const projDenom = computeOffAxisEyeBaselineDenom(xnOs, ynOs, xnOd, ynOd, effPose);
+    nearIpdMm = estEpDistMm * (dEyeNorm / projDenom);
+    estIpdMm = nearToFarIpdForGaze(nearIpdMm, estEpDistMm, gazeMode);
 
     // Monocular OD (Right) / OS (Left) projected along eye axis from rigid nasal bridge (lm[168] & lm[6])
     if (ipdPx > 8 && lmPx[168] && lmPx[6]) {
@@ -354,22 +753,38 @@ function evaluateCardQuadMetrics(rawCorners, lmPx, imgW = 1280, cardPose = null,
  *   Z_center = R * sqrt((f / r_minor)^2 + 1)
  *   Z_forehead = Z_center + R  (back pole touching forehead skin)
  */
-function evaluateSphereMetrics(circle, diameterMm, lmPx, imgW = 1280, imgH = 720, cardPose = null, gazeMode = "lens", ballPose = null) {
+export function evaluateSphereMetrics(circle, diameterMm, lmPx, imgW = 1280, imgH = 720, cardPose = null, gazeMode = "lens", ballPose = null, deviceLabel = "", personalGeo = null) {
   const diam = Math.max(15.0, Math.min(80.0, Number(diameterMm) || DEFAULT_SPHERE_DIAM_MM));
   const R = 0.5 * diam;
   const rPx = Math.max(Number(circle?.r) || 0, 2.5);
-  const cxS = Number(circle?.cx) || 0.5 * (imgW || 1280);
-  const cyS = Number(circle?.cy) || 0.5 * (imgH || 720);
-  const fEstPx = (0.5 * Math.max(imgW || 1280, 320)) / Math.tan((35.0 * Math.PI) / 180.0);
-  const xN = (cxS - 0.5 * (imgW || 1280)) / fEstPx;
-  const yN = (cyS - 0.5 * (imgH || 720)) / fEstPx;
+  const coordShift = circle && !circle.manual ? 0.5 : 0.0;
+  const cxS = (Number(circle?.cx) || 0.5 * (imgW || 1280)) + coordShift;
+  const cyS = (Number(circle?.cy) || 0.5 * (imgH || 720)) + coordShift;
+  const prior = lookupWebcamPrior(deviceLabel, imgW || 1280, imgH || 720);
+  const fEstPx =
+    Number.isFinite(ballPose?.cam?.f) && ballPose.cam.f > 50
+      ? ballPose.cam.f
+      : personalGeo?.camIntrinsics?.f > 50
+        ? personalGeo.camIntrinsics.f
+        : prior.fPxPrior;
+  const k1Est =
+    Number.isFinite(ballPose?.cam?.k1)
+      ? ballPose.cam.k1
+      : personalGeo?.camIntrinsics && Number.isFinite(personalGeo.camIntrinsics.k1)
+        ? personalGeo.camIntrinsics.k1
+        : prior.k1Prior;
+  const camEye = { f: fEstPx, cx: 0.5 * (imgW || 1280), cy: 0.5 * (imgH || 720), k1: k1Est };
+  const [xN, yN] = undistortNorm(camEye, cxS, cyS);
   const secTheta = Math.sqrt(1.0 + xN * xN + yN * yN);
   const rMinor = Math.max(rPx / (0.62 + 0.38 * secTheta), 2.5);
-  // Third Eye v2: exact perspective-cone pose on physically-refined rim samples (+ dot axis) when available.
-  // Only trusted for the 40 mm ball geometry it was solved with and the same focal prior.
+  // Third Eye v2/v2.3: accept any `third_eye_v2*` pose across caliper diameters `diam in [36.0, 44.0]` mm!
   const v2 =
-    ballPose && ballPose.version === "third_eye_v2" && Math.abs(diam - 40.0) < 0.05 && ballPose.cam &&
-    Math.abs(ballPose.cam.f - fEstPx) < 0.5 && Number.isFinite(ballPose.contactDepthMm)
+    ballPose &&
+    typeof ballPose.version === "string" &&
+    ballPose.version.startsWith("third_eye_v2") &&
+    diam >= 36.0 &&
+    diam <= 44.0 &&
+    Number.isFinite(ballPose.contactDepthMm)
       ? ballPose
       : null;
   const zCenter = v2 ? v2.C[2] : R * Math.hypot(fEstPx / rMinor, 1.0);
@@ -378,7 +793,7 @@ function evaluateSphereMetrics(circle, diameterMm, lmPx, imgW = 1280, imgH = 720
 
   let estIpdMm = null;
   let nearIpdMm = null;
-  let browDzMm = 11.6;
+  let browDzMm = 12.45;
   let monoOdMm = null;
   let monoOsMm = null;
   let contactHeightMm = null;
@@ -408,24 +823,28 @@ function evaluateSphereMetrics(circle, diameterMm, lmPx, imgW = 1280, imgH = 720
     const dyEye = pOs[1] - pOd[1];
     const ipdPx = Math.hypot(dxEye, dyEye);
 
-    const pitchRad = ((cardPose?.pitchDeg || 0) * Math.PI) / 180;
-    const yawRad = ((cardPose?.yawDeg || 0) * Math.PI) / 180;
-    // Neutral brow-to-cornea (~8.55 mm) + cornea-to-entrance-pupil (3.05 mm) = 11.6 mm (no half-card offset!)
-    browDzMm = Math.max(1.5, Math.min(25.0, 11.6 * Math.cos(pitchRad) + 34.0 * Math.sin(pitchRad)));
-    // Third Eye v2.1: depth from the ball's actual contact point (height/lateral on the forehead) to the pupils
+    const effPose = solveMidfaceHeadPose(lmPx, camEye, personalGeo?.midfaceAnchors) || cardPose;
+    const pitchRad = ((effPose?.pitchDeg || 0) * Math.PI) / 180;
+    const yawRad = ((effPose?.yawDeg || 0) * Math.PI) / 180;
+    browDzMm = Math.max(1.5, Math.min(26.0, 12.45 * Math.cos(pitchRad) + 34.0 * Math.sin(pitchRad)));
     if (v2) {
-      const anc = contactAnchoredBrowDz(v2, pOs, pOd, { f: fEstPx, cx: 0.5 * (imgW || 1280), cy: 0.5 * (imgH || 720) }, pitchRad);
+      const anc = contactAnchoredBrowDz(v2, pOs, pOd, camEye, pitchRad, {
+        yawRad,
+        table: personalGeo?.foreheadDzTable || undefined,
+      });
       if (anc && Number.isFinite(anc.dzCam)) {
         browDzMm = anc.dzCam;
         contactHeightMm = anc.hMm;
       }
     }
-    const cosYaw = Math.max(0.92, Math.cos(yawRad));
 
     const zEp = estDistMm + browDzMm;
-    nearIpdMm = (ipdPx / cosYaw) * (zEp / fEstPx);
-    const vergMult = gazeMode === "far" ? 1.0 : 1.0 + 10.45 / zEp;
-    estIpdMm = nearIpdMm * vergMult;
+    const [xnOs, ynOs] = undistortNorm(camEye, pOs[0], pOs[1]);
+    const [xnOd, ynOd] = undistortNorm(camEye, pOd[0], pOd[1]);
+    const dEyeNorm = Math.hypot(xnOs - xnOd, ynOs - ynOd);
+    const projDenom = computeOffAxisEyeBaselineDenom(xnOs, ynOs, xnOd, ynOd, effPose);
+    nearIpdMm = zEp * (dEyeNorm / projDenom);
+    estIpdMm = nearToFarIpdForGaze(nearIpdMm, zEp, gazeMode);
 
     if (ipdPx > 8 && lmPx[168] && lmPx[6]) {
       const bridgeX = 0.5 * (lmPx[168][0] + lmPx[6][0]);
@@ -459,8 +878,10 @@ function evaluateSphereMetrics(circle, diameterMm, lmPx, imgW = 1280, imgH = 720
     diameterMm: diam,
     svdTiltDeg: v2 ? v2.tiltDeg : 0.0,
     ballMath: v2 ? (contactHeightMm != null ? "third_eye_v2.1_contact_anchored" : "third_eye_v2") : "legacy_circle",
-    // Physical-edge cone-fit residual: > 1.3 px flags a shaky silhouette (Blender GT: MAE 0.71 mm vs 0.25 mm below)
-    ballFitRmsPx: v2 ? v2.rimRmsPx : null,
+    // Physical-edge cone-fit residual (robust Tukey-weighted & 720p-normalized so 1080p ISO grain or 2 hair rays never false-fail!)
+    ballFitRmsPx: v2
+      ? (Number(v2.robustRimRmsPx ?? v2.rimRmsPx) || 0) * (1280.0 / Math.max(imgW || 1280, 320.0))
+      : null,
     contactHeightMm,
   };
 }
@@ -515,6 +936,26 @@ function fitCircleKasa(pts) {
  * side handle, OR bottom fingers (~100 deg on a ping-pong ball) with zero orientation setup.
  */
 export function snapSphereCircleSubpixel(imgData, rawCircle, searchRadOverride = null) {
+  if (
+    !imgData ||
+    !imgData.data ||
+    !(imgData.width >= 16) ||
+    !(imgData.height >= 16) ||
+    imgData.data.length < imgData.width * imgData.height * 4 ||
+    !rawCircle ||
+    !Number.isFinite(Number(rawCircle.cx)) ||
+    !Number.isFinite(Number(rawCircle.cy)) ||
+    !Number.isFinite(Number(rawCircle.r)) ||
+    !(Number(rawCircle.r) > 2 && Number(rawCircle.r) < 2000)
+  ) {
+    return {
+      circle: rawCircle && Number.isFinite(Number(rawCircle.cx) + Number(rawCircle.cy) + Number(rawCircle.r))
+        ? { ...rawCircle }
+        : { cx: 0, cy: 0, r: 0 },
+      inliers: 0,
+      accepted: false,
+    };
+  }
   const w = imgData.width;
   const h = imgData.height;
   const data = imgData.data;
@@ -766,8 +1207,8 @@ export function detectForeheadSphere(offCanvas, lmPx, imgW, imgH, diameterMm = D
   const eyeSpan = Math.max(Math.hypot(lEye[0] - rEye[0], lEye[1] - rEye[1]), 40);
   const diam = Math.max(15.0, Math.min(80.0, Number(diameterMm) || DEFAULT_SPHERE_DIAM_MM));
 
-  // Outer eye span ~88-90 mm; forehead sphere center sits ~25 mm closer -> estR ~ 0.5 * eyeSpan * (diam / 85)
-  const estR = Math.max(11.0, Math.min(imgW * 0.20, 0.5 * eyeSpan * (diam / 85.0)));
+  // MediaPipe outer eye span `lm[33]..lm[263]` (~87 mm) sits ~35 mm behind the forehead sphere center -> ~81 mm apparent span at sphere depth
+  const estR = Math.max(11.0, Math.min(imgW * 0.20, 0.5 * eyeSpan * (diam / 81.0)));
   const rPhysMin = Math.max(9.0, estR * 0.64);
   const rPhysMax = Math.min(imgW * 0.28, estR * 1.56);
   const defCx = midX;
@@ -812,13 +1253,19 @@ export function detectForeheadSphere(offCanvas, lmPx, imgW, imgH, diameterMm = D
         const mag = Math.sqrt((drx * drx + dgx * dgx + dbx * dbx + dry * dry + dgy * dgy + dby * dby) / 3.0);
         if (mag > 4.0) {
           const sat = (mag - 4.0) / ((mag - 4.0) + 14.0);
-          // Signed dominant gradient direction along luminance (with RGB magnitude weight)
-          const lx = 0.299 * drx + 0.587 * dgx + 0.114 * dbx;
-          const ly = 0.299 * dry + 0.587 * dgy + 0.114 * dby;
-          const lMag = Math.hypot(lx, ly);
-          if (lMag > 1.0) {
-            gx[row + x] = (lx / lMag) * sat;
-            gy[row + x] = (ly / lMag) * sat;
+          // Signed dominant gradient direction across RGB channels (handles blue/cyan ball against equal-luminance brown hair/skin!)
+          let domX = 0.299 * drx + 0.587 * dgx + 0.114 * dbx;
+          let domY = 0.299 * dry + 0.587 * dgy + 0.114 * dby;
+          let domMag = Math.hypot(domX, domY);
+          const rMag = Math.hypot(drx, dry);
+          const gMag = Math.hypot(dgx, dgy);
+          const bMag = Math.hypot(dbx, dby);
+          if (rMag > domMag) { domX = drx; domY = dry; domMag = rMag; }
+          if (gMag > domMag) { domX = dgx; domY = dgy; domMag = gMag; }
+          if (bMag > domMag) { domX = dbx; domY = dby; domMag = bMag; }
+          if (domMag > 1.0) {
+            gx[row + x] = (domX / domMag) * sat;
+            gy[row + x] = (domY / domMag) * sat;
           } else {
             const mx = Math.sqrt(drx * drx + dgx * dgx + dbx * dbx) * invSqrt3;
             const my = Math.sqrt(dry * dry + dgy * dgy + dby * dby) * invSqrt3;
@@ -954,27 +1401,204 @@ function areEyesOpen(lmPx) {
  * Masks out bright specular catchlights and stays strictly inside 0.84 * r_iris so dark
  * eyelashes or upper eyelid shadows cannot pull the pupil center upward.
  */
-function refinePupilSubpixel(imgData, lmPx, side) {
-  if (!imgData || !lmPx || lmPx.length < 478) return null;
-  const cIdx = side === "L" ? 468 : 473;
-  const ringIds = side === "L" ? [469, 470, 471, 472] : [474, 475, 476, 477];
-  const cx0 = lmPx[cIdx][0];
-  const cy0 = lmPx[cIdx][1];
+/**
+ * Proximity-disambiguated MediaPipe 478 iris center landmark index (`468` vs `473`) for subject side `"L"` or `"R"`.
+ * In real MediaPipe 478 output, `468..472` sit on the subject's RIGHT eye (`33/133`), while `473..477` sit on the
+ * subject's LEFT eye (`362/263`). Disambiguating by Euclidean distance to eye corners prevents L/R swaps under any mirror state!
+ */
+function irisIndicesForSide(lmPx, side) {
+  if (!Array.isArray(lmPx) || lmPx.length < 478) return null;
+  const isL = side === "L";
+  const innerId = isL ? 362 : 133;
+  const outerId = isL ? 263 : 33;
+  const pIn = lmPx[innerId];
+  const pOut = lmPx[outerId];
+  const c468 = lmPx[468];
+  const c473 = lmPx[473];
+  if (!pIn || !pOut || !c468 || !c473) return null;
+  if (!Number.isFinite(pIn[0] + pIn[1] + pOut[0] + pOut[1] + c468[0] + c468[1] + c473[0] + c473[1])) return null;
+  const midX = 0.5 * (pIn[0] + pOut[0]);
+  const midY = 0.5 * (pIn[1] + pOut[1]);
+  const use468 = Math.hypot(c468[0] - midX, c468[1] - midY) <= Math.hypot(c473[0] - midX, c473[1] - midY);
+  return {
+    cIdx: use468 ? 468 : 473,
+    ringIds: use468 ? [469, 470, 471, 472] : [474, 475, 476, 477],
+    upperLidIds: isL ? [385, 386, 387] : [158, 159, 160],
+    lowerLidIds: isL ? [380, 374, 373] : [144, 145, 153],
+    innerId,
+    outerId,
+  };
+}
+
+/**
+ * Horizontal (`+-38 deg`) sclera-to-iris limbus parallel-chord bisector fallback with clinical nasal pupil offset.
+ * Invoked ONLY when dark-pupil contrast fails (`p75 - p15 < 14`, e.g., very dark-brown iris or bright-light miosis).
+ * Operates in `[0, W-1]` integer `ImageData` coordinates and returns `[rx_idx, ry_idx]` (caller adds `+0.5` for `[0, W]` canvas).
+ */
+function refineLimbusHorizontalFallbackIdx(data, w, h, cx0, cy0, rIris, pInIdx, pOutIdx) {
+  const canthDx = pInIdx[0] - pOutIdx[0];
+  const canthDy = pInIdx[1] - pOutIdx[1];
+  const canthLen = Math.hypot(canthDx, canthDy);
+  if (!(canthLen > 6.0) || !(rIris >= 4.0)) return null;
+  // Unit vector pointing NASALLY (from outer canthus toward inner nasal canthus)
+  const uxN = canthDx / canthLen;
+  const uyN = canthDy / canthLen;
+  const uxV = -uyN;
+  const uyV = uxN;
+
+  const sampleLum = (x, y) => {
+    const x0 = Math.floor(x);
+    const y0 = Math.floor(y);
+    if (x0 < 0 || y0 < 0 || x0 >= w - 1 || y0 >= h - 1) return -1.0;
+    const fx = x - x0;
+    const fy = y - y0;
+    const p00 = (y0 * w + x0) * 4;
+    const p10 = p00 + 4;
+    const p01 = p00 + w * 4;
+    const p11 = p01 + 4;
+    const l00 = 0.299 * data[p00] + 0.587 * data[p00 + 1] + 0.114 * data[p00 + 2];
+    const l10 = 0.299 * data[p10] + 0.587 * data[p10 + 1] + 0.114 * data[p10 + 2];
+    const l01 = 0.299 * data[p01] + 0.587 * data[p01 + 1] + 0.114 * data[p01 + 2];
+    const l11 = 0.299 * data[p11] + 0.587 * data[p11 + 1] + 0.114 * data[p11 + 2];
+    return (1 - fx) * ((1 - fy) * l00 + fy * l01) + fx * ((1 - fy) * l10 + fy * l11);
+  };
+
+  // 9 horizontal chords across `v in [-0.58, +0.58] * rIris` (`|angle| <= 35.5 deg < 38 deg`, eyelid-free)
+  const step = 0.5;
+  const uMin = Math.max(2.5, 0.66 * rIris);
+  const uMax = 1.38 * rIris;
+  const nU = Math.floor((uMax - uMin) / step) + 1;
+  if (nU < 5) return null;
+  const prof = new Float64Array(nU);
+  const grad = new Float64Array(nU);
+
+  const findLimbusCross = (bx, by, sgnU) => {
+    for (let j = 0; j < nU; j++) {
+      const u = sgnU * (uMin + j * step);
+      const lv = sampleLum(bx + u * uxN, by + u * uyN);
+      if (lv < 0) return null;
+      prof[j] = lv;
+    }
+    let bestJ = -1;
+    let bestG = 2.8;
+    for (let j = 1; j < nU - 1; j++) {
+      // Outward step from darker iris (smaller j) to brighter sclera (larger j)
+      const g = (prof[j + 1] - prof[j - 1]) / (2.0 * step);
+      grad[j] = g;
+    }
+    for (let j = 2; j < nU - 2; j++) {
+      const g = grad[j];
+      if (g >= bestG && g >= grad[j - 1] && g >= grad[j + 1]) {
+        bestG = g;
+        bestJ = j;
+      }
+    }
+    if (bestJ < 0) return null;
+    const gm = grad[bestJ - 1], g0 = grad[bestJ], gp = grad[bestJ + 1];
+    const den = gm - 2 * g0 + gp;
+    const ds = Math.abs(den) > 1e-6 ? Math.max(-0.5, Math.min(0.5, (0.5 * (gm - gp)) / den)) : 0;
+    return sgnU * (uMin + (bestJ + ds) * step);
+  };
+
+  const uMids = [];
+  const rEsts = [];
+  for (let k = -4; k <= 4; k++) {
+    const vOff = (k / 4) * 0.58 * rIris;
+    const bx = cx0 + vOff * uxV;
+    const by = cy0 + vOff * uyV;
+    const uTemp = findLimbusCross(bx, by, -1.0);
+    const uNasal = findLimbusCross(bx, by, +1.0);
+    if (uTemp === null || uNasal === null) continue;
+    const halfW = 0.5 * (uNasal - uTemp);
+    const rEst = Math.hypot(halfW, vOff);
+    if (rEst < 0.72 * rIris || rEst > 1.32 * rIris) continue;
+    uMids.push(0.5 * (uTemp + uNasal));
+    rEsts.push(rEst);
+  }
+  if (uMids.length < 4) return null;
+  const uMed = medianOf(uMids);
+  const uMad = medianOf(uMids.map((u) => Math.abs(u - uMed))) * 1.4826;
+  if (uMad > 1.25) return null;
+  const rLimbusPx = medianOf(rEsts);
+  // Shift limbus center NASALLY by `+(0.22 / 5.85) * rLimbusPx` along `(uxN, uyN)` to match clinical entrance pupil!
+  const uPupil = uMed + (0.22 / 5.85) * rLimbusPx;
+  const rx = cx0 + uPupil * uxN;
+  const ry = cy0 + uPupil * uyN;
+  if (!Number.isFinite(rx) || !Number.isFinite(ry)) return null;
+  return [rx, ry];
+}
+
+/**
+ * High-res sub-pixel dark-pupil refinement inside MediaPipe's iris circle on raw ImageData.
+ * Converts `[0, W]` MediaPipe canvas coordinates to `[0, W-1]` integer `ImageData` indices (`-0.5` in, `+0.5` out)
+ * so 1-eye fallback jump vs MediaPipe `p.x * W` is `0.000 mm`. Masks Pass-0 Purkinje corneal glints, unclamps
+ * `rIris` for 1080p/4K, disambiguates `468/473` by corner proximity, and falls back to horizontal limbus chords
+ * shifted nasally ONLY when dark-pupil contrast fails (`p75 - p15 < 14.0`).
+ */
+export function refinePupilSubpixel(imgData, lmPx, side) {
+  if (
+    !imgData ||
+    !imgData.data ||
+    !(imgData.width >= 16) ||
+    !(imgData.height >= 16) ||
+    imgData.data.length < imgData.width * imgData.height * 4 ||
+    !Array.isArray(lmPx) ||
+    lmPx.length < 478
+  ) {
+    return null;
+  }
+  const info = irisIndicesForSide(lmPx, side);
+  if (!info) return null;
+  const { cIdx, ringIds, upperLidIds, lowerLidIds, innerId, outerId } = info;
+  // Convert continuous `[0, W]` MediaPipe coordinates to `[0, W-1]` integer `ImageData` pixel centers
+  const cx0 = lmPx[cIdx][0] - 0.5;
+  const cy0 = lmPx[cIdx][1] - 0.5;
   let rSum = 0;
   for (const id of ringIds) {
-    rSum += Math.hypot(lmPx[id][0] - cx0, lmPx[id][1] - cy0);
+    if (!lmPx[id] || !Number.isFinite(lmPx[id][0] + lmPx[id][1])) return null;
+    rSum += Math.hypot((lmPx[id][0] - 0.5) - cx0, (lmPx[id][1] - 0.5) - cy0);
   }
-  const rIris = Math.max(3.5, Math.min(26.0, rSum * 0.25));
-  const rSearch = 0.84 * rIris;
   const w = imgData.width;
   const h = imgData.height;
   const data = imgData.data;
+  const rIrisCap = Math.max(32.0, w * 0.035);
+  const rIris = Math.max(3.5, Math.min(rIrisCap, rSum * 0.25));
+  // Stay strictly inside the pupil-core zone (`0.56 * rIris`) and below the upper eyelid/eyelash shadow band!
+  // On bright-lit light irises, `0.84 * rIris` swallowed the dark outer-upper eyelashes and pulled IPD outward +1-2 mm.
+  const rSearch = 0.56 * rIris;
+
+  let yUpperLid = null;
+  if (Array.isArray(upperLidIds)) {
+    for (const id of upperLidIds) {
+      if (lmPx[id] && Number.isFinite(lmPx[id][1])) {
+        const yv = lmPx[id][1] - 0.5;
+        if (yUpperLid === null || yv > yUpperLid) yUpperLid = yv;
+      }
+    }
+  }
+  let yLowerLid = null;
+  if (Array.isArray(lowerLidIds)) {
+    for (const id of lowerLidIds) {
+      if (lmPx[id] && Number.isFinite(lmPx[id][1])) {
+        const yv = lmPx[id][1] - 0.5;
+        if (yLowerLid === null || yv < yLowerLid) yLowerLid = yv;
+      }
+    }
+  }
+  const yUpperSafe =
+    yUpperLid !== null
+      ? Math.min(cy0 - 0.14 * rIris, yUpperLid + 0.28 * rIris)
+      : cy0 - 0.40 * rIris;
+  const yLowerSafe =
+    yLowerLid !== null
+      ? Math.max(cy0 + 0.16 * rIris, yLowerLid - 0.08 * rIris)
+      : cy0 + 0.56 * rIris;
 
   const x0 = Math.max(0, Math.floor(cx0 - rSearch));
   const x1 = Math.min(w - 1, Math.ceil(cx0 + rSearch));
-  const y0 = Math.max(0, Math.floor(cy0 - rSearch));
-  const y1 = Math.min(h - 1, Math.ceil(cy0 + rSearch));
-  if (x1 - x0 < 3 || y1 - y0 < 3) return null;
+  const y0 = Math.max(0, Math.floor(Math.max(cy0 - rSearch, yUpperSafe)));
+  const y1 = Math.min(h - 1, Math.ceil(Math.min(cy0 + rSearch, yLowerSafe)));
+  if (x1 - x0 < 3 || y1 - y0 < 2) return null;
 
   const lumas = [];
   const pts = [];
@@ -991,31 +1615,67 @@ function refinePupilSubpixel(imgData, lmPx, side) {
       pts.push([x, y, lum]);
     }
   }
-  if (pts.length < 16) return null;
+  if (pts.length < 12) return null;
   lumas.sort((u, v) => u - v);
   const p15 = lumas[Math.floor(lumas.length * 0.15)];
   const p50 = lumas[Math.floor(lumas.length * 0.50)];
   const p75 = lumas[Math.floor(lumas.length * 0.75)];
-  if (p75 - p15 < 14.0) return null;
+  const maxShift = Math.min(3.2 * Math.max(1.0, w / 1280.0), 0.30 * rIris);
 
-  const thresh = p15 + 0.68 * (p50 - p15);
+  if (p75 - p15 < 14.0) {
+    // Low iris-to-pupil contrast (dark-brown iris / miosis): try horizontal limbus chord-bisector + nasal pupil offset
+    const pInIdx = [lmPx[innerId][0] - 0.5, lmPx[innerId][1] - 0.5];
+    const pOutIdx = [lmPx[outerId][0] - 0.5, lmPx[outerId][1] - 0.5];
+    const limb = refineLimbusHorizontalFallbackIdx(data, w, h, cx0, cy0, rIris, pInIdx, pOutIdx);
+    if (!limb) return null;
+    if (Math.hypot(limb[0] - cx0, limb[1] - cy0) > maxShift) return null;
+    return [limb[0] + 0.5, limb[1] + 0.5];
+  }
+
+  const thresh = p15 + 0.45 * (p50 - p15);
   const glintThresh = Math.max(p75 + 22.0, 175.0);
+  // Indoor 1080p auto-exposure monitor/window Purkinje catchlights often peak at 120-174 luma (< 175 floor),
+  // and a hard 175 cliff between left/right eyes causes asymmetric 1 px jumps. By convexity of the dark pupil disk,
+  // any pixel inside or on the pupil margin sees dark pupil (`<= thresh + 10`) across >= 4 of 8 compass rays at
+  // radius `sGlint`, whereas outer iris stroma around a constricted pupil sees dark pupil in <= 2 rays.
+  const softGlintThresh = Math.max(p75 + 20.0, p50 + 36.0, 118.0);
+  const darkFlankMax = thresh + 10.0;
+  const sGlint = Math.max(2, Math.min(5, Math.round(0.22 * rIris)));
+  const dGlintDiag = Math.max(2, Math.round(sGlint * 0.7071));
+  const compassDirs = [
+    [-sGlint, 0], [sGlint, 0], [0, -sGlint], [0, sGlint],
+    [-dGlintDiag, -dGlintDiag], [dGlintDiag, -dGlintDiag], [-dGlintDiag, dGlintDiag], [dGlintDiag, dGlintDiag],
+  ];
+  const lumAtClamped = (ix, iy) => {
+    const cxCl = Math.max(0, Math.min(w - 1, ix));
+    const cyCl = Math.max(0, Math.min(h - 1, iy));
+    const q = (cyCl * w + cxCl) * 4;
+    return 0.299 * data[q] + 0.587 * data[q + 1] + 0.114 * data[q + 2];
+  };
   let rx = cx0;
   let ry = cy0;
-  const sig2 = (0.58 * rIris) * (0.58 * rIris);
+  const sig2 = (0.35 * rIris) * (0.35 * rIris);
+  const yClimbFloor = Math.max(yUpperSafe + 0.08 * rIris, cy0 - 0.22 * rIris);
   for (let pass = 0; pass < 3; pass++) {
     let sw = 0;
     let sx = 0;
     let sy = 0;
-    const rGlintMax2 = (0.45 * rIris) * (0.45 * rIris);
+    const rGlintMax2 = (0.38 * rIris) * (0.38 * rIris);
     for (let i = 0; i < pts.length; i++) {
       const [px, py, lum] = pts[i];
       const d2 = (px - rx) * (px - rx) + (py - ry) * (py - ry);
       let effLum = lum;
-      // Treat bright corneal catchlights sitting inside the dark pupil core as filled dark pixels
-      // so off-center monitor/ring-light reflections never push the pupil center sideways!
-      if (pass > 0 && lum >= glintThresh && d2 <= rGlintMax2) {
-        effLum = p15;
+      // Mask Pass-0+ bright Purkinje corneal catchlights inside the pupil core immediately so Pass 0 cannot drift!
+      if (d2 <= rGlintMax2) {
+        if (lum >= glintThresh) {
+          effLum = p15;
+        } else if (lum >= softGlintThresh) {
+          let darkRays = 0;
+          for (let d = 0; d < 8; d++) {
+            if (lumAtClamped(px + compassDirs[d][0], py + compassDirs[d][1]) <= darkFlankMax) darkRays++;
+          }
+          if (darkRays >= 4) effLum = p15;
+        }
       }
       if (effLum > thresh) continue;
       const dark = Math.max(0, thresh - effLum) + 0.5;
@@ -1026,13 +1686,12 @@ function refinePupilSubpixel(imgData, lmPx, side) {
     }
     if (sw <= 1e-6) return null;
     rx = sx / sw;
-    ry = sy / sw;
+    ry = Math.max(sy / sw, yClimbFloor);
   }
 
   const shift = Math.hypot(rx - cx0, ry - cy0);
-  const maxShift = Math.min(3.5, 0.35 * rIris);
   if (!Number.isFinite(rx) || !Number.isFinite(ry) || shift > maxShift) return null;
-  return [rx, ry];
+  return [rx + 0.5, ry + 0.5];
 }
 
 function medianOf(arr) {
@@ -1841,11 +2500,24 @@ function extractProfileSilhouette(segmenter, offCanvas, lmPx, imgW, imgH, yawDeg
  * Returns sub-pixel dot centroid (x, y) and exact 3D ball tilt angle: tilt = asin(offset / r_px).
  */
 export function detectSphereCenterDot(imageData, circle) {
-  if (!imageData || !circle || !(circle.r > 8)) return null;
+  if (
+    !imageData ||
+    !imageData.data ||
+    !(imageData.width >= 16) ||
+    !(imageData.height >= 16) ||
+    imageData.data.length < imageData.width * imageData.height * 4 ||
+    !circle ||
+    !Number.isFinite(Number(circle.cx)) ||
+    !Number.isFinite(Number(circle.cy)) ||
+    !Number.isFinite(Number(circle.r)) ||
+    !(Number(circle.r) > 8 && Number(circle.r) < 2000)
+  ) {
+    return null;
+  }
   const { data, width: W, height: H } = imageData;
-  const cx = circle.cx;
-  const cy = circle.cy;
-  const r = circle.r;
+  const cx = Number(circle.cx);
+  const cy = Number(circle.cy);
+  const r = Number(circle.r);
   const rSearch = Math.max(4, r * 0.56);
   const x0 = Math.max(1, Math.floor(cx - rSearch));
   const x1 = Math.min(W - 2, Math.ceil(cx + rSearch));
@@ -2557,11 +3229,17 @@ export class WebcamFaceScanner {
     this.segmenter = null;
     this.rafId = 0;
     this.lastVideoTime = -1;
-    this.imgW = 1280;
-    this.imgH = 720;
-    this.preferredRes = "720"; // "720" (default, silky 30 fps) | "1080" (sharper bursts)
+    this.imgW = 1920;
+    this.imgH = 1080;
+    this.preferredRes = "1080"; // "1080" (default, crisp sub-pixel burst & pupil metrology) | "720" (legacy low-CPU)
+    this.unflipPreMirroredSource = false; // Optional pixel un-flip for pre-mirrored virtual/UVC camera streams
     this.deviceLabel = "";
     this.selectedDeviceId = "";
+    setTimeout(() => {
+      try {
+        prewarmQRBasis();
+      } catch (_) {}
+    }, 60);
 
     // Wizard state: "loading" | "card_live" | "card_adjust" | "poses" | "solving"
     this.phase = "loading";
@@ -2594,12 +3272,17 @@ export class WebcamFaceScanner {
     this.cardCorners = null; // [[u,v] x 4] in RAW (unmirrored) image coords
     this.cardCornersBeforeSnap = null;
     this.cardLmPx = null;
+    this._latchedPersonalGeo = null;
     this.cardPose = null;
-    this.cardGazeMode = "auto"; // "auto" (auto-detects Screen/Lens Near vs Far Parallel), "lens", or "far"
-    this.confirmedGazeMode = "lens"; // Resolved "lens" | "far" snapshotted on Step 1 confirm
+    this.cardGazeMode = "auto"; // "auto" (on-screen preview gaze), "lens" (physical camera lens), or "far"
+    this.confirmedGazeMode = "screen"; // Resolved "screen" | "lens" | "far" snapshotted on Step 1 confirm
     this.confirmedCardShots = []; // Compact post-confirm card shots (ZERO pixel buffers!)
-    this.confirmedCardIpdSamples = []; // Inlier Far IPD values (mm) from confirmed Step 1 shots
+    this.confirmedCardIpdSamples = []; // Inlier Far IPD values (mm) from confirmed Step 2 shots
     this._capturingCard = false;
+    this._coarseJobId = 0;
+    this._coarsePromise = null;
+    this._coarseState = null;
+    this._latchedPersonalGeo = null;
     this._frameSeq = 0;
     this._lastShotTabsHtml = "";
     this.extraCardQuads = [];
@@ -2690,6 +3373,7 @@ export class WebcamFaceScanner {
     this.dragSpherePart = null;
     this.dragSphereAng = -Math.PI * 0.5;
     this.cardLmPx = null;
+    this._latchedPersonalGeo = null;
     this.cardPose = null;
     this.confirmedCardShots = [];
     this.confirmedCardIpdSamples = [];
@@ -2699,6 +3383,13 @@ export class WebcamFaceScanner {
     this.dragPupilLmIdx = -1;
     this._lastShotTabsHtml = "";
     this._el("btnWcUndoSnap")?.classList.add("hidden");
+  }
+
+  _resetCoarseState() {
+    this._coarseJobId++;
+    this._coarsePromise = null;
+    this._coarseState = null;
+    this._latchedPersonalGeo = null;
   }
 
   _resetPoseState(clearCompletedPasses = true) {
@@ -2711,6 +3402,7 @@ export class WebcamFaceScanner {
       this.completedPosePasses = [];
       this._passTransitionUntil = 0;
       this._passFlashText = "";
+      this._resetCoarseState();
     }
   }
 
@@ -2729,40 +3421,18 @@ export class WebcamFaceScanner {
   }
 
   _resolveEffectiveGazeMode() {
+    if (this.cardGazeMode === "screen") {
+      return { mode: "screen", isAuto: false, reason: "manual" };
+    }
     if (this.cardGazeMode === "lens") {
       return { mode: "lens", isAuto: false, reason: "manual" };
     }
     if (this.cardGazeMode === "far") {
       return { mode: "far", isAuto: false, reason: "manual" };
     }
-    // Auto mode: compare multi-distance IPD spread under Near (Screen/Lens) vs Far (Parallel) models + blendshape convergence
-    const validLens = [];
-    const validFar = [];
-    const dists = [];
-    const lookIns = [];
-    for (const shot of this.cardShots) {
-      if (!shot) continue;
-      const mLens = this._evaluateShotMetrics(shot, "lens");
-      const mFar = this._evaluateShotMetrics(shot, "far");
-      if (mLens && mFar && mLens.estIpdMm !== null && mFar.estIpdMm !== null && mLens.estDistMm !== null && mLens.ratioOk) {
-        validLens.push(mLens.estIpdMm);
-        validFar.push(mFar.estIpdMm);
-        dists.push(mLens.estDistMm);
-        if (shot.gazeStats && Number.isFinite(shot.gazeStats.lookInAvg)) {
-          lookIns.push(shot.gazeStats.lookInAvg);
-        }
-      }
-    }
-    if (dists.length >= 2 && (Math.max(...dists) - Math.min(...dists)) >= 65.0) {
-      const spreadLens = Math.max(...validLens) - Math.min(...validLens);
-      const spreadFar = Math.max(...validFar) - Math.min(...validFar);
-      const avgLookIn = lookIns.length ? lookIns.reduce((a, b) => a + b, 0) / lookIns.length : null;
-      if (spreadFar + 0.18 < spreadLens && (avgLookIn === null || avgLookIn < 0.08)) {
-        return { mode: "far", isAuto: true, reason: "multi_dist_parallel" };
-      }
-    }
-    // Looking at either the live screen preview or the webcam sits at ~50-60 cm (Near gaze -> Gullstrand vergence applies)
-    return { mode: "lens", isAuto: true, reason: "screen_or_lens_near" };
+    // Live UI instructs users to look at their eyes / Third Eye dot on the on-screen preview feed:
+    // uses Gullstrand #1 monitor-preview slant vergence + Angle Kappa visual-axis conversion.
+    return { mode: "screen", isAuto: true, reason: "screen_preview" };
   }
 
   _inferBaseCardEyeSpan() {
@@ -2789,7 +3459,7 @@ export class WebcamFaceScanner {
       const isCompact = IS_IOS_OR_MOBILE || window.innerWidth <= 720 || this.imgW < this.imgH;
       const ovalRx = Math.min(this.imgW * (isCompact ? 0.24 : 0.26), this.imgH * 0.24);
       const ratio = eyeSpan / Math.max(ovalRx, 80);
-      const b = { minR: 0.78, maxR: 1.24, idealR: 0.96 };
+      const b = { minR: 0.78, maxR: 1.24, idealR: 1.01 };
       if (ratio < b.minR) {
         return { hasGauge: true, status: "too_far", ratio, ...b, cue: "TOO FAR · LEAN CLOSER →" };
       }
@@ -2799,9 +3469,9 @@ export class WebcamFaceScanner {
       return { hasGauge: true, status: "ok", ratio, ...b, cue: "✓ GREAT DISTANCE" };
     }
     const bands = [
-      { minR: 0.88, maxR: 1.12, idealR: 1.00 }, // Shot #1 (Normal)
-      { minR: 1.09, maxR: 1.38, idealR: 1.18 }, // Shot #2 (Closer)
-      { minR: 0.68, maxR: 0.92, idealR: 0.84 }, // Shot #3 (Back)
+      { minR: 0.88, maxR: 1.12, idealR: 1.00 },    // Shot #1 (Normal)
+      { minR: 1.025, maxR: 1.125, idealR: 1.075 }, // Shot #2 (Gentle ~3-4 cm closer, symmetric around center)
+      { minR: 0.875, maxR: 0.975, idealR: 0.925 }, // Shot #3 (Gentle ~3-4 cm back, symmetric around center)
     ];
     const b = bands[shotIdx] || bands[0];
     const ratio = eyeSpan / base;
@@ -2817,8 +3487,12 @@ export class WebcamFaceScanner {
   _drawDistanceGauge(ctx, cx, y, barW, distInfo, fontPx) {
     const barH = 12;
     const x0 = cx - barW * 0.5;
-    const rMinVis = 0.56;
-    const rMaxVis = 1.48;
+    // Always center the green target band in the middle of the gauge so lean-in/out never crowds the edges
+    const centerR = 0.5 * (distInfo.minR + distInfo.maxR);
+    const bandW = Math.max(0.06, distInfo.maxR - distInfo.minR);
+    const halfSpan = Math.max(0.18, bandW * 1.45);
+    const rMinVis = centerR - halfSpan;
+    const rMaxVis = centerR + halfSpan;
     const toX = (r) => x0 + Math.max(0, Math.min(1, (r - rMinVis) / (rMaxVis - rMinVis))) * barW;
 
     ctx.save();
@@ -2879,17 +3553,28 @@ export class WebcamFaceScanner {
         shot.pose,
         effGaze,
         shot.ballPose || null,
+        this.deviceLabel,
+        this._latchedPersonalGeo,
       );
     }
     if (shot.corners) {
-      return evaluateCardQuadMetrics(shot.corners, shot.lmPx, this.imgW, shot.pose, effGaze);
+      return evaluateCardQuadMetrics(
+        shot.corners,
+        shot.lmPx,
+        this.imgW,
+        shot.pose,
+        effGaze,
+        this.imgH,
+        this.deviceLabel,
+        this._latchedPersonalGeo,
+      );
     }
     return null;
   }
 
   /**
-   * Third Eye v2 ball measurement (physically-modeled rim edges -> exact perspective cone -> dot axis).
-   * Uses the same focal prior & principal point as evaluateSphereMetrics() so both stay consistent.
+   * Third Eye v2.3 ball measurement (physically-modeled QR-NNLS rim edges -> exact perspective cone -> dot axis).
+   * Uses the device-matched `(f, k1)` prior and integer `[0, W-1]` `ImageData` principal point `0.5 * (w - 1)`.
    */
   _measureBallPose(img, circle, dot, lmPx = null) {
     const diam = Number(this.sphereDiameterMm) || DEFAULT_SPHERE_DIAM_MM;
@@ -2897,27 +3582,39 @@ export class WebcamFaceScanner {
     try {
       const w = this.imgW || 1280;
       const h = this.imgH || 720;
-      const fEst = (0.5 * Math.max(w, 320)) / Math.tan((35.0 * Math.PI) / 180.0);
+      const prior = lookupWebcamPrior(this.deviceLabel, w, h);
+      const cIntr = this._latchedPersonalGeo?.camIntrinsics;
+      const fEst = cIntr && cIntr.f > 50 ? cIntr.f : prior.fPxPrior;
+      const k1Est = cIntr && Number.isFinite(cIntr.k1) ? cIntr.k1 : prior.k1Prior;
+      const manualShift = circle.manual ? -0.5 : 0.0;
+      const circleIdx = circle.manual
+        ? { ...circle, cx: circle.cx + manualShift, cy: circle.cy + manualShift }
+        : circle;
       const useDot = this._isSphereMode() && dot && dot.detected ? dot : null;
       const scale = diam / 40.0;
       const isPrintedTool = this._isThirdEyeMode();
-      // Re-detect the center dot inside the final refined silhouette (center-surround matched filter)
       const opts = {
         R: 0.5 * diam,
         geom: isPrintedTool
-          ? { R: 0.5 * diam, baseOffset: 19.93 * scale, dotR: 19.8 * scale }
+          ? { R: 0.5 * diam, baseOffset: 20.0 * scale, dotR: 19.8 * scale, ringRho: 8.96 * scale, ringD: 17.58 * scale }
           : { R: 0.5 * diam, baseOffset: 0.5 * diam, dotR: 0.5 * diam },
         dotDetector: this._isSphereMode() ? detectSphereCenterDot : null,
       };
       if (!circle.manual && lmPx && lmPx[263] && lmPx[33] && lmPx[334] && lmPx[105]) {
         const eyeSpan = Math.max(Math.hypot(lmPx[263][0] - lmPx[33][0], lmPx[263][1] - lmPx[33][1]), 40);
-        const estR = 0.5 * eyeSpan * (diam / 85.0);
-        const midX = 0.5 * (lmPx[263][0] + lmPx[33][0]);
-        const browY = Math.min(lmPx[334][1], lmPx[105][1]);
+        const estR = 0.5 * eyeSpan * (diam / 81.0);
+        const midX = 0.5 * (lmPx[263][0] + lmPx[33][0]) - 0.5;
+        const browY = Math.min(lmPx[334][1], lmPx[105][1]) - 0.5;
         opts.expectedR = estR;
         opts.expectedCenter = [midX, Math.max(estR + 8.0, browY - estR * 0.65)];
       }
-      return measureThirdEyeBall(img, circle, useDot, { f: fEst, cx: 0.5 * w, cy: 0.5 * h }, opts);
+      return measureThirdEyeBall(
+        img,
+        circleIdx,
+        useDot,
+        { f: fEst, cx: 0.5 * (w - 1), cy: 0.5 * (h - 1), k1: k1Est },
+        opts,
+      );
     } catch (_) {
       return null;
     }
@@ -2937,15 +3634,22 @@ export class WebcamFaceScanner {
     if (this.setupChoice === "none") {
       badge.textContent = "No Reference (Iris / Known IPD)";
     } else if (this.refMode === "sphere_dot") {
-      badge.textContent = `Third Eye Tool • ${Math.round(this.sphereDiameterMm)} mm`;
+      const dLbl = Math.abs(this.sphereDiameterMm - Math.round(this.sphereDiameterMm)) > 0.005
+        ? this.sphereDiameterMm.toFixed(2)
+        : String(Math.round(this.sphereDiameterMm));
+      badge.textContent = `Third Eye Tool • ${dLbl} mm`;
     } else if (this.refMode === "sphere") {
-      badge.textContent = `Ping-Pong Ball • ${Math.round(this.sphereDiameterMm)} mm`;
+      const dLbl = Math.abs(this.sphereDiameterMm - Math.round(this.sphereDiameterMm)) > 0.005
+        ? this.sphereDiameterMm.toFixed(2)
+        : String(Math.round(this.sphereDiameterMm));
+      badge.textContent = `Ping-Pong Ball • ${dLbl} mm`;
     } else {
       badge.textContent = "Gift / Library Card";
     }
   }
 
   _setSetupChoice(choice) {
+    const prevChoice = this.setupChoice;
     const next = ["sphere_dot", "sphere", "card", "none"].includes(choice) ? choice : "sphere_dot";
     this.setupChoice = next;
     this.modal?.querySelectorAll(".wc-setup-card[data-wc-setup]").forEach((btn) => {
@@ -2954,17 +3658,20 @@ export class WebcamFaceScanner {
     const showGuide = next === "sphere_dot" || next === "sphere" || next === "card";
     this._el("wcSphereGuideWrap")?.classList.toggle("hidden", !showGuide);
     this._el("btnWcDownloadIrisBall")?.classList.toggle("hidden", next !== "sphere_dot");
+    this._el("wcAltBallDownloads")?.classList.toggle("hidden", next !== "sphere_dot");
     this._el("wcNoRefIcon")?.classList.toggle("hidden", next !== "none");
     this._el("wcKnownIpdWrap")?.classList.toggle("hidden", next !== "none");
     this._el("wcCardSetupNote")?.classList.add("hidden");
     this._el("wcNoRefNote")?.classList.toggle("hidden", next !== "none");
 
     if (next === "sphere_dot") {
-      this.sphereDiameterMm = 40.0;
-      const presetEl = this._el("wcSpherePreset");
       const diamEl = this._el("wcSphereDiamMm");
-      if (presetEl) presetEl.value = "40.0";
-      if (diamEl) diamEl.value = "40.00";
+      const curIn = diamEl ? parseFloat(diamEl.value) : NaN;
+      const keepCustom = prevChoice === "sphere_dot" && Number.isFinite(curIn) && curIn >= 36.0 && curIn <= 44.0;
+      this.sphereDiameterMm = keepCustom ? curIn : 40.0;
+      const presetEl = this._el("wcSpherePreset");
+      if (presetEl) presetEl.value = Math.abs(this.sphereDiameterMm - 40.0) < 0.005 ? "40.0" : "custom";
+      if (diamEl) diamEl.value = this.sphereDiameterMm.toFixed(2);
       this._setRefMode("sphere_dot", { resetShots: false });
     } else if (next === "sphere") {
       this.sphereDiameterMm = 40.2;
@@ -2993,15 +3700,15 @@ export class WebcamFaceScanner {
     this._el("wcSphereOpts")?.classList.toggle("hidden", !isSph);
 
     const step1Pill = this._el("wcStep1Pill");
-    if (step1Pill) step1Pill.textContent = "1. Scale";
+    if (step1Pill) step1Pill.textContent = "2. Scale";
 
     const liveHint = this._el("wcCardLiveHint");
     if (liveHint) {
       liveHint.innerHTML = isDot
-        ? `<b>Step 1 - Third Eye Sphere (Ball + Center Dot):</b> Mark a small dark dot on the front center of our 40 mm ball, press the <b>flat back base</b> against your forehead (<b>tab pointing up</b>), and <b>stare into the Third Eye dot on screen</b> to unlock the next dimension. Click <b>Start 3-Shot Capture</b> (or press <b>Space</b>).`
+        ? `<b>Step 2 - Third Eye Sphere (Ball + Center Dot):</b> Mark a small dark dot on the front center of our 40 mm ball, press the <b>flat back base</b> against your forehead (<b>hold by top tab only</b>), and <b>stare at the Third Eye dot on screen</b>. Click <b>Start 3-Shot Capture</b> (or press <b>Space</b>).`
         : isSph
-          ? `<b>Step 1 - Zero-Tilt Sphere Scale:</b> Remove glasses &amp; pull hair off your forehead. Press the <b>flat back base</b> of our 40 mm printed ball directly against your forehead with the <b>tab pointing up</b> (or hold an ITTF 40+ ping-pong ball), <b>stare right at the ball on screen</b>, and click <b>Start 3-Shot Capture</b> (or press <b>Space</b>).`
-          : `<b>Step 1 - 3-Shot Metric Scale:</b> Remove glasses &amp; pull hair off your forehead. Hold any standard card (<b>gift/library card</b> - <code>85.6 × 54.0 mm</code>) <b>by its top edge</b> flat against your forehead, <b>look naturally at the screen or webcam</b>, and click <b>Start 3-Shot Capture</b> (or press <b>Space</b>) when ready. Shots 2 (<b>Closer</b>) and 3 (<b>Back</b>) will auto-capture once you lean into the green distance zone and hold steady.`;
+          ? `<b>Step 2 - Zero-Tilt Sphere Scale:</b> Remove glasses &amp; pull hair off your forehead. Press the <b>flat back base</b> of our 40 mm printed ball directly against your forehead (<b>hold by top tab only</b>), <b>stare right at the ball on screen</b>, and click <b>Start 3-Shot Capture</b> (or press <b>Space</b>).`
+          : `<b>Step 2 - 3-Shot Metric Scale:</b> Remove glasses &amp; pull hair off your forehead. Hold any standard card (<b>gift/library card</b> - <code>85.6 × 54.0 mm</code>) <b>by its top edge</b> flat against your forehead, <b>look naturally at the screen or webcam</b>, and click <b>Start 3-Shot Capture</b> (or press <b>Space</b>) when ready. Shots 2 (<b>Closer</b>) and 3 (<b>Back</b>) will auto-capture once you lean into the green distance zone and hold steady.`;
     }
 
     const adjHint = this._el("wcCardAdjustHint");
@@ -3026,9 +3733,7 @@ export class WebcamFaceScanner {
 
     const posesHint = this._el("wcPanelPoses")?.querySelector(".wc-hint");
     if (posesHint) {
-      posesHint.innerHTML = isSph
-        ? `<b>Step 2 - Multi-Angle Capture:</b> Set the ball aside, relax your face (<b>neutral expression</b>), and follow the glowing arrows: slowly turn straight left, straight right, then tilt up and down.`
-        : `<b>Step 2 - Multi-Angle Capture:</b> Remove the card, relax your face (<b>neutral expression</b>), and follow the glowing arrows: slowly turn straight left, straight right, then tilt up and down.`;
+      posesHint.innerHTML = `<b>Step 1 - Head Turn:</b> Relax your face (<b>neutral expression</b>) and follow the glowing arrows: slowly turn straight left, straight right, then tilt up and down.`;
     }
 
     if (resetShots && changed) {
@@ -3044,6 +3749,14 @@ export class WebcamFaceScanner {
     const dlIrisBall = this._el("btnWcDownloadIrisBall");
     if (dlIrisBall) {
       dlIrisBall.href = this.api.webcamAssetUrl("calibration_ball_40mm_iris.stl");
+    }
+    const dlBall3mf = this._el("btnWcDownloadBall3mf");
+    if (dlBall3mf) {
+      dlBall3mf.href = this.api.webcamAssetUrl("calibration_ball_40mm_third_eye_multimaterial.3mf");
+    }
+    const dlBallIns = this._el("btnWcDownloadBallInserts");
+    if (dlBallIns) {
+      dlBallIns.href = this.api.webcamAssetUrl("calibration_ball_40mm_third_eye_snap_inserts.zip");
     }
     const guideImg = this._el("wcSphereGuideImg");
     if (guideImg) {
@@ -3214,8 +3927,20 @@ export class WebcamFaceScanner {
       this.mirrorPreview = !!mirrorChk.checked;
       mirrorChk.addEventListener("change", () => {
         this.mirrorPreview = !!mirrorChk.checked;
-        this.video?.classList.toggle("is-unmirrored", !this.mirrorPreview);
+        this._syncVideoMirrorCss();
         if (this.phase === "card_adjust") this._drawFrozenCardAdjust();
+      });
+    }
+    const srcMirrorChk = this._el("optWcSourceMirrored");
+    if (srcMirrorChk) {
+      this.unflipPreMirroredSource = !!srcMirrorChk.checked;
+      srcMirrorChk.addEventListener("change", () => {
+        this.unflipPreMirroredSource = !!srcMirrorChk.checked;
+        this._syncVideoMirrorCss();
+        if (this.phase === "card_live" || this.phase === "card_adjust") {
+          this._resetCardCalibrationState();
+          this._setPhase("card_live");
+        }
       });
     }
     this._el("wcCamExposureSlider")?.addEventListener("input", async (ev) => {
@@ -3381,6 +4106,7 @@ export class WebcamFaceScanner {
       this.sphereCircleBeforeSnap = null;
       this.dragSpherePart = null;
       this.cardLmPx = null;
+    this._latchedPersonalGeo = null;
       this.cardPose = null;
       this.cardAutoArmed = true;
       this.cardAutoHoldStart = 0;
@@ -3462,25 +4188,18 @@ export class WebcamFaceScanner {
       }
     });
     this._el("btnWcCardSecondary")?.addEventListener("click", () => this._confirmCardAndStartPoses());
-    this._el("btnWcBackToScale")?.addEventListener("click", () => {
+    this._el("btnWcBackToPoses")?.addEventListener("click", () => {
       this._resetCardCalibrationState();
-      this._resetPoseState();
-      this.skipCardMode = false;
-      if (this.setupChoice === "none") {
-        if (this.rafId) { cancelAnimationFrame(this.rafId); this.rafId = 0; }
-        this._stopCamera();
-        this._wipeCanvasBuffers();
-        this._setPhase("setup");
-        return;
-      }
-      this._setPhase("card_live");
-      this._setStatus("Back to Step 1 - ready to redo your 3-shot scale capture.");
+      this._resetPoseState(true);
+      this._setPhase("poses");
+      this._setStatus("Step 1/2 (Head Turn): Relax your face and follow the glowing arrows.");
+      if (!this.rafId) this._startLoop();
     });
     this._el("btnWcRestartPoses")?.addEventListener("click", () => {
       this._resetPoseState();
       this._renderPoseChips();
     });
-    this._el("btnWcFinishSolve")?.addEventListener("click", () => this._finishAndReconstruct());
+    this._el("btnWcFinishSolve")?.addEventListener("click", () => this._onHeadTurnComplete());
     this._el("btnWcReviewAddMore")?.addEventListener("click", () => this._startAnotherScanInModal());
     this._el("btnWcReviewReset")?.addEventListener("click", () => {
       this.previousFits = [];
@@ -3740,11 +4459,11 @@ export class WebcamFaceScanner {
       this.landmarker = mpRes.landmarker;
       this.segmenter = mpRes.segmenter;
       this._updateDelegateBadge(mpRes.delegate);
-      if (this.setupChoice === "none") {
-        this.skipCardMode = true;
-        this._resetCardCalibrationState();
-        this._resetPoseState();
-        this._setPhase("poses");
+      this.skipCardMode = this.setupChoice === "none";
+      this._resetCardCalibrationState();
+      this._resetPoseState(true);
+      this._setPhase("poses");
+      if (this.skipCardMode) {
         const ipdVal = parseFloat(this._el("wcKnownIpd")?.value || "");
         const hasIpd = Number.isFinite(ipdVal) && ipdVal >= 48 && ipdVal <= 80;
         this._setStatus(
@@ -3753,9 +4472,7 @@ export class WebcamFaceScanner {
             : "No reference mode (rough iris scale). Relax your face and follow the glowing arrows!",
         );
       } else {
-        this.skipCardMode = false;
-        this.cardAutoArmed = false;
-        this._setPhase("card_live");
+        this._setStatus("Step 1/2 (Head Turn): No prop needed yet! Relax your face and follow the glowing arrows.");
       }
     } catch (err) {
       this._stopCamera();
@@ -3872,13 +4589,15 @@ export class WebcamFaceScanner {
       await new Promise((r) => setTimeout(r, 220));
     }
     // Cap resolution on mobile so high-MP phone cameras don't bloat canvas/WASM RAM!
-    const makeConstraints = (useDeviceId) => {
-      const want1080 = !IS_IOS_OR_MOBILE && this.preferredRes === "1080";
+    const makeConstraints = (useDeviceId, force720 = false) => {
+      const want1080 = !force720 && this.preferredRes === "1080";
       const vc = IS_IOS_OR_MOBILE
-        ? { width: { ideal: 960, max: 1280 }, height: { ideal: 720, max: 1280 }, frameRate: { ideal: 24, max: 30 } }
+        ? want1080
+          ? { width: { ideal: 1920, max: 1920 }, height: { ideal: 1080, max: 1920 }, frameRate: { ideal: 30, max: 30 }, resizeMode: "none" }
+          : { width: { ideal: 1280, max: 1280 }, height: { ideal: 720, max: 1280 }, frameRate: { ideal: 24, max: 30 }, resizeMode: "none" }
         : want1080
-          ? { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } }
-          : { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } };
+          ? { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 }, resizeMode: "none" }
+          : { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, resizeMode: "none" };
       if (useDeviceId) {
         vc.deviceId = { exact: useDeviceId };
       } else {
@@ -3887,18 +4606,25 @@ export class WebcamFaceScanner {
       return { video: vc, audio: false };
     };
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia(makeConstraints(deviceId));
+      this.stream = await navigator.mediaDevices.getUserMedia(makeConstraints(deviceId, false));
     } catch (firstErr) {
-      if (deviceId) {
-        // Stale deviceId after stop/restart on iOS Safari -> retry cleanly with front-facing camera
-        this.selectedDeviceId = "";
-        await new Promise((r) => setTimeout(r, 200));
-        this.stream = await navigator.mediaDevices.getUserMedia(makeConstraints(""));
-      } else if (IS_IOS_OR_MOBILE) {
-        await new Promise((r) => setTimeout(r, 350));
-        this.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
-      } else {
-        throw firstErr;
+      try {
+        if (deviceId) {
+          this.selectedDeviceId = "";
+          await new Promise((r) => setTimeout(r, 180));
+        }
+        // Graceful 1280x720 fallback before bare facingMode so mobile/USB cameras never drop to 640x480 VGA!
+        this.stream = await navigator.mediaDevices.getUserMedia(makeConstraints("", true));
+      } catch (_) {
+        if (IS_IOS_OR_MOBILE) {
+          await new Promise((r) => setTimeout(r, 250));
+          this.stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } },
+            audio: false,
+          });
+        } else {
+          throw firstErr;
+        }
       }
     }
     const track = this.stream.getVideoTracks()[0];
@@ -3916,9 +4642,18 @@ export class WebcamFaceScanner {
 
     const infoEl = this._el("wcCameraInfo");
     if (infoEl) {
-      infoEl.textContent = `${this.deviceLabel || "Webcam"} • ${this.imgW}×${this.imgH} • Auto-FOV`;
+      const pr = lookupWebcamPrior(this.deviceLabel, this.imgW, this.imgH);
+      infoEl.textContent = `${this.deviceLabel || "Webcam"} • ${this.imgW}×${this.imgH} • ~${Math.round(pr.hfovDegPrior)}° FOV`;
     }
+    this._syncVideoMirrorCss();
     this._syncHardwareCameraControls(track);
+  }
+
+  _syncVideoMirrorCss() {
+    // When source pixels are already pre-mirrored (`unflipPreMirroredSource`), showing `mirrorPreview` requires
+    // NO CSS flip on `<video>` (it's already mirrored!), whereas showing unmirrored requires CSS un-mirroring!
+    const wantCssMirror = this.unflipPreMirroredSource ? !this.mirrorPreview : this.mirrorPreview !== false;
+    this.video?.classList.toggle("is-unmirrored", !wantCssMirror);
   }
 
   _syncHardwareCameraControls(track) {
@@ -3974,19 +4709,28 @@ export class WebcamFaceScanner {
         }
         focRow.classList.remove("hidden");
       }
-      // 3. Hardware Zoom
-      if (caps.zoom && Number.isFinite(caps.zoom.min) && Number.isFinite(caps.zoom.max) && caps.zoom.max > caps.zoom.min && zoomRow) {
-        const zSl = this._el("wcCamZoomSlider");
-        const zVal = this._el("wcCamZoomVal");
-        if (zSl) {
-          zSl.min = String(caps.zoom.min);
-          zSl.max = String(caps.zoom.max);
-          zSl.step = String(caps.zoom.step || 0.1);
-          const curZ = Number.isFinite(sets.zoom) ? sets.zoom : caps.zoom.min;
-          zSl.value = String(curZ);
-          if (zVal) zVal.textContent = `${curZ.toFixed(1)}×`;
+      // 3. Hardware Zoom & ISP Sharpness Hygiene (default to minimum zoom = full native FOV & minimum artificial sharpening)
+      const hygieneAdv = {};
+      if (caps.zoom && Number.isFinite(caps.zoom.min) && Number.isFinite(caps.zoom.max) && caps.zoom.max > caps.zoom.min) {
+        hygieneAdv.zoom = caps.zoom.min;
+        if (zoomRow) {
+          const zSl = this._el("wcCamZoomSlider");
+          const zVal = this._el("wcCamZoomVal");
+          if (zSl) {
+            zSl.min = String(caps.zoom.min);
+            zSl.max = String(caps.zoom.max);
+            zSl.step = String(caps.zoom.step || 0.1);
+            zSl.value = String(caps.zoom.min);
+            if (zVal) zVal.textContent = `${Number(caps.zoom.min).toFixed(1)}×`;
+          }
+          zoomRow.classList.remove("hidden");
         }
-        zoomRow.classList.remove("hidden");
+      }
+      if (caps.sharpness && Number.isFinite(caps.sharpness.min) && Number.isFinite(caps.sharpness.max) && caps.sharpness.max > caps.sharpness.min) {
+        hygieneAdv.sharpness = caps.sharpness.min;
+      }
+      if (Object.keys(hygieneAdv).length > 0 && typeof track.applyConstraints === "function") {
+        track.applyConstraints({ advanced: [hygieneAdv] }).catch(() => {});
       }
     } catch (_) {}
   }
@@ -4044,6 +4788,9 @@ export class WebcamFaceScanner {
       stageWrap.classList.toggle("hidden", phase === "setup" || phase === "review");
       stageWrap.classList.toggle("is-solving", phase === "solving");
     }
+    if (phase === "solving") {
+      this._setStatus("Building your 3D face scan locally...");
+    }
     const stepBar = this.modal?.querySelector(".wc-step-bar");
     if (stepBar) {
       stepBar.classList.toggle("hidden", phase === "setup");
@@ -4059,7 +4806,7 @@ export class WebcamFaceScanner {
     }
     const backToSetupBtn = this._el("btnWcBackToSetup");
     if (backToSetupBtn) {
-      backToSetupBtn.classList.toggle("hidden", phase !== "card_live");
+      backToSetupBtn.classList.toggle("hidden", phase !== "poses" && phase !== "card_live");
     }
     const veilWrap = this._el("wcVeilToggleWrap");
     if (veilWrap) {
@@ -4091,8 +4838,8 @@ export class WebcamFaceScanner {
       const s = p.dataset.wcStep;
       const isCard = phase === "card_live" || phase === "card_adjust";
       const isEnd = phase === "solving" || phase === "review";
-      p.classList.toggle("active", (s === "card" && isCard) || (s === "poses" && phase === "poses") || (s === "solve" && isEnd));
-      p.classList.toggle("done", (s === "card" && (phase === "poses" || isEnd)) || (s === "poses" && isEnd));
+      p.classList.toggle("active", (s === "poses" && phase === "poses") || (s === "card" && isCard) || (s === "solve" && isEnd));
+      p.classList.toggle("done", (s === "poses" && (isCard || isEnd)) || (s === "card" && isEnd));
     });
     if (phase === "card_adjust") {
       this._verifyDrawerTouched = false;
@@ -4149,13 +4896,23 @@ export class WebcamFaceScanner {
       if (wc.card_est_ipd_mm != null) {
         const diff = Math.abs(Number(wc.solved_ipd_mm) - Number(wc.card_est_ipd_mm));
         const refLbl = isSphRes ? "Sphere Est" : "Card Est";
-        pills.push(`<span class="wc-metric-pill ${diff <= 2.5 ? "ok" : "warn"}">${refLbl}: ${wc.card_est_ipd_mm} mm</span>`);
+        pills.push(`<span class="wc-metric-pill ${diff <= 2.5 ? "ok" : "warn"}">${refLbl}: ${Number(wc.card_est_ipd_mm).toFixed(2)} mm</span>`);
       }
       if (isSphRes && wc.sphere_diameter_mm != null) {
-        pills.push(`<span class="wc-metric-pill ok">Ø${Number(wc.sphere_diameter_mm).toFixed(1)} mm Sphere (0° tilt)</span>`);
+        const dNum = Number(wc.sphere_diameter_mm);
+        const diamFmt = Math.abs(dNum * 10 - Math.round(dNum * 10)) > 0.05 ? dNum.toFixed(2) : dNum.toFixed(1);
+        const ballTilt = wc.sphere_dot_tilt_deg ?? (wc.sphere_contact_anchor ? wc.card_tilt_deg : null);
+        if (ballTilt != null && Number.isFinite(Number(ballTilt))) {
+          const tVal = Number(ballTilt);
+          pills.push(
+            `<span class="wc-metric-pill ${tVal <= 18.0 ? "ok" : "warn"}">Ø${diamFmt} mm Third Eye (${tVal.toFixed(1)}° tilt-comp)</span>`,
+          );
+        } else {
+          pills.push(`<span class="wc-metric-pill ok">Ø${diamFmt} mm Sphere</span>`);
+        }
         if (this.lastIrisSummary && this.lastIrisSummary.shotsDetected > 0) {
           const ir = this.lastIrisSummary;
-          const irOk = ir.irisTiltDeg <= 14.0;
+          const irOk = ir.irisTiltDeg <= 16.0;
           pills.push(
             `<span class="wc-metric-pill ${irOk ? "ok" : "warn"}">Iris Tilt: ${ir.irisTiltDeg.toFixed(1)}° (${Math.round(ir.irisConfidence * 100)}%)</span>`,
           );
@@ -4164,8 +4921,11 @@ export class WebcamFaceScanner {
         pills.push(`<span class="wc-metric-pill ${wc.card_tilt_deg <= 16 ? "ok" : "warn"}">Card Tilt: ${wc.card_tilt_deg}°</span>`);
       }
       if (wc.landmark_rms_px != null) {
-        const rmsNorm = Number(wc.landmark_rms_px) * (1280 / Math.max(this.imgW || 1280, 320));
-        pills.push(`<span class="wc-metric-pill ${rmsNorm <= 3.5 ? "ok" : "warn"}">Fit: ${wc.landmark_rms_px} px RMS</span>`);
+        const rmsNorm =
+          wc.landmark_rms_720p_px != null
+            ? Number(wc.landmark_rms_720p_px)
+            : Number(wc.landmark_rms_px) * (1280 / Math.max(this.imgW || 1280, 320));
+        pills.push(`<span class="wc-metric-pill ${rmsNorm <= 3.1 ? "ok" : "warn"}">Fit: ${rmsNorm.toFixed(2)} px RMS</span>`);
       }
       if (wc.hfov_solved_deg != null) {
         pills.push(`<span class="wc-metric-pill">HFOV: ${wc.hfov_solved_deg}°</span>`);
@@ -4275,10 +5035,10 @@ export class WebcamFaceScanner {
   }
 
   async _startAnotherScanInModal() {
-    this.skipCardMode = false;
+    this.skipCardMode = this.setupChoice === "none";
     this._wipeCanvasBuffers();
     this._resetCardCalibrationState();
-    this._resetPoseState();
+    this._resetPoseState(true);
     this.lmHistory = [];
     this._setPhase("loading");
     this._setStatus(`Restarting camera for Scan #${this.previousFits.length + 1}...`);
@@ -4292,13 +5052,8 @@ export class WebcamFaceScanner {
         this.segmenter = mp.segmenter;
         this._updateDelegateBadge(mp.delegate);
       }
-      this._setPhase("card_live");
-      const firstPrompt = this._isThirdEyeMode()
-        ? "Shot 1/3 (Normal): Press flat base of Third Eye ball against forehead (tab up) & stare into the Third Eye dot on screen..."
-        : this._isSphereMode()
-          ? "Shot 1/3 (Normal): Press 40 mm ping-pong ball gently against forehead (Sharpie dot forward) & stare at the dot on screen..."
-          : CARD_SHOT_TARGETS[0].prompt;
-      this._setStatus(`Scan #${this.previousFits.length + 1}: ${firstPrompt}`);
+      this._setPhase("poses");
+      this._setStatus(`Scan #${this.previousFits.length + 1} - Step 1/2 (Head Turn): Relax your face and follow the glowing arrows.`);
       this._startLoop();
     } catch (err) {
       console.error("[WebcamScanner] restart failed:", err);
@@ -4370,7 +5125,12 @@ export class WebcamFaceScanner {
       let blend = null;
       if (this.landmarker) {
         try {
-          const res = this.landmarker.detectForVideo(this.video, performance.now());
+          let mpSource = this.video;
+          if (this.unflipPreMirroredSource) {
+            this._grabCurrentFrameToOffscreen();
+            mpSource = this.offCanvas;
+          }
+          const res = this.landmarker.detectForVideo(mpSource, performance.now());
           if (res?.faceLandmarks?.length) {
             const lmNorm = res.faceLandmarks[0];
             lmPx = lmNorm.map((p) => [p.x * this.imgW, p.y * this.imgH]);
@@ -4410,7 +5170,7 @@ export class WebcamFaceScanner {
           this.rafId = 0;
         }
         setTimeout(() => {
-          if (this.phase === "poses") this._finishAndReconstruct();
+          if (this.phase === "poses") this._onHeadTurnComplete();
         }, 350);
       }
     };
@@ -4525,7 +5285,15 @@ export class WebcamFaceScanner {
 
   _grabCurrentFrameToOffscreen() {
     if (!this.video || this.video.readyState < 2) return;
-    this.offCtx.drawImage(this.video, 0, 0, this.imgW, this.imgH);
+    if (this.unflipPreMirroredSource) {
+      this.offCtx.save();
+      this.offCtx.translate(this.imgW, 0);
+      this.offCtx.scale(-1, 1);
+      this.offCtx.drawImage(this.video, 0, 0, this.imgW, this.imgH);
+      this.offCtx.restore();
+    } else {
+      this.offCtx.drawImage(this.video, 0, 0, this.imgW, this.imgH);
+    }
   }
 
   _syncOverlayCanvasDpr() {
@@ -4905,12 +5673,12 @@ export class WebcamFaceScanner {
         const holdLabel = isDot
           ? (cardShotIdx === 0 ? `STARE INTO THE THIRD EYE DOT ON SCREEN` : cardTarget.label)
           : isSph
-            ? (cardShotIdx === 0 ? `HOLD Ø${this.sphereDiameterMm.toFixed(0)}MM BALL · STARE AT THE BALL ON SCREEN` : cardTarget.label)
+            ? (cardShotIdx === 0 ? `HOLD Ø${this.sphereDiameterMm.toFixed(0)}MM BALL · STARE AT THE DOT ON SCREEN` : cardTarget.label)
             : cardTarget.label;
         const shotPrompt = isDot && cardShotIdx === 0
-          ? "Shot 1/3 (Normal): Press flat base of Third Eye ball against forehead (tab up), stare into the Third Eye dot on screen & hold steady..."
+          ? "Shot 1/3 (Normal): Press flat base of Third Eye ball against forehead (top tab only), stare at the Third Eye dot on screen & hold steady..."
           : isSph && cardShotIdx === 0
-            ? "Shot 1/3 (Normal): Press flat base of calibration ball against forehead (tab up), stare at the ball on screen & hold steady..."
+            ? "Shot 1/3 (Normal): Press flat base of calibration ball against forehead (top tab only), stare at the dot on screen & hold steady..."
             : cardTarget.prompt;
 
         if (isSph) {
@@ -5045,8 +5813,8 @@ export class WebcamFaceScanner {
           if (!this._capturingCard) {
             const isDot = this._isThirdEyeMode();
             const holdInstr = isDot
-              ? "Press the Third Eye Tool flat on your forehead (tab up)"
-              : (isSph ? "Hold the 40 mm ball gently against your forehead" : "Hold the card flat on your forehead");
+              ? "Press the Third Eye Tool flat on your forehead (hold top tab only)"
+              : (isSph ? "Hold the 40 mm ball gently against your forehead (top tab only)" : "Hold the card flat on your forehead");
             const gazeInstr = isDot ? "stare at the dot on screen" : "look naturally at the screen";
             if (inFlash && this.cardAutoFlashText) {
               this._setStatus(`${this.cardAutoFlashText} - ${shotPrompt}`);
@@ -5470,15 +6238,18 @@ export class WebcamFaceScanner {
       }
     }
 
+    const isSphConsensus = this._isSphereMode();
     const valid = items.filter((it) => it && !it.excluded);
     if (valid.length >= 3) {
       const med = medianOf(valid.map((it) => it.metrics.estIpdMm));
+      const devThresh = isSphConsensus ? 0.90 : 1.5;
+      const pairThresh = isSphConsensus ? 0.65 : 1.4;
       for (const it of valid) {
         const dev = Math.abs(it.metrics.estIpdMm - med);
-        if (dev > 1.5) {
+        if (dev > devThresh) {
           const others = valid.filter((o) => o !== it).map((o) => o.metrics.estIpdMm);
           const othersSpread = Math.max(...others) - Math.min(...others);
-          if (othersSpread <= 1.4) {
+          if (othersSpread <= pairThresh) {
             it.excluded = true;
             it.outlierReason = "outlier";
           }
@@ -5515,11 +6286,13 @@ export class WebcamFaceScanner {
       bestInlierIdx = firstAny ? firstAny.idx : 0;
     }
 
-    const hasWarning = inlierCount < 2 || spreadMm > 1.5;
+    const greenMaxSpread = isSphConsensus ? 0.95 : 1.5;
+    const yellowMaxSpread = 1.5;
+    const hasWarning = inlierCount < 2 || spreadMm > greenMaxSpread;
     let trafficState = "red";
-    if (inlierCount === 3 && spreadMm <= 1.5) {
+    if (inlierCount === 3 && spreadMm <= greenMaxSpread) {
       trafficState = "green";
-    } else if (inlierCount === 2 && spreadMm <= 1.5) {
+    } else if ((inlierCount === 3 && spreadMm <= yellowMaxSpread) || (inlierCount === 2 && spreadMm <= greenMaxSpread)) {
       trafficState = "yellow";
     }
     const badItem = items.find((it) => it && it.excluded);
@@ -5618,7 +6391,7 @@ export class WebcamFaceScanner {
     const consensus = this._computeCardShotsConsensus();
     const isSph = this._isSphereMode();
     if (consensus.trafficState === "green" && consensus.lockedFarIpdMm !== null) {
-      this._setStatus(`Scale locked at ${consensus.lockedFarIpdMm.toFixed(1)} mm. Click Start Head Turn or open Adjust to fine-tune.`);
+      this._setStatus("Scale locked. Click Build 3D Face Scan or open Adjust to fine-tune.");
     } else {
       this._setStatus(
         isSph
@@ -5675,30 +6448,37 @@ export class WebcamFaceScanner {
       const baseLm = bestLm;
       const baseImg = bestImg;
 
-      // Compute tight forehead + eye ROI (<= 540x440 -> < 1.4 MB transient Uint16Array)
-      // Covers BOTH the forehead card edges AND both eyes for 10-frame denoised burst!
+      // Center-anchored unclamped forehead + dual-eye ROI (prevents top-left `maxRoiW = 540` right-eye truncation at 1080p/4K!)
       const lEye = baseLm[263];
       const rEye = baseLm[33];
       const eyeSpan = Math.max(Math.hypot(lEye[0] - rEye[0], lEye[1] - rEye[1]), 40);
       const midX = 0.5 * (lEye[0] + rEye[0]);
       const browY = Math.min(baseLm[105][1], baseLm[334][1]);
-      const eyeBotY = Math.max(lEye[1], rEye[1]) + eyeSpan * 0.24;
-      const estW = Math.min(this.imgW * 0.45, eyeSpan * 0.96);
+      const eyeBotY = Math.max(lEye[1], rEye[1]) + eyeSpan * 0.28;
+      const estW = Math.min(this.imgW * 0.48, Math.max(eyeSpan * 1.12, 80));
       const estH = estW / CARD_ASPECT;
-      const rx0 = Math.max(0, Math.floor(midX - estW * 0.95));
-      const ry0 = Math.max(0, Math.floor(browY - estH * 1.65));
-      const rx1 = Math.min(this.imgW, Math.ceil(midX + estW * 0.95));
-      const ry1 = Math.min(this.imgH, Math.ceil(Math.max(browY + estH * 0.35, eyeBotY)));
-      const maxRoiW = IS_IOS_OR_MOBILE ? 540 : 900;
-      const maxRoiH = IS_IOS_OR_MOBILE ? 440 : 720;
-      const rw = Math.min(maxRoiW, Math.max(0, rx1 - rx0));
-      const rh = Math.min(maxRoiH, Math.max(0, ry1 - ry0));
+      const rawX0 = Math.max(0, Math.floor(midX - estW * 1.08));
+      const rawY0 = Math.max(0, Math.floor(browY - estH * 1.72));
+      const rawX1 = Math.min(this.imgW, Math.ceil(midX + estW * 1.08));
+      const rawY1 = Math.min(this.imgH, Math.ceil(Math.max(browY + estH * 0.40, eyeBotY)));
+      const maxRoiW = Math.min(this.imgW, IS_IOS_OR_MOBILE ? 1440 : 1920);
+      const maxRoiH = Math.min(this.imgH, IS_IOS_OR_MOBILE ? 1080 : 1440);
+      const cxRoi = 0.5 * (rawX0 + rawX1);
+      const cyRoi = 0.5 * (rawY0 + rawY1);
+      const rw = Math.min(maxRoiW, Math.max(0, rawX1 - rawX0));
+      const rh = Math.min(maxRoiH, Math.max(0, rawY1 - rawY0));
+      const rx0 = Math.max(0, Math.min(this.imgW - rw, Math.round(cxRoi - 0.5 * rw)));
+      const ry0 = Math.max(0, Math.min(this.imgH - rh, Math.round(cyRoi - 0.5 * rh)));
 
       let nAcc = 1;
       const burstPLx = [];
       const burstPLy = [];
       const burstPRx = [];
       const burstPRy = [];
+      const burstPoses = [];
+      if (bestPose && Number.isFinite(bestPose.yawDeg) && Number.isFinite(bestPose.pitchDeg)) {
+        burstPoses.push(bestPose);
+      }
       const burstLookIn = [];
       const burstLookDown = [];
       const recordGazeBlend = (bl) => {
@@ -5709,103 +6489,252 @@ export class WebcamFaceScanner {
         if (Number.isFinite(ld)) burstLookDown.push(ld);
       };
       recordGazeBlend(this.latestBlend);
+      const idxSideL0 = irisIndicesForSide(baseLm, "L")?.cIdx ?? 473;
+      const idxSideR0 = irisIndicesForSide(baseLm, "R")?.cIdx ?? 468;
       const collectPupilSample = (frameImg, frameLm) => {
         if (!frameLm || frameLm.length < 478 || !areEyesOpen(frameLm)) return;
-        const rL = refinePupilSubpixel(frameImg, frameLm, "L") || frameLm[468];
-        const rR = refinePupilSubpixel(frameImg, frameLm, "R") || frameLm[473];
-        burstPLx.push(rL[0]);
-        burstPLy.push(rL[1]);
-        burstPRx.push(rR[0]);
-        burstPRy.push(rR[1]);
+        const idL = irisIndicesForSide(frameLm, "L")?.cIdx ?? idxSideL0;
+        const idR = irisIndicesForSide(frameLm, "R")?.cIdx ?? idxSideR0;
+        const rL = refinePupilSubpixel(frameImg, frameLm, "L") || frameLm[idL];
+        const rR = refinePupilSubpixel(frameImg, frameLm, "R") || frameLm[idR];
+        if (rL && Number.isFinite(rL[0] + rL[1])) {
+          burstPLx.push(rL[0]);
+          burstPLy.push(rL[1]);
+        }
+        if (rR && Number.isFinite(rR[0] + rR[1])) {
+          burstPRx.push(rR[0]);
+          burstPRy.push(rR[1]);
+        }
       };
       collectPupilSample(baseImg, baseLm);
 
       if (rw >= 40 && rh >= 30 && this.video && this.video.readyState >= 2) {
         const objWord = this._isSphereMode() ? "sphere" : "card";
-        this._setStatus(`Shot ${shotIdx + 1}/3 (${target.tabShort}): Hold still (~0.2s) - burst-averaging ${objWord} & pupils...`);
-        const acc = new Uint16Array(rw * rh * 3);
-        const lmAcc = baseLm.map((p) => [p[0], p[1]]);
-        const addRoi = (rgba) => {
-          for (let i = 0, p = 0, q = 0; i < rw * rh; i++, p += 4, q += 3) {
-            acc[q] += rgba[p];
-            acc[q + 1] += rgba[p + 1];
-            acc[q + 2] += rgba[p + 2];
-          }
-        };
-        // Frame 0 from baseImg crop
-        addRoi(this.offCtx.getImageData(rx0, ry0, rw, rh).data);
+        this._setStatus(`Shot ${shotIdx + 1}/3 (${target.tabShort}): Hold still (~0.25s) - aligning sharp 5-of-8 ${objWord} burst...`);
 
-        // Collect up to 4 more strictly motion-gated, eyes-open steady frames (5-frame denoised burst, max ~240 ms)
-        const tStart = performance.now();
-        let prevSeq = this._frameSeq;
-        const targetFrames = 5;
-        while (nAcc < targetFrames && performance.now() - tStart < 240) {
-          await new Promise((r) => requestAnimationFrame(r));
-          if (!this.modal?.classList.contains("show") || this.phase !== "card_live") return;
-          if (this._frameSeq === prevSeq) continue;
-          prevSeq = this._frameSeq;
-          const curLm = this.latestLmPx;
-          if (!curLm) break;
-          if (!areEyesOpen(curLm)) continue; // skip mid-blink frames without aborting burst!
-          // Motion gate so movement never blurs card edges (slightly more tolerant for handheld phones)
-          const shift = Math.max(
-            Math.hypot(curLm[33][0] - baseLm[33][0], curLm[33][1] - baseLm[33][1]),
-            Math.hypot(curLm[263][0] - baseLm[263][0], curLm[263][1] - baseLm[263][1]),
-            Math.hypot(curLm[4][0] - baseLm[4][0], curLm[4][1] - baseLm[4][1]),
-          );
-          if (shift > (IS_IOS_OR_MOBILE ? 2.8 : 1.95) * resScale) continue;
-          this._grabCurrentFrameToOffscreen();
-          const roiImg = this.offCtx.getImageData(rx0, ry0, rw, rh);
-          addRoi(roiImg.data);
-          // Refine pupils in local ROI coordinates for zero extra full-frame copy!
-          if (curLm.length >= 478) {
-            const shiftedLm = curLm.map((pt) => [pt[0] - rx0, pt[1] - ry0]);
-            const rL = refinePupilSubpixel(roiImg, shiftedLm, "L");
-            const rR = refinePupilSubpixel(roiImg, shiftedLm, "R");
-            burstPLx.push(rL ? rL[0] + rx0 : curLm[468][0]);
-            burstPLy.push(rL ? rL[1] + ry0 : curLm[468][1]);
-            burstPRx.push(rR ? rR[0] + rx0 : curLm[473][0]);
-            burstPRy.push(rR ? rR[1] + ry0 : curLm[473][1]);
-          }
-          for (let i = 0; i < lmAcc.length; i++) {
-            lmAcc[i][0] += curLm[i][0];
-            lmAcc[i][1] += curLm[i][1];
-          }
-          recordGazeBlend(this.latestBlend);
-          nAcc++;
-        }
-
-        if (nAcc > 1) {
-          // Write averaged forehead+eye ROI directly back into baseImg (acc freed immediately on return!)
-          const dst = baseImg.data;
-          for (let y = 0; y < rh; y++) {
-            let dp = ((ry0 + y) * this.imgW + rx0) * 4;
-            let sp = y * rw * 3;
-            for (let x = 0; x < rw; x++, dp += 4, sp += 3) {
-              dst[dp] = Math.round(acc[sp] / nAcc);
-              dst[dp + 1] = Math.round(acc[sp + 1] / nAcc);
-              dst[dp + 2] = Math.round(acc[sp + 2] / nAcc);
+        // Do NOT toggle UVC focusMode/exposureMode manual<->continuous mid-sequence:
+        // on Linux V4L2/UVC webcams, unlocking continuous AF/AE after Shot #1 triggers focus-breathing hunt into Shot #2!
+        {
+          const scoreSharpness = (rgba) => {
+            let sum = 0, cnt = 0;
+            const stride = 4;
+            for (let y = stride; y < rh - stride; y += stride) {
+              const row = y * rw * 4;
+              for (let x = stride; x < rw - stride; x += stride) {
+                const p = row + x * 4;
+                const gx = rgba[p + 4 + 1] - rgba[p - 4 + 1];
+                const gy = rgba[p + rw * 4 + 1] - rgba[p - rw * 4 + 1];
+                sum += gx * gx + gy * gy;
+                cnt++;
+              }
             }
+            return cnt > 0 ? sum / cnt : 0;
+          };
+
+          // Translational sub-pixel (0.25 px) SSD registration around upper-face landmark displacement
+          const estimateShiftSSD = (refRgba, curRgba, initDx, initDy) => {
+            const xLo = Math.max(8, Math.floor(rw * 0.22));
+            const xHi = Math.min(rw - 9, Math.ceil(rw * 0.78));
+            const yLo = Math.max(8, Math.floor(rh * 0.14));
+            const yHi = Math.min(rh - 9, Math.ceil(rh * 0.76));
+            if (xHi - xLo < 16 || yHi - yLo < 16) return { dx: initDx, dy: initDy, residPx: 0 };
+
+            const sampleG = (buf, fx, fy) => {
+              const ix = Math.floor(fx), iy = Math.floor(fy);
+              if (ix < 0 || iy < 0 || ix >= rw - 1 || iy >= rh - 1) return -1;
+              const ax = fx - ix, ay = fy - iy;
+              const p00 = (iy * rw + ix) * 4 + 1;
+              const p10 = p00 + 4;
+              const p01 = p00 + rw * 4;
+              const p11 = p01 + 4;
+              return (1 - ax) * ((1 - ay) * buf[p00] + ay * buf[p01]) + ax * ((1 - ay) * buf[p10] + ay * buf[p11]);
+            };
+
+            let bestDx = Math.max(-4.0, Math.min(4.0, initDx));
+            let bestDy = Math.max(-4.0, Math.min(4.0, initDy));
+            for (const [rad, step] of [[1.5, 0.5], [0.5, 0.25]]) {
+              let minSsd = Infinity;
+              let pickX = bestDx, pickY = bestDy;
+              for (let oy = -rad; oy <= rad + 1e-6; oy += step) {
+                for (let ox = -rad; ox <= rad + 1e-6; ox += step) {
+                  const tx = bestDx + ox, ty = bestDy + oy;
+                  let ssd = 0, cnt = 0;
+                  for (let y = yLo; y <= yHi; y += 4) {
+                    const row = y * rw * 4 + 1;
+                    for (let x = xLo; x <= xHi; x += 4) {
+                      const gCur = sampleG(curRgba, x + tx, y + ty);
+                      if (gCur < 0) continue;
+                      const d = gCur - refRgba[row + x * 4];
+                      ssd += d * d;
+                      cnt++;
+                    }
+                  }
+                  if (cnt >= 32 && ssd / cnt < minSsd) {
+                    minSsd = ssd / cnt;
+                    pickX = tx;
+                    pickY = ty;
+                  }
+                }
+              }
+              bestDx = pickX;
+              bestDy = pickY;
+            }
+            const residPx = Math.hypot(bestDx - initDx, bestDy - initDy);
+            return { dx: bestDx, dy: bestDy, residPx };
+          };
+
+          const refRoi = this.offCtx.getImageData(rx0, ry0, rw, rh);
+          const burstPool = [
+            {
+              rgba: refRoi.data,
+              lm: baseLm.map((p) => [p[0], p[1]]),
+              sharp: scoreSharpness(refRoi.data),
+              dx: 0.0,
+              dy: 0.0,
+              isRef: true,
+            },
+          ];
+
+          // Collect up to 7 additional steady eyes-open frames (8 total candidates -> sharpest 5 aligned, max ~300 ms)
+          const tStart = performance.now();
+          let prevSeq = this._frameSeq;
+          const maxRawFrames = 8;
+          while (burstPool.length < maxRawFrames && performance.now() - tStart < 300) {
+            await new Promise((r) => requestAnimationFrame(r));
+            if (!this.modal?.classList.contains("show") || this.phase !== "card_live") return;
+            if (this._frameSeq === prevSeq) continue;
+            prevSeq = this._frameSeq;
+            const curLm = this.latestLmPx;
+            if (!curLm) break;
+            if (!areEyesOpen(curLm)) continue;
+            const dxLm = ((curLm[33][0] - baseLm[33][0]) + (curLm[263][0] - baseLm[263][0]) + (curLm[168][0] - baseLm[168][0])) / 3.0;
+            const dyLm = ((curLm[33][1] - baseLm[33][1]) + (curLm[263][1] - baseLm[263][1]) + (curLm[168][1] - baseLm[168][1])) / 3.0;
+            const maxMotion = Math.max(
+              Math.hypot(curLm[33][0] - baseLm[33][0], curLm[33][1] - baseLm[33][1]),
+              Math.hypot(curLm[263][0] - baseLm[263][0], curLm[263][1] - baseLm[263][1]),
+              Math.hypot(curLm[4][0] - baseLm[4][0], curLm[4][1] - baseLm[4][1]),
+            );
+            if (maxMotion > (IS_IOS_OR_MOBILE ? 3.2 : 2.35) * resScale) continue;
+
+            this._grabCurrentFrameToOffscreen();
+            const roiImg = this.offCtx.getImageData(rx0, ry0, rw, rh);
+            const reg = estimateShiftSSD(refRoi.data, roiImg.data, dxLm, dyLm);
+            // Residual gate (`<= 1.0 px`): drop frames where forehead tool slipped relative to skull landmarks!
+            if (reg.residPx > 1.0) continue;
+
+            if (curLm.length >= 478) {
+              const shiftedLm = curLm.map((pt) => [pt[0] - rx0, pt[1] - ry0]);
+              const idL = irisIndicesForSide(shiftedLm, "L")?.cIdx ?? idxSideL0;
+              const idR = irisIndicesForSide(shiftedLm, "R")?.cIdx ?? idxSideR0;
+              const rL = refinePupilSubpixel(roiImg, shiftedLm, "L");
+              const rR = refinePupilSubpixel(roiImg, shiftedLm, "R");
+              burstPLx.push((rL ? rL[0] + rx0 : curLm[idL][0]) - reg.dx);
+              burstPLy.push((rL ? rL[1] + ry0 : curLm[idL][1]) - reg.dy);
+              burstPRx.push((rR ? rR[0] + rx0 : curLm[idR][0]) - reg.dx);
+              burstPRy.push((rR ? rR[1] + ry0 : curLm[idR][1]) - reg.dy);
+            }
+            recordGazeBlend(this.latestBlend);
+            if (this.latestPose && Number.isFinite(this.latestPose.yawDeg) && Number.isFinite(this.latestPose.pitchDeg)) {
+              burstPoses.push({ ...this.latestPose });
+            }
+            burstPool.push({
+              rgba: roiImg.data,
+              lm: curLm.map((p) => [p[0] - reg.dx, p[1] - reg.dy]),
+              pose: this.latestPose ? { ...this.latestPose } : null,
+              sharp: scoreSharpness(roiImg.data),
+              dx: reg.dx,
+              dy: reg.dy,
+              isRef: false,
+            });
           }
-          for (let i = 0; i < baseLm.length; i++) {
-            baseLm[i][0] = lmAcc[i][0] / nAcc;
-            baseLm[i][1] = lmAcc[i][1] / nAcc;
+
+          // Keep sharpest 5 of 8 frames (always retaining Frame 0 reference coordinate anchor)
+          let chosen = burstPool;
+          if (burstPool.length > 5) {
+            const others = burstPool.slice(1).sort((a, b) => b.sharp - a.sharp).slice(0, 4);
+            chosen = [burstPool[0], ...others];
+          }
+          nAcc = chosen.length;
+
+          if (nAcc > 1) {
+            const acc = new Float64Array(rw * rh * 3);
+            const cntBuf = new Uint8Array(rw * rh);
+            const lmAcc = baseLm.map(() => [0, 0]);
+            for (const fr of chosen) {
+              const src = fr.rgba;
+              const dx = fr.dx, dy = fr.dy;
+              if (Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4) {
+                for (let i = 0, p = 0, q = 0; i < rw * rh; i++, p += 4, q += 3) {
+                  acc[q] += src[p];
+                  acc[q + 1] += src[p + 1];
+                  acc[q + 2] += src[p + 2];
+                  cntBuf[i]++;
+                }
+              } else {
+                for (let y = 0; y < rh; y++) {
+                  const sy = y + dy;
+                  const iy = Math.floor(sy);
+                  if (iy < 0 || iy >= rh - 1) continue;
+                  const fy = sy - iy;
+                  for (let x = 0; x < rw; x++) {
+                    const sx = x + dx;
+                    const ix = Math.floor(sx);
+                    if (ix < 0 || ix >= rw - 1) continue;
+                    const fx = sx - ix;
+                    const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+                    const p00 = (iy * rw + ix) * 4;
+                    const p10 = p00 + 4, p01 = p00 + rw * 4, p11 = p01 + 4;
+                    const idx = y * rw + x;
+                    const q = idx * 3;
+                    acc[q] += w00 * src[p00] + w10 * src[p10] + w01 * src[p01] + w11 * src[p11];
+                    acc[q + 1] += w00 * src[p00 + 1] + w10 * src[p10 + 1] + w01 * src[p01 + 1] + w11 * src[p11 + 1];
+                    acc[q + 2] += w00 * src[p00 + 2] + w10 * src[p10 + 2] + w01 * src[p01 + 2] + w11 * src[p11 + 2];
+                    cntBuf[idx]++;
+                  }
+                }
+              }
+              for (let i = 0; i < lmAcc.length; i++) {
+                lmAcc[i][0] += fr.lm[i][0];
+                lmAcc[i][1] += fr.lm[i][1];
+              }
+            }
+
+            const dst = baseImg.data;
+            for (let y = 0; y < rh; y++) {
+              let dp = ((ry0 + y) * this.imgW + rx0) * 4;
+              let idx = y * rw;
+              for (let x = 0; x < rw; x++, dp += 4, idx++) {
+                const c = cntBuf[idx];
+                if (c > 0) {
+                  const q = idx * 3;
+                  dst[dp] = Math.round(acc[q] / c);
+                  dst[dp + 1] = Math.round(acc[q + 1] / c);
+                  dst[dp + 2] = Math.round(acc[q + 2] / c);
+                }
+              }
+            }
+            for (let i = 0; i < baseLm.length; i++) {
+              baseLm[i][0] = lmAcc[i][0] / nAcc;
+              baseLm[i][1] = lmAcc[i][1] / nAcc;
+            }
           }
         }
       }
 
-      // Lock sub-pixel burst-median pupils onto baseLm[468] / baseLm[473] (cross-checked on denoised frame!)
+      // Lock sub-pixel burst-median pupils onto proximity-matched baseLm[idxL] / baseLm[idxR]
       if (baseLm.length >= 478) {
+        const idxL = irisIndicesForSide(baseLm, "L")?.cIdx ?? 473;
+        const idxR = irisIndicesForSide(baseLm, "R")?.cIdx ?? 468;
         const finalL = refinePupilSubpixel(baseImg, baseLm, "L");
         const finalR = refinePupilSubpixel(baseImg, baseLm, "R");
-        if (burstPLx.length >= 3) {
+        if (burstPLx.length >= 3 && burstPRx.length >= 3) {
           const medL = [medianOf(burstPLx), medianOf(burstPLy)];
           const medR = [medianOf(burstPRx), medianOf(burstPRy)];
-          baseLm[468] = finalL ? [0.5 * (medL[0] + finalL[0]), 0.5 * (medL[1] + finalL[1])] : medL;
-          baseLm[473] = finalR ? [0.5 * (medR[0] + finalR[0]), 0.5 * (medR[1] + finalR[1])] : medR;
+          baseLm[idxL] = finalL ? [0.5 * (medL[0] + finalL[0]), 0.5 * (medL[1] + finalL[1])] : medL;
+          baseLm[idxR] = finalR ? [0.5 * (medR[0] + finalR[0]), 0.5 * (medR[1] + finalR[1])] : medR;
         } else {
-          if (finalL) baseLm[468] = finalL;
-          if (finalR) baseLm[473] = finalR;
+          if (finalL) baseLm[idxL] = finalL;
+          if (finalR) baseLm[idxR] = finalR;
         }
       }
 
@@ -5813,15 +6742,65 @@ export class WebcamFaceScanner {
         lookInAvg: burstLookIn.length ? burstLookIn.reduce((a, b) => a + b, 0) / burstLookIn.length : null,
         lookDownAvg: burstLookDown.length ? burstLookDown.reduce((a, b) => a + b, 0) / burstLookDown.length : null,
       };
+      if (burstPoses.length >= 2) {
+        const medYaw = medianOf(burstPoses.map((p) => p.yawDeg));
+        const medPitch = medianOf(burstPoses.map((p) => p.pitchDeg));
+        let ax = 0, ay = 0, az = 0, nAx = 0;
+        for (const bp of burstPoses) {
+          if (Array.isArray(bp.eyeAxisCv) && bp.eyeAxisCv.length === 3) {
+            ax += bp.eyeAxisCv[0];
+            ay += bp.eyeAxisCv[1];
+            az += bp.eyeAxisCv[2];
+            nAx++;
+          }
+        }
+        const axNorm = Math.hypot(ax, ay, az);
+        bestPose = {
+          ...(bestPose || {}),
+          yawDeg: medYaw,
+          pitchDeg: medPitch,
+          eyeAxisCv: nAx > 0 && axNorm > 0.2 ? [ax / axNorm, ay / axNorm, az / axNorm] : (bestPose?.eyeAxisCv || null),
+        };
+      }
+      // Latch personal coarse 3D geometry ONCE at Shot #1 start (never switch mid-run between Shot #1 and #2/#3!)
+      // Always feed personal 22-pt mid-face anchors + personal forehead dz table; only override (f, k1) with
+      // coarse camIntrinsics on unknown/low-prior webcams (matched C920/Brio hardware priors stay sharper in Step 2).
+      const priorShotPose = lookupWebcamPrior(this.deviceLabel, this.imgW || 1280, this.imgH || 720);
+      if (shotIdx === 0 || !this.cardShots.some(Boolean)) {
+        if (this._coarseState && this._coarseState.quality_ok) {
+          const useCoarseCam = !(priorShotPose.priorWeight >= 0.30);
+          this._latchedPersonalGeo = {
+            midfaceAnchors: this._coarseState.personal_midface_anchors || null,
+            foreheadDzTable: this._coarseState.personal_forehead_dz_table || null,
+            camIntrinsics: useCoarseCam ? (this._coarseState.cam_intrinsics || null) : null,
+          };
+        } else {
+          this._latchedPersonalGeo = null;
+        }
+      }
+      const cIntrShot = this._latchedPersonalGeo?.camIntrinsics;
+      const midfaceShotPose = solveMidfaceHeadPose(
+        baseLm,
+        {
+          f: cIntrShot && cIntrShot.f > 50 ? cIntrShot.f : priorShotPose.fPxPrior,
+          cx: 0.5 * (this.imgW || 1280),
+          cy: 0.5 * (this.imgH || 720),
+          k1: cIntrShot && Number.isFinite(cIntrShot.k1) ? cIntrShot.k1 : priorShotPose.k1Prior,
+        },
+        this._latchedPersonalGeo?.midfaceAnchors,
+      );
+      if (midfaceShotPose) {
+        bestPose = midfaceShotPose;
+      }
       let shotObj = null;
       if (this._isSphereMode()) {
         this._setStatus(`Shot ${shotIdx + 1}/3 (${target.tabShort}): Measuring calibration ball...`);
         await new Promise((r) => requestAnimationFrame(r));
         const detS = detectForeheadSphere(this.offCanvas, baseLm, this.imgW, this.imgH, this.sphereDiameterMm, baseImg);
         let shotCircle = detS.circle;
-        let detDot = this._isSphereMode() ? detectSphereCenterDot(baseImg, shotCircle) : null;
-        // measureThirdEyeBall already re-detects the dot on its refined silhouette & solves the final pose once!
-        const ballPose = this._measureBallPose(baseImg, shotCircle, detDot, baseLm);
+        let detDot = null;
+        // measureThirdEyeBall runs wide + tight symmetric center-dot detection & inner-ring-first pose solve internally.
+        const ballPose = this._measureBallPose(baseImg, shotCircle, null, baseLm);
         if (ballPose) {
           // Sample forehead/ball brightness so dim backlit rooms trigger the lightbulb nudge too
           let lumaSum = 0, lumaN = 0;
@@ -5840,11 +6819,42 @@ export class WebcamFaceScanner {
           const meanLuma = lumaN ? lumaSum / lumaN : null;
           this._suggestRingLight(ballPose.medianStepC, meanLuma);
         }
-        if (ballPose && ballPose.recovered && ballPose.fittedCircle) {
-          shotCircle = { ...shotCircle, ...ballPose.fittedCircle, rimPts: ballPose.rimPtsSub };
+        if (ballPose && ballPose.fittedCircle) {
+          if (!shotCircle.manual) {
+            const solvedInlier = Math.max(
+              Number(shotCircle.inlierFrac) || 0,
+              Number.isFinite(ballPose.inlierFrac) ? Number(ballPose.inlierFrac) : 0,
+              Number.isFinite(ballPose.octantCov) ? Number(ballPose.octantCov) : 0.85,
+            );
+            const solvedArc = Math.max(
+              Number(shotCircle.arcDeg) || 0,
+              Number.isFinite(ballPose.octantCov) ? Number(ballPose.octantCov) * 360.0 : 270.0,
+            );
+            shotCircle = {
+              ...shotCircle,
+              ...ballPose.fittedCircle,
+              inlierFrac: solvedInlier,
+              arcDeg: solvedArc,
+              rimPts: ballPose.rimPtsSub,
+            };
+          }
+          if (ballPose.dotUsed && ballPose.dotUsed.detected) {
+            detDot = {
+              x: ballPose.dotUsed.x,
+              y: ballPose.dotUsed.y,
+              tiltDeg: Number.isFinite(ballPose.tiltDeg) ? ballPose.tiltDeg : 0,
+              detected: true,
+            };
+          } else if (!shotCircle.manual) {
+            detDot = this._isSphereMode() ? detectSphereCenterDot(baseImg, shotCircle) : null;
+          }
+        } else if (!shotCircle.manual) {
           detDot = this._isSphereMode() ? detectSphereCenterDot(baseImg, shotCircle) : null;
         }
-        const detIris = this._isThirdEyeMode() ? detectSphereIrisEllipse(baseImg, shotCircle, detDot) : null;
+        const detIris = this._isThirdEyeMode()
+          ? (ballPose?.innerIris?.detected ? ballPose.innerIris : detectSphereIrisEllipse(baseImg, shotCircle, detDot))
+          : null;
+        const autoDetFinal = !!(detS.autoDetected || (ballPose && ballPose.fittedCircle));
         if (this.cardShots[shotIdx]) {
           this.cardShots[shotIdx].frozenImage = null;
         }
@@ -5865,8 +6875,8 @@ export class WebcamFaceScanner {
           lmPx: baseLm,
           pose: bestPose,
           gazeStats,
-          autoDetected: detS.autoDetected,
-          autoSnapped: detS.autoDetected ? 1 : 0,
+          autoDetected: autoDetFinal,
+          autoSnapped: autoDetFinal ? 1 : 0,
           nAcc,
         };
       } else {
@@ -5929,15 +6939,19 @@ export class WebcamFaceScanner {
         this.cardAutoArmed = true;
         this.cardAutoHoldStart = 0;
         this.cardAutoFlashUntil = performance.now() + 950;
-        const ipdTxt = m.estIpdMm !== null ? `${m.estIpdMm.toFixed(3)} mm` : "captured";
-        this.cardAutoFlashText = `✓ Shot ${shotIdx + 1}/3: ${ipdTxt}`;
+        this.cardAutoFlashText = `✓ Shot ${shotIdx + 1}/3 captured`;
         this._renderCardStepPips();
         return;
       }
       this.cardAutoArmed = false;
 
-      // All 3 shots captured -> run consensus & outlier detection, open unified 3-shot review!
+      // All 3 shots captured -> on a clean green pass with head turn already done, skip Adjust screen completely!
       const consensus = this._computeCardShotsConsensus();
+      const hasHeadTurn = this.completedPosePasses.length > 0 || this.capturedViews.size >= 4;
+      if (hasHeadTurn && consensus.trafficState === "green" && consensus.lockedFarIpdMm !== null) {
+        this._confirmCardAndStartPoses();
+        return;
+      }
       const firstFlagged = consensus.items.find(
         (it) => it && (it.excluded || !it.metrics.ratioOk || !it.metrics.ipdOk),
       );
@@ -5962,11 +6976,22 @@ export class WebcamFaceScanner {
     this._syncGazeModeButton();
     const consensus = this._computeCardShotsConsensus();
     const activeItem = consensus.items[this.activeCardShotIdx];
+    const activeShotObj = this.cardShots[this.activeCardShotIdx];
     const m = activeItem
       ? activeItem.metrics
       : (isSph
-        ? evaluateSphereMetrics(this.sphereCircle, this.sphereDiameterMm, this.cardLmPx, this.imgW, this.imgH, this.cardPose, effGaze.mode)
-        : evaluateCardQuadMetrics(this.cardCorners, this.cardLmPx, this.imgW, this.cardPose, effGaze.mode));
+        ? evaluateSphereMetrics(
+            this.sphereCircle,
+            this.sphereDiameterMm,
+            this.cardLmPx,
+            this.imgW,
+            this.imgH,
+            this.cardPose,
+            effGaze.mode,
+            activeShotObj?.ballPose || null,
+            this.deviceLabel,
+          )
+        : evaluateCardQuadMetrics(this.cardCorners, this.cardLmPx, this.imgW, this.cardPose, effGaze.mode, this.imgH, this.deviceLabel));
 
     // 1. Render clickable 3-shot zoomed thumbnail cards (#wcShotTabs) with non-contradictory badges
     const tabsEl = this._el("wcShotTabs");
@@ -5979,7 +7004,6 @@ export class WebcamFaceScanner {
         }
         const sm = it.metrics;
         const noTool = it.outlierReason === "no_tool";
-        const ipdStr = noTool ? "No tool" : (sm.estIpdMm !== null ? `${sm.estIpdMm.toFixed(1)} mm` : "Err");
         let stateCls = "ok";
         let badge = "✓";
         if (noTool) {
@@ -5997,7 +7021,7 @@ export class WebcamFaceScanner {
           badge = "Check";
         }
         const cls = `wc-shot-tab${isActive ? " active" : ""} ${stateCls}`;
-        return `<button type="button" class="${cls}" role="tab" aria-selected="${isActive}" data-shot-idx="${idx}"><canvas class="wc-shot-thumb-canvas" width="108" height="54" data-thumb-idx="${idx}"></canvas><div class="wc-shot-tab-meta"><span>#${idx + 1} · ${ipdStr}</span><span class="wc-shot-tab-badge">${badge}</span></div></button>`;
+        return `<button type="button" class="${cls}" role="tab" aria-selected="${isActive}" data-shot-idx="${idx}"><canvas class="wc-shot-thumb-canvas" width="108" height="54" data-thumb-idx="${idx}"></canvas><div class="wc-shot-tab-meta"><span>Shot #${idx + 1}</span><span class="wc-shot-tab-badge">${badge}</span></div></button>`;
       }).join("");
       if (html !== this._lastShotTabsHtml) {
         tabsEl.innerHTML = html;
@@ -6009,34 +7033,10 @@ export class WebcamFaceScanner {
       }
     }
 
-    // 1b. Visual spread strip (#wcSpreadStrip) showing agreement across the 3 shots with zero math
+    // 1b. Keep preliminary mm spread strip hidden during Step 2 (surface final solved IPD once in Step 3 Review)
     const spreadEl = this._el("wcSpreadStrip");
     if (spreadEl) {
-      const plotted = consensus.items
-        .filter((it) => it && it.outlierReason !== "no_tool" && it.metrics?.estIpdMm !== null)
-        .map((it) => ({
-          idx: it.idx,
-          val: it.metrics.estIpdMm,
-          cls: it.excluded ? "outlier" : (consensus.trafficState === "red" ? "warn" : "ok"),
-        }));
-      if (plotted.length >= 2) {
-        const vals = plotted.map((p) => p.val);
-        const minV = Math.min(...vals);
-        const maxV = Math.max(...vals);
-        const span = Math.max(maxV - minV, 3.0);
-        const pad = span * 0.18;
-        const lo = minV - pad;
-        const hi = maxV + pad;
-        const toPct = (v) => Math.max(5, Math.min(95, ((v - lo) / Math.max(0.01, hi - lo)) * 100));
-        const inlierVals = plotted.filter((p) => p.cls !== "outlier").map((p) => p.val);
-        const bLo = inlierVals.length >= 2 ? toPct(Math.min(...inlierVals)) : toPct(minV);
-        const bHi = inlierVals.length >= 2 ? toPct(Math.max(...inlierVals)) : toPct(maxV);
-        const dotsHtml = plotted.map((p) => `<span class="wc-spread-dot ${p.cls}" style="left:${toPct(p.val).toFixed(1)}%" title="Shot #${p.idx + 1}: ${p.val.toFixed(1)} mm">${p.idx + 1}</span>`).join("");
-        spreadEl.innerHTML = `<div class="wc-spread-head"><span>${minV.toFixed(1)} mm</span><span>Shot spread: Δ${(maxV - minV).toFixed(1)} mm</span><span>${maxV.toFixed(1)} mm</span></div><div class="wc-spread-track"><div class="wc-spread-rail"></div><div class="wc-spread-band ${consensus.trafficState}" style="left:${bLo.toFixed(1)}%;width:${Math.max(2, bHi - bLo).toFixed(1)}%"></div>${dotsHtml}</div>`;
-        spreadEl.classList.remove("hidden");
-      } else {
-        spreadEl.classList.add("hidden");
-      }
+      spreadEl.classList.add("hidden");
     }
 
     // 2. Traffic-light Verdict Banner (#wcVerifyVerdict) ABOVE the primary button + Known IPD comparison
@@ -6059,12 +7059,7 @@ export class WebcamFaceScanner {
       verdictEl.classList.add(`is-${consensus.trafficState}`);
       let subMsg = "";
       if (consensus.trafficState === "green" && consensus.lockedFarIpdMm !== null) {
-        verdictText.textContent = `✓ Scale locked · ${consensus.lockedFarIpdMm.toFixed(1)} mm`;
-        if (hasKnownIpd) {
-          const delta = consensus.lockedFarIpdMm - knownIpdRaw;
-          const sign = delta >= 0 ? "+" : "";
-          subMsg = `Your known IPD is ${knownIpdRaw.toFixed(1)} mm and this scan measured ${consensus.lockedFarIpdMm.toFixed(1)} mm (${sign}${delta.toFixed(1)} mm).`;
-        }
+        verdictText.textContent = "✓ Scale locked (3/3 shots consistent)";
       } else if (consensus.trafficState === "yellow" && consensus.badShotIdx >= 0) {
         const badIt = consensus.items[consensus.badShotIdx];
         if (badIt?.outlierReason === "fit_low") {
@@ -6074,10 +7069,10 @@ export class WebcamFaceScanner {
         } else {
           verdictText.textContent = `Shot #${consensus.badShotIdx + 1} doesn't match the other two (${reasonText(badIt)}).`;
         }
-        if (consensus.lockedFarIpdMm !== null) {
-          subMsg = `The other 2 shots agree at ${consensus.lockedFarIpdMm.toFixed(1)} mm.`
-            + (hasKnownIpd ? ` (Known IPD: ${knownIpdRaw.toFixed(1)} mm)` : "");
-        }
+        subMsg = "The other 2 shots agree. Retake that shot or continue to build your scan.";
+      } else if (consensus.trafficState === "yellow" && consensus.lockedFarIpdMm !== null) {
+        verdictText.textContent = "Moderate shot spread across the 3 shots.";
+        subMsg = "Redo all 3 shots for tightest consistency, or continue to build your scan.";
       } else {
         const validItems = consensus.items.filter(Boolean);
         const noToolCount = validItems.filter((it) => it.outlierReason === "no_tool").length;
@@ -6118,6 +7113,7 @@ export class WebcamFaceScanner {
         const activeShotRef = this.cardShots[this.activeCardShotIdx];
         const dot = activeShotRef?.sphereDot;
         const iris = activeShotRef?.sphereIris;
+        const pinchDeg = Number(activeShotRef?.ballPose?.pinchArcDeg) || 0;
         let dotTxt = "";
         if (this._isSphereMode()) {
           if (this._isThirdEyeMode() && dot?.detected && iris?.detected) {
@@ -6126,12 +7122,15 @@ export class WebcamFaceScanner {
           } else if (dot?.detected) {
             dotTxt = ` · Dot ${dot.tiltDeg.toFixed(1)}° ${dot.tiltDeg <= 12 ? "✓" : "⚠"}`;
           }
+          if (pinchDeg >= 50) {
+            dotTxt += ` · Finger on rim (${Math.round(pinchDeg)}° masked - hold top tab only) ⚠`;
+          }
         }
         rEl.textContent = arcGood
           ? `Shot #${shotNum} ${diamTxt}: ${pct}% arc ✓${dotTxt}`
-          : `Shot #${shotNum} ${diamTxt}: ${pct}% arc (low fit)`;
-        rEl.classList.toggle("ok", arcGood);
-        rEl.classList.toggle("warn", !arcGood);
+          : `Shot #${shotNum} ${diamTxt}: ${pct}% arc (low fit)${pinchDeg >= 50 ? " · Finger on rim ⚠" : ""}`;
+        rEl.classList.toggle("ok", arcGood && pinchDeg < 50);
+        rEl.classList.toggle("warn", !arcGood || pinchDeg >= 50);
       } else {
         const tiltTxt = m.svdTiltDeg >= 8 ? ` · ${m.svdTiltDeg.toFixed(0)}° tilt-comp` : "";
         const warnTxt = m.ratio < 1.52 ? "⚠ (check finger side)" : "⚠ (check corners)";
@@ -6187,7 +7186,7 @@ export class WebcamFaceScanner {
       if (consensus.trafficState === "green") {
         this._verifyPrimaryMode = "confirm";
         this._verifyBadShotIdx = -1;
-        confirmBtn.textContent = "Start Head Turn →";
+        confirmBtn.textContent = "Build 3D Face Scan →";
         confirmBtn.classList.add("btn-ready-breathe");
         secondaryBtn?.classList.add("hidden");
       } else if (consensus.trafficState === "yellow" && consensus.badShotIdx >= 0) {
@@ -6197,6 +7196,15 @@ export class WebcamFaceScanner {
         confirmBtn.classList.add("btn-verify-warn");
         if (secondaryBtn) {
           secondaryBtn.textContent = `Ignore Shot #${consensus.badShotIdx + 1} & continue →`;
+          secondaryBtn.classList.remove("hidden");
+        }
+      } else if (consensus.trafficState === "yellow" && consensus.lockedFarIpdMm !== null) {
+        this._verifyPrimaryMode = "redo_all";
+        this._verifyBadShotIdx = -1;
+        confirmBtn.textContent = "↺ Redo All 3 Shots";
+        confirmBtn.classList.add("btn-verify-warn");
+        if (secondaryBtn) {
+          secondaryBtn.textContent = `Use ${consensus.lockedFarIpdMm.toFixed(1)} mm median & continue →`;
           secondaryBtn.classList.remove("hidden");
         }
       } else {
@@ -6221,18 +7229,20 @@ export class WebcamFaceScanner {
     const eff = this._resolveEffectiveGazeMode();
     const isNear = eff.mode !== "far";
     if (eff.isAuto) {
-      btn.textContent = isNear ? "👁 Gaze: Auto (Screen/Lens)" : "👁 Gaze: Auto (Far)";
+      btn.textContent = "👁 Gaze: Auto (Screen)";
+    } else if (eff.mode === "screen") {
+      btn.textContent = "👁 Gaze: Screen Preview";
+    } else if (eff.mode === "lens") {
+      btn.textContent = "👁 Gaze: Camera Lens";
     } else {
-      btn.textContent = isNear ? "👁 Gaze: Screen/Lens" : "👁 Gaze: Far (Parallel)";
+      btn.textContent = "👁 Gaze: Far (Parallel)";
     }
     btn.classList.toggle("active", isNear);
     btn.title = eff.isAuto
-      ? (isNear
-        ? "Auto-detected near focus (looking at screen preview or webcam ~55 cm -> applies Gullstrand vergence to Far VR IPD). Click to override."
-        : "Auto-detected parallel far gaze across multi-distance shots (no vergence offset). Click to override.")
-      : (isNear
-        ? "Manual Near focus (looking at screen preview or webcam -> applies Gullstrand vergence correction). Click to cycle."
-        : "Manual Parallel Far gaze (looking past monitor at distant wall -> no vergence offset). Click to cycle.");
+      ? "On-screen preview gaze (looking at your eyes or Third Eye dot on monitor -> Gullstrand screen vergence + Angle Kappa visual-axis Far IPD). Click to cycle."
+      : eff.mode === "lens"
+        ? "Direct camera-lens gaze (staring straight into the physical webcam lens). Click to cycle."
+        : "Parallel Far gaze (looking past monitor at distant wall -> zero vergence offset). Click to cycle.";
   }
 
   _syncCardBlurButton() {
@@ -6754,15 +7764,27 @@ export class WebcamFaceScanner {
           irisConfs.push(ir.confidence);
           if (Number.isFinite(ir.depthScaleRatio)) irisScales.push(ir.depthScaleRatio);
         }
+        // Convert `[0, W-1]` `ImageData` sphere coordinates (`+0.5`) to `[0, W]` continuous canvas coordinates
+        // matching `landmarks_2d` (`p.x * imgW`) and `webcam_reconstruct.py` (`cx = 0.5 * img_w`)!
+        const sh = sc.manual ? 0.0 : 0.5;
+        const rimCanvas =
+          s.ballPose && Array.isArray(s.ballPose.rimPtsSub)
+            ? s.ballPose.rimPtsSub.map((pt) => [Number((pt[0] + sh).toFixed(2)), Number((pt[1] + sh).toFixed(2))])
+            : null;
         this.confirmedCardShots.push({
           idx: s.idx,
           label: s.id || s.label,
           ref_type: "sphere",
-          sphere_circle_px: [Number(sc.cx.toFixed(2)), Number(sc.cy.toFixed(2)), Number(sc.r.toFixed(2))],
-          sphere_dot_px: s.sphereDot && s.sphereDot.detected ? [Number(s.sphereDot.x.toFixed(2)), Number(s.sphereDot.y.toFixed(2))] : null,
+          sphere_circle_px: [Number((sc.cx + sh).toFixed(2)), Number((sc.cy + sh).toFixed(2)), Number(sc.r.toFixed(2))],
+          sphere_dot_px:
+            s.sphereDot && s.sphereDot.detected
+              ? [Number((s.sphereDot.x + sh).toFixed(2)), Number((s.sphereDot.y + sh).toFixed(2))]
+              : null,
           sphere_dot_tilt_deg: s.sphereDot && s.sphereDot.detected ? Number(s.sphereDot.tiltDeg.toFixed(2)) : null,
-          // Third Eye v2: edge-model-refined rim samples -> server-side exact cone + dot-axis pose at solved f
-          sphere_rim_pts_px: s.ballPose && s.ballPose.rimPtsSub ? s.ballPose.rimPtsSub : null,
+          sphere_rim_pts_px: rimCanvas,
+          sphere_rim_weights: s.ballPose && Array.isArray(s.ballPose.rimWSub) ? s.ballPose.rimWSub : null,
+          sphere_fisher_sigma_z_mm: s.ballPose && Number.isFinite(s.ballPose.fisherSigmaZMm) ? Number(s.ballPose.fisherSigmaZMm.toFixed(4)) : null,
+          sphere_pinch_arc_deg: s.ballPose && Number.isFinite(s.ballPose.pinchArcDeg) ? Number(s.ballPose.pinchArcDeg) : 0,
           sphere_ball_math: s.ballPose ? s.ballPose.version : "legacy_circle",
           sphere_iris_tilt_deg: ir ? Number(ir.tiltDeg.toFixed(2)) : null,
           sphere_iris_roll_deg: ir ? Number(ir.rollDeg.toFixed(1)) : null,
@@ -6803,9 +7825,10 @@ export class WebcamFaceScanner {
     if (bestShot) {
       if (isSph && bestShot.sphereCircle) {
         const sc = bestShot.sphereCircle;
+        const sh = sc.manual ? 0.0 : 0.5;
         this.sphereCircle = {
-          cx: Number(sc.cx.toFixed(2)),
-          cy: Number(sc.cy.toFixed(2)),
+          cx: Number((sc.cx + sh).toFixed(2)),
+          cy: Number((sc.cy + sh).toFixed(2)),
           r: Number(sc.r.toFixed(2)),
           inlierFrac: sc.inlierFrac,
           arcDeg: sc.arcDeg,
@@ -6833,6 +7856,12 @@ export class WebcamFaceScanner {
     this.cardPose = null;
     this._wipeCanvasBuffers();
 
+    // v3 Head-Turn-First: if head-turn views are already captured, proceed directly to warm-started Step 3 Review!
+    if (this.completedPosePasses.length > 0 || this.capturedViews.size >= 4) {
+      this._finishAndReconstruct();
+      return;
+    }
+
     this._resetPoseState();
     this._setPhase("poses");
     this._setStatus(
@@ -6842,17 +7871,76 @@ export class WebcamFaceScanner {
     );
   }
 
+  _onHeadTurnComplete() {
+    if (this.phase !== "poses") return;
+    // Ensure current head-turn pass is snapshotted in completedPosePasses (survives ball-only retries!)
+    if (this.completedPosePasses.length === 0 && this.capturedViews.size >= 4) {
+      this.completedPosePasses.push([
+        ...Array.from(this.capturedViews.values()),
+        ...Array.from(this.bonusReturnViews.values()),
+      ]);
+    }
+    if (this.skipCardMode) {
+      this._finishAndReconstruct();
+      return;
+    }
+    // Kick off scale-free GNM coarse shape solve in background Pyodide worker while user picks up the ball!
+    const primaryViews = this.completedPosePasses[0];
+    if (primaryViews && primaryViews.length >= 4 && typeof this.api?.solveWebcamCoarse === "function") {
+      this._resetCoarseState();
+      const jobId = this._coarseJobId;
+      const coarsePayload = {
+        img_w: this.imgW,
+        img_h: this.imgH,
+        device_label: this.deviceLabel,
+        basis_model: this._selectedBasisModel(),
+        gaze_mode: this._resolveEffectiveGazeMode().mode,
+        views: primaryViews,
+        previous_fits: this.previousFits,
+        coarse_job_id: jobId,
+      };
+      this._coarsePromise = this.api
+        .solveWebcamCoarse(coarsePayload)
+        .then((res) => {
+          if (jobId === this._coarseJobId && res?.coarse_state) {
+            this._coarseState = res.coarse_state;
+          }
+          return res?.coarse_state || null;
+        })
+        .catch((err) => {
+          console.warn("[WebcamScanner] background coarse solve skipped:", err);
+          return null;
+        });
+    }
+
+    this._resetCardCalibrationState();
+    this.cardAutoArmed = false;
+    this._setPhase("card_live");
+    const step2Prompt = this._isThirdEyeMode()
+      ? "Head turn complete! Step 2/2: Press flat base of Third Eye ball against forehead (tab up) & press Space."
+      : this._isSphereMode()
+        ? "Head turn complete! Step 2/2: Press 40 mm ball gently against forehead (dot forward) & press Space."
+        : "Head turn complete! Step 2/2: Hold card flat against forehead & press Space.";
+    this._setStatus(step2Prompt);
+    // Restart live loop (which paused for the 350 ms green-ring completion flash)
+    if (!this.rafId) this._startLoop();
+  }
+
   _skipCardAndStartPoses() {
     const ipdEl = this._el("wcKnownIpd");
     const ipdVal = ipdEl ? parseFloat(ipdEl.value) : NaN;
     if (!Number.isFinite(ipdVal) || ipdVal < 48 || ipdVal > 80) {
-      alert("To skip the forehead card, please enter your known real IPD (48-80 mm) in the IPD box so your print comes out the right size.");
+      alert("To skip the forehead scale reference, please enter your known real IPD (48-80 mm) in the IPD box so your print comes out the right size.");
       ipdEl?.focus();
       return;
     }
     this.skipCardMode = true;
     this._wipeCanvasBuffers();
     this._resetCardCalibrationState();
+    if (this.completedPosePasses.length > 0 || this.capturedViews.size >= 4) {
+      this._finishAndReconstruct();
+      return;
+    }
     this._resetPoseState();
     this._setPhase("poses");
     this._setStatus("Using known IPD scale. Relax your face and follow the glowing arrows!");
@@ -6884,16 +7972,19 @@ export class WebcamFaceScanner {
           capturedPrimaryThisFrame = true;
           // Snap crisp keyframe! Grab offscreen frame on-demand ONLY when a pose locks in.
           const avgLm = this._averagedLandmarks().map((p) => [p[0], p[1]]);
-          const needPixels = (target.id === "front" && avgLm.length >= 478 && areEyesOpen(avgLm))
+          const refineEyeView = Math.abs(pose.yawDeg) < 38.0 && avgLm.length >= 478 && areEyesOpen(avgLm);
+          const needPixels = refineEyeView
             || (target.sil && this.segmenter)
             || target.rgb;
           if (needPixels) this._grabCurrentFrameToOffscreen();
-          if (target.id === "front" && avgLm.length >= 478 && areEyesOpen(avgLm)) {
-            const frontImg = this.offCtx.getImageData(0, 0, this.imgW, this.imgH);
-            const rL = refinePupilSubpixel(frontImg, avgLm, "L");
-            const rR = refinePupilSubpixel(frontImg, avgLm, "R");
-            if (rL) avgLm[468] = rL;
-            if (rR) avgLm[473] = rR;
+          if (refineEyeView) {
+            const viewImg = this.offCtx.getImageData(0, 0, this.imgW, this.imgH);
+            const idxL = irisIndicesForSide(avgLm, "L")?.cIdx ?? 473;
+            const idxR = irisIndicesForSide(avgLm, "R")?.cIdx ?? 468;
+            const rL = refinePupilSubpixel(viewImg, avgLm, "L");
+            const rR = refinePupilSubpixel(viewImg, avgLm, "R");
+            if (rL) avgLm[idxL] = rL;
+            if (rR) avgLm[idxR] = rR;
           }
           let sil = null;
           if (target.sil && this.segmenter) {
@@ -6964,13 +8055,15 @@ export class WebcamFaceScanner {
           if (bc >= bonusReqHold) {
             this.bonusHoldCounters.set(bt.id, 0);
             const avgLm = this._averagedLandmarks().map((p) => [p[0], p[1]]);
-            if (bt.id === "front_2" && avgLm.length >= 478 && areEyesOpen(avgLm)) {
+            if (Math.abs(pose.yawDeg) < 38.0 && avgLm.length >= 478 && areEyesOpen(avgLm)) {
               this._grabCurrentFrameToOffscreen();
               const frontImg = this.offCtx.getImageData(0, 0, this.imgW, this.imgH);
+              const idxL = irisIndicesForSide(avgLm, "L")?.cIdx ?? 473;
+              const idxR = irisIndicesForSide(avgLm, "R")?.cIdx ?? 468;
               const rL = refinePupilSubpixel(frontImg, avgLm, "L");
               const rR = refinePupilSubpixel(frontImg, avgLm, "R");
-              if (rL) avgLm[468] = rL;
-              if (rR) avgLm[473] = rR;
+              if (rL) avgLm[idxL] = rL;
+              if (rR) avgLm[idxR] = rR;
             }
             this.bonusReturnViews.set(bt.id, {
               pose_tag: bt.id,
@@ -7004,18 +8097,20 @@ export class WebcamFaceScanner {
     const donePasses = this.completedPosePasses.length;
     const finishBtn = this._el("btnWcFinishSolve");
     if (finishBtn) {
+      const nextLabel = this.skipCardMode ? "Build 3D Face Scan →" : "Continue to Scale →";
       if (donePasses >= this.posePassTarget) {
         finishBtn.disabled = false;
-        finishBtn.textContent = `Solve & Average (${donePasses}/${this.posePassTarget} passes)`;
+        finishBtn.classList.remove("hidden");
+        finishBtn.textContent = nextLabel;
       } else if (donePasses >= 1) {
         finishBtn.disabled = false;
-        finishBtn.textContent = `Finish Early & Solve (${donePasses}/${this.posePassTarget} passes)`;
+        finishBtn.classList.remove("hidden");
+        finishBtn.textContent = `${nextLabel} (${donePasses}/${this.posePassTarget} passes)`;
       } else {
-        finishBtn.disabled = coreDone < 3 || this.capturedViews.size < 4;
-        finishBtn.textContent =
-          this.capturedViews.size >= POSE_TARGETS.length
-            ? "Reconstruct 3D Face (9/9)"
-            : `Finish Early (Pass 1: ${this.capturedViews.size}/${POSE_TARGETS.length})`;
+        const readyEarly = coreDone >= 3 && this.capturedViews.size >= 4;
+        finishBtn.disabled = !readyEarly;
+        finishBtn.classList.toggle("hidden", !readyEarly);
+        finishBtn.textContent = nextLabel;
       }
     }
   }
@@ -7339,12 +8434,17 @@ export class WebcamFaceScanner {
       landmarks_2d: this.skipCardMode ? null : this.cardLmPx,
       extra_card_quads_px: this.skipCardMode || isSph ? [] : this.extraCardQuads,
       card_shots: this.skipCardMode ? [] : this.confirmedCardShots,
-      gaze_mode: this.confirmedGazeMode || "lens",
+      gaze_mode: this.confirmedGazeMode || "screen",
       card_ipd_samples_mm: this.skipCardMode ? [] : this.confirmedCardIpdSamples,
       known_ipd_mm: knownIpd,
     };
 
     try {
+      // If background coarse shape solve is still finishing (fast user), await it cleanly before finalize!
+      if (this._coarsePromise && !this._coarseState) {
+        setProg("Finishing background 3D shape coarse pass...", 14);
+        await this._coarsePromise.catch(() => null);
+      }
       let result = null;
       for (let pi = 0; pi < passesToSolve.length; pi++) {
         const passLabel = nPasses > 1 ? `Pass ${pi + 1}/${nPasses}: ` : "";
@@ -7361,6 +8461,7 @@ export class WebcamFaceScanner {
           card_calibration: baseCardCal,
           views: passesToSolve[pi],
           previous_fits: this.previousFits,
+          coarse_state: pi === 0 && this._coarseState ? this._coarseState : null,
         };
         result = await this.api.reconstructWebcamScan(payload, passProg);
         if (result?.report?.webcam?.fit_params) {
@@ -7372,6 +8473,7 @@ export class WebcamFaceScanner {
       this.cardCorners = null;
       this.sphereCircle = null;
       this.cardLmPx = null;
+    this._latchedPersonalGeo = null;
       this.confirmedCardShots = [];
       this.confirmedCardIpdSamples = [];
       this.extraCardQuads = [];
