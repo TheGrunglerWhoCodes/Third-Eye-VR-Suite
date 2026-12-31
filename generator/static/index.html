@@ -8,7 +8,7 @@
   <title>Third Eye VR Suite (TEVRS) - Custom 3D-Scanned VR Gaskets, Molds, Mods &amp; More!</title>
   <link rel="icon" type="image/png" href="./static/favicon.png?v=20261224bz" />
   <link rel="apple-touch-icon" href="./static/favicon.png?v=20261224bz" />
-  <link rel="stylesheet" href="./static/styles.css?v=20261230d" />
+  <link rel="stylesheet" href="./static/styles.css?v=20261230f" />
 </head>
 <body>
 <!-- FULL-SCREEN ENGINE BOOT OVERLAY (blocks clicks until CAD runtime is ready) -->
@@ -274,21 +274,6 @@
               Silicone 2-Piece
               <small>Carrier + silicone mold</small>
             </button>
-            <button type="button" class="mode-btn hidden" data-mode="velcro_pad" data-velcro-only="1" style="grid-column: 1 / -1;">
-              3rd-Party Pad (Velcro)
-              <small>Flat adapter (no scan) or face-contoured carrier (with scan)</small>
-            </button>
-          </div>
-          <div id="velcroPadControls" class="sub-group hidden" style="margin-top:8px; margin-bottom:0;">
-            <div class="mesh-quality-note" id="velcroPadStatusNote" style="margin-bottom:8px;"></div>
-            <div class="field" id="wrapVelcroAdapterDz">
-              <label>Adapter Thickness (ΔZ) <span class="val" id="valVelcroAdapterDz">4.5 mm</span></label>
-              <input type="range" id="velcroAdapterDz" min="3.5" max="10.0" step="0.5" value="4.5" />
-            </div>
-            <div class="field hidden" id="wrapVelcroPadThick">
-              <label>3rd-Party Pad Thickness <span class="val" id="valVelcroPadThick">10.0 mm</span></label>
-              <input type="range" id="velcroPadThick" min="5.0" max="16.0" step="0.5" value="10.0" />
-            </div>
           </div>
           <div class="mode-summary hidden" id="modeSummary"></div>
           <div class="seg-group" id="segHwTinkerMode" style="margin-top:8px;">
@@ -303,6 +288,25 @@
           <div class="seg-group" id="segCushionMountType" style="margin-bottom:8px;">
             <button type="button" class="seg-btn active" data-val="pegs">Retention Pegs</button>
             <button type="button" class="seg-btn" data-val="magnets">Magnets</button>
+            <button type="button" class="seg-btn" data-val="velcro" id="btnCushionMountVelcro">Velcro</button>
+          </div>
+          <div id="velcroPadControls" class="hidden" style="margin-bottom:6px;">
+            <label class="toggle-row" style="margin-bottom:8px;">
+              <input type="checkbox" id="optVelcroThirdParty" />
+              <div>
+                <div class="t-label">3rd-Party Cushion</div>
+                <div class="t-desc">Use your own pad (e.g. Quest 3 / AMVR); skips printed cushion &amp; mold, works with or without a face scan.</div>
+              </div>
+            </label>
+            <div class="mesh-quality-note" id="velcroPadStatusNote" style="margin-bottom:8px;"></div>
+            <div class="field hidden" id="wrapVelcroAdapterDz">
+              <label>Adapter Thickness (ΔZ) <span class="val" id="valVelcroAdapterDz">4.5 mm</span></label>
+              <input type="range" id="velcroAdapterDz" min="3.5" max="10.0" step="0.5" value="4.5" />
+            </div>
+            <div class="field hidden" id="wrapVelcroPadThick">
+              <label>3rd-Party Pad Thickness <span class="val" id="valVelcroPadThick">10.0 mm</span></label>
+              <input type="range" id="velcroPadThick" min="5.0" max="16.0" step="0.5" value="10.0" />
+            </div>
           </div>
           <div id="pegOptionsWrap">
             <div class="row-2">
@@ -1491,6 +1495,6 @@
 </div>
 
 <div class="ui-tooltip" id="uiTooltip" role="tooltip"></div>
-<script type="module" src="./static/app.js?v=20261230d"></script>
+<script type="module" src="./static/app.js?v=20261230f"></script>
 </body>
 </html>

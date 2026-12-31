@@ -59,10 +59,12 @@ def _revolve_profile_z(rz_pts: list[tuple[float, float]], segs: int = SEG) -> mf
 
 
 def _build_base_ball_solid() -> mf.Manifold:
-    """Build exact 40.00 mm revolved sphere + 45-deg support-free tangent skirt + rounded top grip tab.
+    """Build exact 40.00 mm revolved sphere + 45-deg support-free tangent skirt + exact original UP/grip tab.
 
     Revolving the sphere + 45-deg tangent skirt as one continuous axisymmetric profile around Z
-    keeps every ring 100% concentric with the dot and iris ring (zero octant seams or jagged facets).
+    keeps every ring 100% concentric with the dot and iris ring, while grafting the top grip tab
+    directly from `calibration_ball_40mm_iris.stl` preserves the exact original UP text, up arrow,
+    thumb dimple, and fingerprint grip ribs bit-for-bit.
     """
     # 1. Combined axisymmetric sphere + 45-deg tangent skirt from south-hemisphere (theta=135 deg) to Z=0
     r_0 = R_SPHERE * (math.sqrt(2.0) - 1.0)  # 8.2843 mm at Z = 0
@@ -72,14 +74,23 @@ def _build_base_ball_solid() -> mf.Manifold:
         profile.append((R_SPHERE * math.sin(th), ZC + R_SPHERE * math.cos(th)))
     ball_and_skirt = _revolve_profile_z(profile, segs=SEG)
 
-    # 2. Rounded top finger grip tab on Z = [0, 3.0], width = 14.0 mm (X in [-7, 7]), Y up to +44.0 mm
-    tab_w = 14.0
-    tab_h = 3.0
-    tab_r = 0.5 * tab_w
-    tab_tip_y = 44.0 - tab_r  # center of semicircular tip at Y = 37.0 -> tip at Y = 44.0
-    tab_rect = mf.Manifold.cube([tab_w, tab_tip_y, tab_h], center=False).translate([-tab_r, 0.0, 0.0])
-    tab_tip = mf.Manifold.cylinder(tab_h, tab_r, tab_r, 64, center=False).translate([0.0, tab_tip_y, 0.0])
-    tab = (tab_rect + tab_tip).as_original()
+    # 2. Graft exact original top grip tab (UP text + arrow + thumb dimple + grip ribs) from calibration_ball_40mm_iris.stl
+    orig_stl = OUT_DIR / "calibration_ball_40mm_iris.stl"
+    if orig_stl.is_file():
+        from generator.engine import to_manifold
+        orig_tm = trimesh.load(str(orig_stl), force="mesh", process=True)
+        orig_man = to_manifold(orig_tm)
+        # Keep the tab strictly below Z = 3.20 mm and from Y = 4.0..50.0 mm so it embeds cleanly inside the skirt
+        tab_box = mf.Manifold.cube([20.0, 46.0, 4.2], center=False).translate([-10.0, 4.0, -1.0])
+        tab = (orig_man ^ tab_box).as_original()
+    else:
+        tab_w = 14.0
+        tab_h = 3.0
+        tab_r = 0.5 * tab_w
+        tab_tip_y = 44.0 - tab_r
+        tab_rect = mf.Manifold.cube([tab_w, tab_tip_y, tab_h], center=False).translate([-tab_r, 0.0, 0.0])
+        tab_tip = mf.Manifold.cylinder(tab_h, tab_r, tab_r, 64, center=False).translate([0.0, tab_tip_y, 0.0])
+        tab = (tab_rect + tab_tip).as_original()
 
     return (ball_and_skirt + tab).as_original()
 

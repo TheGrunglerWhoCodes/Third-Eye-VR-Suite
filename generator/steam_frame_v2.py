@@ -1792,8 +1792,9 @@ def build_steam_frame_shared_rim(
         cus_sil_m = (man_cush_pure - mf.Manifold.batch_boolean(sockets_sil, mf.OpType.Add)) if sockets_sil else man_cush_pure
         cus_tpu_m = (man_cush_pure - mf.Manifold.batch_boolean(sockets_tpu, mf.OpType.Add)) if sockets_tpu else man_cush_pure
 
+    skip_cushion_export = is_velcro_carrier and bool(cfg.get("velcro_third_party_cushion", False))
     parts_out = {}
-    if not is_velcro_carrier:
+    if not skip_cushion_export:
         if amvr_cut is not None:
             cus_sil_m = cus_sil_m - amvr_cut
             cus_tpu_m = cus_tpu_m - amvr_cut
@@ -1870,7 +1871,7 @@ def build_steam_frame_shared_rim(
 
     # Optional Open C-Shape Conformal Poisson 2-Part Silicone Mold
     mold_summary = None
-    if cfg.get("build_mold", False) and not is_velcro_carrier and cus_sil_m is not None:
+    if cfg.get("build_mold", False) and not skip_cushion_export and cus_sil_m is not None:
         if progress_cb:
             progress_cb("Building open C-shape 2-part silicone casting mold...", 90)
         dz_riser = np.array([0.0, 0.0, 5.0], dtype=np.float64)

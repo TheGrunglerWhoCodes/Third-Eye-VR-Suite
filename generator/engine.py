@@ -136,6 +136,7 @@ def default_config(mode: str = "custom_face", headset: str = "steam_frame") -> d
         receiver_xy_clearance_mm=0.22,
         # Peg / cushion attachment configuration (2-piece modes)
         cushion_mount_type=def_cmt,  # "pegs" | "magnets" | "velcro"
+        velcro_third_party_cushion=False,
         cushion_magnet_preset=def_cmp,
         cushion_magnet_d=def_cmd,
         cushion_magnet_depth=def_cmdep,
@@ -3212,7 +3213,8 @@ def _build_two_piece(cfg: dict, out_dir: Path, sg8: trimesh.Trimesh, sg7: trimes
                 sockets_tpu = [sockets_tpu[k_] for k_ in order]
                 peg_info = [peg_info[k_] for k_ in order]
 
-    # Export cushions (silicone & foaming TPU) unless building a 3rd-party Velcro carrier
+    # Export cushions (silicone & foaming TPU) unless using a 3rd-party Velcro cushion
+    skip_cushion_export = is_velcro_carrier and bool(cfg.get("velcro_third_party_cushion", False))
     parts_out = {}
     amvr_cut_2p = None
     if cfg.get("enable_amvr_clearance", False):
@@ -3220,7 +3222,7 @@ def _build_two_piece(cfg: dict, out_dir: Path, sg8: trimesh.Trimesh, sg7: trimes
     cus_sil_m = None
     cus_tpu_m = None
     cus_sil_tm = None
-    if not is_velcro_carrier:
+    if not skip_cushion_export:
         if sockets_sil:
             cus_sil_m = cushion_raw - mf.Manifold.batch_boolean(sockets_sil, mf.OpType.Add)
             cus_tpu_m = cushion_raw - mf.Manifold.batch_boolean(sockets_tpu, mf.OpType.Add)
@@ -3298,7 +3300,7 @@ def _build_two_piece(cfg: dict, out_dir: Path, sg8: trimesh.Trimesh, sg7: trimes
         parts_out["carrier_mjf"] = export_verified_stl(car_mjf_hol, out_dir / "carrier_mjf_pa12.stl", "carrier_mjf_pa12")
 
     mold_summary = None
-    if cfg.get("build_mold", False) and not is_velcro_carrier and cus_sil_m is not None and cus_sil_tm is not None:
+    if cfg.get("build_mold", False) and not skip_cushion_export and cus_sil_m is not None and cus_sil_tm is not None:
         if progress_cb:
             progress_cb("Building print-ready 2-part ASA silicone casting mold...", 92)
         mold_summary = build_two_part_mold(st, cus_sil_m, cus_sil_tm, peg_info, out_dir)

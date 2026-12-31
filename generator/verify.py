@@ -1498,10 +1498,15 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
             )
 
     if is_velcro_carrier:
+        is_3p = bool(cfg.get("velcro_third_party_cushion", False))
         add_check(
             "carrier_velcro_face",
-            "Face-Contoured Velcro Carrier",
-            f"Smooth rear Velcro face (0 pegs/pockets, {float(cfg.get('cushion_target_mm', 10.0)):.1f} mm pad allowance)",
+            "Face-Contoured Velcro Carrier" if is_3p else "Velcro-Mount 2-Piece Interface",
+            (
+                f"Smooth rear Velcro face (0 pegs/pockets, {float(cfg.get('cushion_target_mm', 10.0)):.1f} mm 3rd-party pad allowance)"
+                if is_3p
+                else "Smooth mating Velcro faces on carrier & custom cushion (0 pegs/pockets)"
+            ),
             "pass",
         )
 

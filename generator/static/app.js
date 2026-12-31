@@ -1,4 +1,4 @@
-import { CADViewer3D } from "./viewer3d.js?v=20261230d";
+import { CADViewer3D } from "./viewer3d.js?v=20261230f";
 import { StudioApiClient } from "./api_client.js?v=20261227g";
 import { WebcamFaceScanner } from "./webcam_scanner.js?v=20261228j";
 
@@ -50,7 +50,7 @@ const HEADSET_UI = {
     comingSoon: false,
     mountType: "magnetic",
     mountRigidity: "tpu_or_rigid",
-    supportedModes: ["custom_1piece_tpu", "custom_face", "velcro_pad", "stock_spacer"],
+    supportedModes: ["custom_1piece_tpu", "custom_face", "stock_spacer"],
     defaultMode: "custom_1piece_tpu",
     defaultEr: 12.5,
     erMin: 6.0,
@@ -1555,11 +1555,17 @@ function syncConditionalControls() {
   const isMagnetic = hs.mountType === "magnetic";
   const supportedModes = Array.isArray(hs.supportedModes) ? hs.supportedModes : ["custom_1piece_tpu", "custom_face"];
   const is1Piece = state.mode === "custom_1piece_tpu";
-  const isVelcroPad = hs.id === "steam_frame" && state.mode === "velcro_pad";
-  const isCustom = state.mode === "custom_face" || is1Piece || (isVelcroPad && !!state.scanJobId);
+  const allowVelcroCushion = hs.id === "steam_frame";
+  if (!allowVelcroCushion && state.cushionMountType === "velcro") {
+    state.cushionMountType = hs.defaultCushionMountType === "magnets" ? "magnets" : "pegs";
+    setSegmented("segCushionMountType", state.cushionMountType);
+  }
+  const is2Piece = state.mode === "custom_face" || state.mode === "stock_2piece";
+  const isVelcroMount = allowVelcroCushion && is2Piece && state.cushionMountType === "velcro";
+  const isVelcroPad = isVelcroMount && !!$("optVelcroThirdParty")?.checked;
+  const isCustom = (state.mode === "custom_face" && (!isVelcroPad || !!state.scanJobId)) || is1Piece;
   const isSpacer = hasCustomSpacer && state.mode === "stock_spacer";
   const isIpdOnly = hasIpdPlates && state.mode === "bsb1_ipd_plates";
-  const is2Piece = state.mode === "custom_face" || state.mode === "stock_2piece";
 
   // Show only interface modes physically supported by the active headset:
   // rigid-clip headsets (Quest 1/2/3) show 2-Piece TPU vs Silicone 2-Piece side by side!
@@ -1567,12 +1573,7 @@ function syncConditionalControls() {
   const buildMoldOn = !!$("optBuildMold")?.checked;
   document.querySelectorAll(".mode-btn").forEach((btn) => {
     const isRigidSil = btn.dataset.rigidOnly === "1";
-    const isVelcroBtn = btn.dataset.velcroOnly === "1";
-    const visible = isRigidSil
-      ? isRigidOnly
-      : isVelcroBtn
-        ? (hs.id === "steam_frame")
-        : supportedModes.includes(btn.dataset.mode);
+    const visible = isRigidSil ? isRigidOnly : supportedModes.includes(btn.dataset.mode);
     btn.classList.toggle("hidden", !visible);
     if (btn.dataset.mode === "custom_face" && isRigidOnly) {
       btn.classList.toggle("active", state.mode === "custom_face" && ((btn.dataset.mold === "1") === buildMoldOn));
@@ -1581,15 +1582,17 @@ function syncConditionalControls() {
     }
   });
   if ($("velcroPadControls")) {
-    $("velcroPadControls").classList.toggle("hidden", !isVelcroPad);
-    if (isVelcroPad) {
+    $("velcroPadControls").classList.toggle("hidden", !isVelcroMount);
+    if (isVelcroMount) {
       const hasScan = !!state.scanJobId;
-      if ($("wrapVelcroAdapterDz")) $("wrapVelcroAdapterDz").classList.toggle("hidden", hasScan);
-      if ($("wrapVelcroPadThick")) $("wrapVelcroPadThick").classList.toggle("hidden", !hasScan);
+      if ($("wrapVelcroAdapterDz")) $("wrapVelcroAdapterDz").classList.toggle("hidden", !isVelcroPad || hasScan);
+      if ($("wrapVelcroPadThick")) $("wrapVelcroPadThick").classList.toggle("hidden", !isVelcroPad || !hasScan);
       if ($("velcroPadStatusNote")) {
-        $("velcroPadStatusNote").innerHTML = hasScan
-          ? "<b>Face-contoured Velcro carrier:</b> shaped to your face scan with a smooth rear Velcro face (0 pegs/holes; skips printed cushion &amp; mold)."
-          : "<b>Flat Velcro adapter (no scan needed):</b> solid rear Velcro face with 6× front magnets. Add a face scan in Step 1 anytime to contour it to your face.";
+        $("velcroPadStatusNote").innerHTML = !isVelcroPad
+          ? "<b>Custom Velcro 2-piece:</b> smooth pegless Velcro mating faces on both the rigid carrier and your custom-printed TPU/silicone cushion."
+          : hasScan
+            ? "<b>Face-contoured 3rd-party carrier:</b> shaped to your face scan with a smooth rear Velcro face (skips printed cushion &amp; mold)."
+            : "<b>Flat 3rd-party adapter (no scan needed):</b> solid rear Velcro face with 6× front magnets. Add a face scan in Step 1 anytime to contour it to your face.";
       }
     }
   }
@@ -1702,11 +1705,15 @@ function syncConditionalControls() {
   $("customMagnetWrap").classList.toggle("hidden", isIpdOnly || !isMagnetic || $("magnetPreset").value !== "custom");
   if ($("wrapPrintTarget")) $("wrapPrintTarget").classList.toggle("hidden", is1Piece || !hsCap("mjf_hollow", hs));
   if ($("wrapMjfWall")) $("wrapMjfWall").classList.toggle("hidden", is1Piece || !hsCap("mjf_hollow", hs) || state.printTarget === "fdm");
+  if ($("btnCushionMountVelcro")) {
+    $("btnCushionMountVelcro").classList.toggle("hidden", !allowVelcroCushion);
+  }
   const isCushMag = state.cushionMountType === "magnets";
-  const showPegControls = is2Piece && (state.hwTinkerMode === "tinker" || hs.defaultCushionMountType === "magnets");
+  const showPegControls = is2Piece && (allowVelcroCushion || state.hwTinkerMode === "tinker" || hs.defaultCushionMountType === "magnets");
+  const showDetailControls = state.hwTinkerMode === "tinker" || hs.defaultCushionMountType === "magnets";
   $("pegControls").classList.toggle("hidden", !showPegControls);
-  $("pegOptionsWrap").classList.toggle("hidden", !showPegControls || isCushMag);
-  $("customPegDimsWrap").classList.toggle("hidden", !showPegControls || isCushMag || $("pegPreset").value !== "custom");
+  $("pegOptionsWrap").classList.toggle("hidden", !showPegControls || !showDetailControls || isCushMag || isVelcroMount);
+  $("customPegDimsWrap").classList.toggle("hidden", !showPegControls || !showDetailControls || isCushMag || isVelcroMount || $("pegPreset").value !== "custom");
   if ($("cushionMagnetWrap")) {
     $("cushionMagnetWrap").classList.toggle("hidden", !showPegControls || !isCushMag);
   }
@@ -3269,7 +3276,13 @@ async function updateFaceTransformPreview(opts = {}) {
   }
 }
 
-// Bind 3rd-Party Velcro Pad sliders
+// Bind 3rd-Party Velcro Pad checkbox & sliders
+if ($("optVelcroThirdParty")) {
+  $("optVelcroThirdParty").addEventListener("change", () => {
+    syncConditionalControls();
+    commitHistory("Toggle 3rd-party Velcro cushion");
+  });
+}
 if ($("velcroAdapterDz")) {
   $("velcroAdapterDz").addEventListener("input", () => {
     if ($("valVelcroAdapterDz")) $("valVelcroAdapterDz").textContent = `${Number($("velcroAdapterDz").value).toFixed(1)} mm`;
@@ -3290,7 +3303,8 @@ function buildConfigFromUI() {
   const nl = Math.max(1.6, Number($("pegNeckLen").value));
   const hl = Math.max(1.8, Number($("pegHeadLen").value));
   const is1Piece = state.mode === "custom_1piece_tpu";
-  const isVelcroPad = state.headset === "steam_frame" && state.mode === "velcro_pad";
+  const isVelcroMount = state.headset === "steam_frame" && state.mode === "custom_face" && state.cushionMountType === "velcro";
+  const isVelcroPad = isVelcroMount && !!$("optVelcroThirdParty")?.checked;
   const effectiveMode = isVelcroPad ? (state.scanJobId ? "custom_face" : "stock_spacer") : state.mode;
   return {
     headset: state.headset,
@@ -3313,11 +3327,12 @@ function buildConfigFromUI() {
     rear_magnet_depth: Number($("rearMagnetDepth").value),
     spacer_dz_mm: isVelcroPad && !state.scanJobId ? Number($("velcroAdapterDz")?.value || 4.5) : Number($("spacerDz").value),
     spacer_rear_mount: (isVelcroPad && !state.scanJobId) ? "velcro" : "magnets",
-    cushion_mount_type: (isVelcroPad && state.scanJobId) ? "velcro" : (is1Piece ? "pegs" : (state.cushionMountType || "pegs")),
+    cushion_mount_type: isVelcroMount ? "velcro" : (is1Piece ? "pegs" : (state.cushionMountType || "pegs")),
+    velcro_third_party_cushion: isVelcroPad,
     cushion_magnet_preset: $("cushionMagnetPreset") ? $("cushionMagnetPreset").value : "5x2",
     cushion_magnet_d: $("cushionMagnetD") ? Number($("cushionMagnetD").value) : 5.30,
     cushion_magnet_depth: $("cushionMagnetDepth") ? Number($("cushionMagnetDepth").value) : 2.20,
-    peg_mode: (is1Piece || isVelcroPad) ? "velcro_pegless" : "pegged",
+    peg_mode: (is1Piece || isVelcroMount) ? "velcro_pegless" : "pegged",
     peg_preset: pegPreset,
     peg_count: Number($("pegCount").value),
     peg_neck_d: nd,
@@ -3437,7 +3452,8 @@ async function runGenerate(existingOp = null) {
     showToast(`${hs.name} interface generation is coming soon.`);
     return;
   }
-  const isCustomMode = state.mode === "custom_face" || state.mode === "custom_1piece_tpu" || (state.mode === "velcro_pad" && !!state.scanJobId);
+  const isVelcroNoScan = state.headset === "steam_frame" && state.mode === "custom_face" && state.cushionMountType === "velcro" && !!$("optVelcroThirdParty")?.checked && !state.scanJobId;
+  const isCustomMode = (state.mode === "custom_face" && !isVelcroNoScan) || state.mode === "custom_1piece_tpu";
   if (isCustomMode && !state.scanJobId) {
     state.downloadAfterGenerate = false;
     openStepCard($("secFaceScan"));
