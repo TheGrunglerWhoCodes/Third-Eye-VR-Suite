@@ -1024,7 +1024,7 @@ def _audit_and_package_conformal(out: Path, manifest: dict,
                 "",
                 f"RECOMMENDED {prof['name'].upper()} SLICING & ASSEMBLY:",
                 "  1. Test Ring First: Print *_clip_test_ring.stl (~20 min, flat on bed, no supports) to confirm snap-hook fit.",
-                "  2. Rigid Carrier:  Print in PETG, ASA, ABS, or PLA+ with ARACHNE walls, 0.16 mm layer height,",
+                "  2. Rigid Carrier:  Print in PETG, ASA, ABS, or PLA+ at 0.16 mm layer height,",
                 "                     3 perimeters, 15% gyroid infill, clips facing UP (+Z) with Tree supports (buildplate only).",
                 attach_line,
                 "  4. Soft Cushion:   Print in foaming/soft TPU (85A-95A, 2 perimeters, 8-12% gyroid) or cast Shore 00-30/10A",
@@ -1040,13 +1040,13 @@ def _audit_and_package_conformal(out: Path, manifest: dict,
                 "                     Note: the 4 outer magnets mate to headset magnets; the 2 upper inner brow magnets",
                 "                     attract to the 2 steel T6 frame screws near the nose bridge.",
                 "  3. Adhesive:       Use flexible adhesive (Shoe Goo / E6000) in TPU pockets so magnets never pop out.",
-                "  4. Wall Generator: ARACHNE with 0.16 mm or finer layer height + Tree/Organic supports.",
+                "  4. Layer Height:   0.16 mm or finer layer height + Tree/Organic supports.",
             ])
         else:
             readme_lines.extend([
                 "",
                 f"RECOMMENDED {prof['name'].upper()} SLICING & ASSEMBLY:",
-                "  1. Wall Generator: ARACHNE with 0.16 mm or finer layer height + Tree/Organic supports.",
+                "  1. Layer Height:   0.16 mm or finer layer height + Tree/Organic supports.",
                 "  2. Soft Cushion:   Foaming TPU or soft 85A-95A TPU (2 perimeters, 8-12% gyroid infill).",
                 "  3. Magnets:        Verify polarity against your headset before press-fitting/gluing.",
             ])
@@ -1682,16 +1682,15 @@ def audit_and_package(out_dir: str | Path, manifest: dict,
         readme_lines.extend([
             "",
             "RECOMMENDED SLICING & ASSEMBLY SETTINGS:",
-            "  1. Wall Generator: MUST use ARACHNE (prevents gaps/delamination in thin contoured walls).",
-            "  2. Layer Height:   0.16 mm or finer (e.g. 0.16 mm or 0.12 mm) for smooth facial curves & magnet ceilings.",
-            "  3. Supports:       TURNED ON (Tree / Organic supports recommended under magnet overhangs & brow cutouts).",
-            "  4. TPU Magnets:    For wearable TPU gaskets, glue magnets with a FLEXIBLE adhesive (e.g. Shoe Goo, E6000,",
+            "  1. Layer Height:   0.16 mm or finer (e.g. 0.16 mm or 0.12 mm) for smooth facial curves & magnet ceilings.",
+            "  2. Supports:       TURNED ON (Tree / Organic supports recommended under magnet overhangs & brow cutouts).",
+            "  3. TPU Magnets:    For wearable TPU gaskets, glue magnets with a FLEXIBLE adhesive (e.g. Shoe Goo, E6000,",
             "                     or flexible polyurethane/silicone glue). Rigid superglue works for quick fit-testing,",
             "                     but TPU flex during normal wear will eventually cause rigid glue joints to pop out.",
         ])
         if is_velcro_spacer or is_velcro_carrier:
             readme_lines.extend([
-                "  5. 3rd-Party Pad:  Clean the smooth rear carrier face with isopropyl alcohol, apply adhesive hook-side",
+                "  4. 3rd-Party Pad:  Clean the smooth rear carrier face with isopropyl alcohol, apply adhesive hook-side",
                 "                     Velcro strips (15-20 mm wide) around the rim, and press your 3rd-party cushion",
                 "                     (such as a Quest 3 / AMVR / VRCover pad) firmly into place.",
             ])
