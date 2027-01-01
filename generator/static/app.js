@@ -2306,9 +2306,14 @@ async function runLiveCushionPreview() {
     });
     syncExtraSpacerPreviewShift();
     syncNoseBlockerVisibility(false);
-    // Temporarily hide stale generated cushion/gasket while live preview is active
+    // Temporarily hide stale generated cushion/gasket/carrier while live preview is active
     for (const lm of state.layerMeta) {
-      if (lm.id === "gen_gasket_1piece_tpu" || lm.id === "gen_cushion") {
+      if (
+        lm.id === "gen_gasket_1piece_tpu" ||
+        lm.id === "gen_cushion" ||
+        lm.id === "gen_carrier_fdm" ||
+        lm.id === "gen_carrier_mjf"
+      ) {
         viewer.setLayerVisible(lm.id, false);
       }
     }
